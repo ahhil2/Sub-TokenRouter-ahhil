@@ -1111,7 +1111,7 @@ type UserMessageQueueConfig struct {
 // GatewayOpenAIWSConfig supplies deployment defaults for Responses WS,
 // overridable by admin settings.
 type GatewayOpenAIWSConfig struct {
-	// ingress first-message wait seconds
+	// seconds for each ingress first-message wait and payload-read phase
 	ClientFirstMessageTimeoutSeconds int `mapstructure:"client_first_message_timeout_seconds"`
 	// ingress between-turn idle seconds
 	IngressInterTurnIdleTimeoutSeconds int `mapstructure:"ingress_inter_turn_idle_timeout_seconds"`

@@ -1,0 +1,81 @@
+package httpapi
+
+import (
+	"context"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	coderws "github.com/coder/websocket"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+
+	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
+	gatewayws "github.com/TokenFlux/TokenRouter/internal/gateway/ws"
+	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
+	"github.com/TokenFlux/TokenRouter/internal/scheduler"
+)
+
+// firstMessageBackend stops the fixture immediately after validated ingress.
+// These tests never invoke an upstream, provider selection, or billing.
+type firstMessageBackend struct{}
+
+func (firstMessageBackend) Access(*gin.Context) (*gatewayws.EntryKey, bool) {
+	return &gatewayws.EntryKey{ID: 1, UserID: 1}, true
+}
+func (firstMessageBackend) Transport(*gin.Context) {}
+func (firstMessageBackend) Error(c *gin.Context, status int, kind, message string) {
+	c.JSON(status, gin.H{"error": gin.H{"type": kind, "message": message}})
+}
+func (firstMessageBackend) Dependencies(*gin.Context, *zap.Logger) bool { return true }
+func (firstMessageBackend) SummarizeRead(error) (string, string)        { return "-", "-" }
+func (firstMessageBackend) Entry(*gin.Context, ResponsesWSCall) gatewayws.EntryPorts {
+	panic("fixture must stop before upstream entry")
+}
+
+func TestResponsesWSFirstMessage_LateFragmentReachesValidation(t *testing.T) {
+	core, _ := observer.New(zap.DebugLevel)
+	received := make(chan []byte, 1)
+	handler := NewResponsesWSHandler(ResponsesWSOptions{
+		ReadLimit: 256 * 1024, FirstMessageTimeout: 600 * time.Millisecond,
+		NormalizeClientNotifications: func(_ *gin.Context, payload []byte, _ int64) ([]byte, error) {
+			received <- payload
+			return nil, gatewayhttp.NewOpenAIWSClientCloseError(coderws.StatusNormalClosure, "fixture payload accepted", nil)
+		},
+	}, firstMessageBackend{}, gatewayhttp.NewConcurrencyHelper(scheduler.NewConcurrencyService(nil), "", 0))
+	router := gin.New()
+	router.GET("/v1/responses", func(c *gin.Context) {
+		c.Set(authctx.ContextKeyUser, authctx.AuthSubject{UserID: 1})
+		c.Request = c.Request.WithContext(logging.IntoContext(c.Request.Context(), zap.New(core)))
+		handler.ResponsesWebSocket(c)
+	})
+	server := httptest.NewServer(router)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/v1/responses", nil)
+	require.NoError(t, err)
+	defer func() { _ = client.CloseNow() }()
+	payload := []byte(`{"type":"response.create","model":"test-model","input":"` + strings.Repeat("x", 128*1024) + `"}`)
+	time.Sleep(400 * time.Millisecond)
+	writer, err := client.Writer(ctx, coderws.MessageText)
+	require.NoError(t, err)
+	_, err = writer.Write(payload[:len(payload)/2])
+	require.NoError(t, err)
+	time.Sleep(400 * time.Millisecond)
+	_, err = writer.Write(payload[len(payload)/2:])
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	_, _, err = client.Read(ctx)
+	require.Equal(t, coderws.StatusNormalClosure, coderws.CloseStatus(err))
+	select {
+	case got := <-received:
+		require.Equal(t, payload, got)
+	case <-ctx.Done():
+		t.Fatal("valid fragmented first message never reached ingress validation")
+	}
+}

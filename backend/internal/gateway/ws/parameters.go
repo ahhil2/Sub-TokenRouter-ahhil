@@ -51,7 +51,7 @@ type Parameters struct {
 	QueueLimitPerConn                int     `json:"queue_limit_per_conn"`                 // waiters allowed per connection
 	PoolTargetUtilization            float64 `json:"pool_target_utilization"`              // target connection utilization ratio
 	PrewarmCooldownMS                int     `json:"prewarm_cooldown_ms"`                  // milliseconds
-	ClientFirstMessageTimeoutSeconds int     `json:"client_first_message_timeout_seconds"` // seconds
+	ClientFirstMessageTimeoutSeconds int     `json:"client_first_message_timeout_seconds"` // seconds per first-message wait/read phase
 	// IngressInterTurnIdleTimeoutSeconds permits zero to disable the between-turn
 	// client timer. The first-message timeout remains positive and applies when a
 	// connection is accepted.

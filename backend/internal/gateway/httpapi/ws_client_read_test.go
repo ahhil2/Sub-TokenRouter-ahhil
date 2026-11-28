@@ -12,8 +12,149 @@ import (
 	coderws "github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 
+	gatewayws "github.com/TokenFlux/TokenRouter/internal/gateway/ws"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
+
+type firstMessageOutcome struct {
+	typ     int
+	payload []byte
+	stats   gatewayws.FirstMessageReadStats
+	err     error
+}
+
+// firstMessagePair runs the actual first-message controller over a real socket.
+func firstMessagePair(t *testing.T, ctx context.Context, timeout time.Duration, limit int64) (*coderws.Conn, <-chan firstMessageOutcome) {
+	t.Helper()
+	done := make(chan firstMessageOutcome, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := coderws.Accept(w, r, nil)
+		if err != nil {
+			done <- firstMessageOutcome{err: err}
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		conn.SetReadLimit(limit)
+		typ, payload, stats, err := gatewayws.ReadClientFirstMessage(ctx, WSClientFrames{Conn: conn}, timeout)
+		done <- firstMessageOutcome{typ: typ, payload: payload, stats: stats, err: err}
+	}))
+	t.Cleanup(server.Close)
+	dialCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	client, _, err := coderws.Dial(dialCtx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.CloseNow() })
+	return client, done
+}
+
+func awaitFirstMessage(t *testing.T, done <-chan firstMessageOutcome) firstMessageOutcome {
+	t.Helper()
+	select {
+	case result := <-done:
+		return result
+	case <-time.After(3 * time.Second):
+		t.Fatal("first-message reader did not return after transport closure")
+		return firstMessageOutcome{}
+	}
+}
+
+// A late first fragment must receive a full transfer budget. Previously the
+// single timer closed this socket while the second fragment was still in flight.
+func TestReadClientFirstMessage_LateFragmentedMessageGetsFullTransferBudget(t *testing.T) {
+	const timeout = 600 * time.Millisecond
+	client, done := firstMessagePair(t, context.Background(), timeout, 256*1024)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	payload := []byte(`{"type":"response.create","input":"` + strings.Repeat("x", 128*1024) + `"}`)
+	time.Sleep(400 * time.Millisecond)
+	writer, err := client.Writer(ctx, coderws.MessageText)
+	require.NoError(t, err)
+	_, err = writer.Write(payload[:len(payload)/2])
+	require.NoError(t, err)
+	// The large first write flushes a nonfinal data frame. The final frame arrives
+	// after the old connection-wide deadline, within the new read-phase budget.
+	time.Sleep(400 * time.Millisecond)
+	_, err = writer.Write(payload[len(payload)/2:])
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	result := awaitFirstMessage(t, done)
+	require.NoError(t, result.err)
+	require.Equal(t, int(coderws.MessageText), result.typ)
+	require.Equal(t, payload, result.payload)
+	require.True(t, result.stats.MessageStarted)
+	require.Equal(t, int64(len(payload)), result.stats.ReceivedBytes)
+	require.Greater(t, result.stats.WaitDuration+result.stats.ReadDuration, timeout)
+}
+
+func TestReadClientFirstMessage_IdlePreconnectionClosesNormally(t *testing.T) {
+	client, done := firstMessagePair(t, context.Background(), 40*time.Millisecond, 1024)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, _, err := client.Read(ctx)
+	require.Equal(t, coderws.StatusNormalClosure, coderws.CloseStatus(err))
+	result := awaitFirstMessage(t, done)
+	require.ErrorIs(t, result.err, context.DeadlineExceeded)
+	var closed *gatewayws.ClientCloseError
+	require.ErrorAs(t, result.err, &closed)
+	require.Equal(t, 1000, closed.Status)
+	require.False(t, result.stats.MessageStarted)
+	require.Zero(t, result.stats.ReceivedBytes)
+}
+
+func TestReadClientFirstMessage_IncompletePayloadTimesOutWithProgress(t *testing.T) {
+	client, done := firstMessagePair(t, context.Background(), 100*time.Millisecond, 256*1024)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	writer, err := client.Writer(ctx, coderws.MessageBinary)
+	require.NoError(t, err)
+	_, err = writer.Write([]byte(strings.Repeat("x", 64*1024)))
+	require.NoError(t, err)
+	_, _, err = client.Read(ctx)
+	require.Equal(t, coderws.StatusPolicyViolation, coderws.CloseStatus(err))
+	result := awaitFirstMessage(t, done)
+	require.ErrorIs(t, result.err, context.DeadlineExceeded)
+	var closed *gatewayws.ClientCloseError
+	require.ErrorAs(t, result.err, &closed)
+	require.Equal(t, "first response.create message read timeout", closed.Reason)
+	require.True(t, result.stats.MessageStarted)
+	require.Positive(t, result.stats.ReceivedBytes)
+	require.GreaterOrEqual(t, result.stats.ReadDuration, 100*time.Millisecond)
+	require.Nil(t, result.payload, "incomplete JSON must never reach provider selection")
+}
+
+func TestReadClientFirstMessage_ControlClosureStillJoinsRead(t *testing.T) {
+	for _, cause := range []error{context.Canceled, scheduler.ErrOpenAIWSIngressLeaseLost} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(context.Canceled)
+			client, done := firstMessagePair(t, ctx, time.Second, 1024)
+			cancel(cause)
+			readCtx, cancelRead := context.WithTimeout(context.Background(), time.Second)
+			defer cancelRead()
+			_, _, err := client.Read(readCtx)
+			wantStatus := coderws.StatusGoingAway
+			if errors.Is(cause, scheduler.ErrOpenAIWSIngressLeaseLost) {
+				wantStatus = coderws.StatusTryAgainLater
+			}
+			require.Equal(t, wantStatus, coderws.CloseStatus(err))
+			result := awaitFirstMessage(t, done)
+			require.ErrorIs(t, result.err, cause)
+			require.False(t, result.stats.MessageStarted)
+		})
+	}
+}
+
+func TestReadClientFirstMessage_PreservesMessageLimit(t *testing.T) {
+	client, done := firstMessagePair(t, context.Background(), time.Second, 1024)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(strings.Repeat("x", 8192))))
+	_, _, err := client.Read(ctx)
+	require.Equal(t, coderws.StatusMessageTooBig, coderws.CloseStatus(err))
+	result := awaitFirstMessage(t, done)
+	require.ErrorIs(t, result.err, coderws.ErrMessageTooBig)
+	require.True(t, result.stats.MessageStarted)
+}
 
 // TestReadOpenAIWSClientMessage_ControlCloseFrames drives idle expiry,
 // missing-first-message expiry and ingress lease loss through a real WebSocket

@@ -373,7 +373,11 @@ gateway:
 
 也可以设置环境变量 `GATEWAY_OPENAI_WS_MODE_ROUTER_V2_ENABLED=true`。
 
-`gateway.openai_ws.client_first_message_timeout_seconds` 限制 WebSocket 升级之后，完整读取并解压客户端第一条 `response.create` 消息的总时间，默认 30 秒。上下文很大、图片较多或链路较慢时，可以调到 120 到 300 秒。这个截止时间在 HTTP bridge 的路由判断之前生效，bridge 模式同样受它约束。
+`gateway.openai_ws.client_first_message_timeout_seconds` 分别限制两个阶段：WebSocket 升级后等待首条数据消息，以及收到该消息头后完整读取并解压正文。每个阶段默认 30 秒，等待客户端开始发送不会占用正文读取时间。例如，第 29 秒收到消息头时，仍有完整的 30 秒读取正文。分片和 ping/pong 不会反复延长各阶段的截止时间。
+
+首条数据消息一直未开始时，网关以正常关闭码 `1000` 回收空闲连接，记录 `openai.websocket_first_message_idle_timeout`，不视为模型调用失败。消息已经开始但正文未读完时，以 `1008` 和 `first response.create message read timeout` 关闭，警告日志记录消息是否开始、已收到的解压后字节数、等待时间和读取时间；不保存正文。
+
+上下文很大、图片较多或链路较慢时，可以将每阶段预算调到 120 到 300 秒。这两个阶段都在 HTTP bridge 的路由判断之前，bridge 模式同样受它们约束。消息大小上限、连接租约以及父请求取消规则仍然生效。升级前的版本使用一个总计时器，配置值在升级后的含义变为每阶段预算。
 
 ```yaml
 gateway:

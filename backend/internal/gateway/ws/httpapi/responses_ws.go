@@ -48,7 +48,7 @@ type ResponsesWSOptions struct {
 	Runtime                        *gatewayws.Runtime // entry parameter snapshot source
 	MaxIngressConnectionsPerAPIKey int                // maximum accepted connections per Key
 	ReadLimit                      int64              // bytes
-	FirstMessageTimeout            time.Duration      // initial client frame budget
+	FirstMessageTimeout            time.Duration      // budget for each initial message wait/read phase
 	MaxProviderSwitches            int                // entry provider switch budget
 }
 
@@ -166,7 +166,7 @@ func (h *ResponsesWSHandler) ResponsesWebSocket(c *gin.Context) {
 		value := options.Runtime.Snapshot()
 		options.MaxIngressConnectionsPerAPIKey = value.MaxIngressConnectionsPerAPIKey
 		options.ReadLimit = value.ClientReadLimitBytes
-		// Freeze the configured seconds as this connection's initial read timer,
+		// Freeze the configured seconds as this connection's wait and read budgets,
 		// before upgrade so later runtime updates apply to newly accepted connections.
 		options.FirstMessageTimeout = time.Duration(value.ClientFirstMessageTimeoutSeconds) * time.Second
 	}
@@ -216,12 +216,10 @@ func (h *ResponsesWSHandler) ResponsesWebSocket(c *gin.Context) {
 	c.Set(responsesWSReadLimitContextKey, options.ReadLimit)
 
 	firstMessageTimeout := options.FirstMessageTimeout
-	msgType, firstMessage, err := gatewayws.ReadClientMessage(
+	msgType, firstMessage, readStats, err := gatewayws.ReadClientFirstMessage(
 		ctx,
 		gatewayhttp.WSClientFrames{Conn: wsConn},
 		firstMessageTimeout,
-		int(coderws.StatusPolicyViolation),
-		"missing first response.create message",
 	)
 	if err != nil {
 		if errors.Is(context.Cause(ctx), scheduler.ErrOpenAIWSIngressLeaseLost) {
@@ -230,14 +228,7 @@ func (h *ResponsesWSHandler) ResponsesWebSocket(c *gin.Context) {
 			return
 		}
 		closeStatus, closeReason := h.backend.SummarizeRead(err)
-		reqLog.Warn("openai.websocket_read_first_message_failed",
-			zap.Error(err),
-			zap.String("client_ip", clientIP),
-			zap.String("close_status", closeStatus),
-			zap.String("close_reason", closeReason),
-			zap.Duration("read_timeout", firstMessageTimeout),
-		)
-		gatewayhttp.CloseResponsesWS(wsConn, coderws.StatusPolicyViolation, "missing first response.create message")
+		logFirstMessageReadFailure(reqLog, firstMessageTimeout, readStats, err, clientIP, closeStatus, closeReason)
 		return
 	}
 	firstTurnStartedAt := time.Now()

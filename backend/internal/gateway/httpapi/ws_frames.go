@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"io"
 
 	coderws "github.com/coder/websocket"
 
@@ -18,6 +19,7 @@ import (
 // The interface assertion checks that the transport adapter covers ingress
 // frame writes and close operations in addition to controlled client reads.
 var _ gatewayws.ClientSocket = WSClientFrames{}
+var _ gatewayws.FirstMessageConn = WSClientFrames{}
 
 // WSClientFrames adapts coder/websocket frame and close enums to gateway integers.
 type WSClientFrames struct {
@@ -30,6 +32,13 @@ type WSClientFrames struct {
 func (c WSClientFrames) Read(ctx context.Context) (int, []byte, error) {
 	typ, body, err := c.Conn.Read(ctx)
 	return int(typ), body, err
+}
+
+// Reader exposes the first data-message header before its payload finishes.
+// The connection's read limit applies to the returned reader as it does to Read.
+func (c WSClientFrames) Reader(ctx context.Context) (int, io.Reader, error) {
+	typ, reader, err := c.Conn.Reader(ctx)
+	return int(typ), reader, err
 }
 
 // Write sends a frame synchronously through the bound WebSocket connection. It
