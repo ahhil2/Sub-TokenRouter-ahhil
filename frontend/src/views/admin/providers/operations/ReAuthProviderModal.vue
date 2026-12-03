@@ -11,21 +11,16 @@
         class="rounded-surface border border-gray-200 bg-gray-50 p-4 dark:border-dark-600 dark:bg-dark-800"
       >
         <div class="flex items-center gap-3">
-          <div
-            :class="[
-              'flex h-10 w-10 items-center justify-center rounded-control bg-gradient-to-br',
-              isOpenAILike
-                ? 'from-green-500 to-green-600'
-                : isGemini
-                  ? 'from-blue-500 to-blue-600'
-                  : isAntigravity
-                    ? 'from-purple-500 to-purple-600'
-                    : isGrok
-                      ? 'from-zinc-700 to-zinc-900'
-                      : 'from-orange-500 to-orange-600',
-            ]"
-          >
-            <Icon name="sparkles" size="md" class="text-white" />
+          <div class="flex h-10 w-10 shrink-0 items-center justify-center">
+            <!-- Antigravity uses the existing platform glyph because the shared brand catalog does not provide artwork for this platform. -->
+            <PlatformIcon
+              v-if="isAntigravity"
+              :platform="provider.platform"
+              size="lg"
+              class="text-gray-500 dark:text-dark-400"
+              aria-hidden="true"
+            />
+            <ProviderIcon v-else :brand="provider.platform" size="22px" />
           </div>
           <div>
             <span class="block font-semibold text-gray-900 dark:text-white">{{
@@ -89,34 +84,27 @@
           <div
             :class="[
               'flex h-8 w-8 shrink-0 items-center justify-center rounded-control',
-              geminiOAuthType === 'google_one'
-                ? 'bg-purple-500 text-white'
-                : geminiOAuthType === 'code_assist'
-                  ? 'bg-blue-500 text-white'
-                  : 'bg-amber-500 text-white',
+              geminiOAuthType === 'code_assist'
+                ? 'bg-blue-500 text-white'
+                : 'bg-amber-500 text-white',
             ]"
           >
-            <Icon v-if="geminiOAuthType === 'google_one'" name="user" size="sm" />
-            <Icon v-else-if="geminiOAuthType === 'code_assist'" name="cloud" size="sm" />
+            <Icon v-if="geminiOAuthType === 'code_assist'" name="cloud" size="sm" />
             <Icon v-else name="sparkles" size="sm" />
           </div>
           <div>
             <span class="block text-sm font-medium text-gray-900 dark:text-white">
               {{
-                geminiOAuthType === 'google_one'
-                  ? 'Google One'
-                  : geminiOAuthType === 'code_assist'
-                    ? t('admin.providers.gemini.oauthType.builtInTitle')
-                    : t('admin.providers.gemini.oauthType.customTitle')
+                geminiOAuthType === 'code_assist'
+                  ? t('admin.providers.gemini.oauthType.builtInTitle')
+                  : t('admin.providers.gemini.oauthType.customTitle')
               }}
             </span>
             <span class="text-xs text-gray-500 dark:text-gray-400">
               {{
-                geminiOAuthType === 'google_one'
-                  ? '个人提供商'
-                  : geminiOAuthType === 'code_assist'
-                    ? t('admin.providers.gemini.oauthType.builtInDesc')
-                    : t('admin.providers.gemini.oauthType.customDesc')
+                geminiOAuthType === 'code_assist'
+                  ? t('admin.providers.gemini.oauthType.builtInDesc')
+                  : t('admin.providers.gemini.oauthType.customDesc')
               }}
             </span>
           </div>
@@ -149,7 +137,8 @@
                   ? 'grok'
                   : 'anthropic'
         "
-        :show-project-id="isGemini && geminiOAuthType === 'code_assist'"
+        :show-project-id="isAntigravity || (isGemini && geminiOAuthType === 'code_assist')"
+        :initial-project-id="existingGoogleProjectId"
         :initial-input-method="grokInitialInputMethod"
         @generate-url="handleGenerateUrl"
         @cookie-auth="handleCookieAuth"
@@ -204,6 +193,8 @@ import { useAntigravityOAuth } from '@/composables/useAntigravityOAuth'
 import { useGrokOAuth } from '@/composables/useGrokOAuth'
 import type { Provider } from '@/api/admin/providers.types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import PlatformIcon from '@/components/common/PlatformIcon.vue'
+import ProviderIcon from '@/components/common/ProviderIcon.vue'
 import Icon from '@/components/icons/Icon.vue'
 import OAuthAuthorizationFlow from '@/components/provider/OAuthAuthorizationFlow.vue'
 
@@ -214,13 +205,11 @@ import OAuthAuthorizationFlow from '@/components/provider/OAuthAuthorizationFlow
  * credential building, and error feedback. Reopening initializes authentication choices from
  * the current provider record.
  *
- * Credential persistence differs by platform. Apply-credential endpoints return the updated
- * provider in one call, while other paths update credentials and then clear provider error
- * state. Parent notification and closure follow successful persistence, so a failure in the
- * later clear-error step can occur after credentials were already written. Authorization codes,
- * cookies, SSO tokens, and refresh tokens feed their respective exchange or validation flows.
- * Claude code and cookie paths save tokenInfo directly and build extra metadata separately;
- * the other platform flows construct credentials with their composable builders.
+ * Exchanged authorization codes, Claude session cookies, Grok SSO cookies, and refresh tokens
+ * persist through applyOAuthCredentials in a single request. That endpoint merges the new
+ * credentials and extra metadata into the existing provider record, clears error state, and
+ * invalidates cached tokens without overwriting unrelated fields such as model mappings or TLS
+ * router bindings. Parent notification and dialog closure follow successful persistence.
  */
 
 /**
@@ -294,7 +283,22 @@ const oauthFlowRef = ref<OAuthFlowExposed | null>(null)
  * generation, code exchange, and persisted provider credentials.
  */
 const addMethod = ref<AddMethod>('oauth')
-const geminiOAuthType = ref<'code_assist' | 'google_one' | 'ai_studio'>('code_assist')
+const geminiOAuthType = ref<'code_assist' | 'ai_studio'>('code_assist')
+
+/**
+ * existingGoogleProjectId reads any saved GCP Project ID from Gemini or Antigravity
+ * credentials so reauthorization pre-populates the Project ID input.
+ */
+const existingGoogleProjectId = computed(() => {
+  const creds = (props.provider?.credentials || {}) as Record<string, unknown>
+  if (typeof creds.project_id === 'string' && creds.project_id.trim()) {
+    return creds.project_id.trim()
+  }
+  if (typeof creds.antigravity_project_id === 'string' && creds.antigravity_project_id.trim()) {
+    return creds.antigravity_project_id.trim()
+  }
+  return ''
+})
 
 /**
  * Platform predicates select OAuth composables and input capabilities, including OpenAI-like
@@ -444,10 +448,10 @@ const handleGenerateUrl = async () => {
  * prevents exchange. Entered state takes precedence over the composable session state where
  * that platform uses one.
  *
- * OpenAI and Grok use applyOAuthCredentials with built extra metadata. Gemini, Antigravity, and
- * Claude paths update credentials before separately clearing provider error state, so these two
- * writes are not an atomic operation. Success emits the returned provider before closing;
- * failures remain in the platform error state and use its corresponding feedback path.
+ * All platform branches persist through applyOAuthCredentials so new credentials and extra
+ * metadata merge into the existing provider record and clear its error state in one request.
+ * Success emits the returned provider before closing; failures remain in the platform error
+ * state and use its corresponding feedback path.
  */
 const handleExchangeCode = async () => {
   if (!props.provider) return
@@ -508,6 +512,8 @@ const handleExchangeCode = async () => {
       code: authCode.trim(),
       sessionId,
       state: stateToUse,
+      projectId:
+        geminiOAuthType.value === 'code_assist' ? oauthFlowRef.value?.projectId : undefined,
       proxyId: props.provider.proxy_id,
       oauthType: geminiOAuthType.value,
       tierId:
@@ -518,15 +524,14 @@ const handleExchangeCode = async () => {
     if (!tokenInfo) return
 
     const credentials = geminiOAuth.buildCredentials(tokenInfo)
+    const extra = geminiOAuth.buildExtraInfo(tokenInfo)
 
     try {
-      // Save credentials before clearError so recovery follows an accepted update; a later
-      // clearError failure leaves those credentials stored and keeps the dialog open.
-      await adminAPI.providers.update(props.provider.id, {
+      const updatedProvider = await adminAPI.providers.applyOAuthCredentials(props.provider.id, {
         type: 'oauth',
         credentials,
+        extra,
       })
-      const updatedProvider = await adminAPI.providers.clearError(props.provider.id)
       appStore.showSuccess(t('admin.providers.reAuthorizedSuccess'))
       emit('reauthorized', updatedProvider)
       handleClose()
@@ -548,20 +553,20 @@ const handleExchangeCode = async () => {
       code: authCode.trim(),
       sessionId,
       state: stateToUse,
+      projectId: oauthFlowRef.value?.projectId || existingGoogleProjectId.value || undefined,
       proxyId: props.provider.proxy_id,
     })
     if (!tokenInfo) return
 
     const credentials = antigravityOAuth.buildCredentials(tokenInfo)
+    const extra = antigravityOAuth.buildExtraInfo?.(tokenInfo)
 
     try {
-      // Save credentials before clearError so recovery follows an accepted update; a later
-      // clearError failure leaves those credentials stored and keeps the dialog open.
-      await adminAPI.providers.update(props.provider.id, {
+      const updatedProvider = await adminAPI.providers.applyOAuthCredentials(props.provider.id, {
         type: 'oauth',
         credentials,
+        ...(extra ? { extra } : {}),
       })
-      const updatedProvider = await adminAPI.providers.clearError(props.provider.id)
       appStore.showSuccess(t('admin.providers.reAuthorizedSuccess'))
       emit('reauthorized', updatedProvider)
       handleClose()
@@ -626,17 +631,11 @@ const handleExchangeCode = async () => {
 
       const extra = claudeOAuth.buildExtraInfo(tokenInfo)
 
-      // Persist the exchanged credential payload before clearing provider errors so error
-      // recovery follows a successfully accepted credential write.
-      await adminAPI.providers.update(props.provider.id, {
-        type: addMethod.value, // Update type based on selected method
+      const updatedProvider = await adminAPI.providers.applyOAuthCredentials(props.provider.id, {
+        type: addMethod.value,
         credentials: tokenInfo,
         extra,
       })
-
-      // Clear provider error state after the credential update; failure here leaves the earlier
-      // credential write committed and reports incomplete recovery.
-      const updatedProvider = await adminAPI.providers.clearError(props.provider.id)
 
       appStore.showSuccess(t('admin.providers.reAuthorizedSuccess'))
       emit('reauthorized', updatedProvider)
@@ -656,10 +655,10 @@ const handleExchangeCode = async () => {
  * method when a provider is selected and is not OpenAI-like. It stores the returned tokenInfo
  * directly as credentials and builds extra metadata through the Claude composable.
  *
- * The credential update precedes clearError, and a clearError failure leaves the accepted
- * credential write in place. Failures populate the Claude error state and leave the dialog
- * open. Successful completion emits the recovered provider before closing, and the loading
- * flag resets after either outcome.
+ * Persistence calls applyOAuthCredentials so the exchanged credentials and extra metadata merge
+ * into the existing provider record and clear its error state in one request. Failures populate
+ * the Claude error state and leave the dialog open. Successful completion emits the recovered
+ * provider before closing, and the loading flag resets after either outcome.
  */
 const handleCookieAuth = async (sessionKey: string) => {
   if (!props.provider || isOpenAILike.value) return
@@ -682,17 +681,11 @@ const handleCookieAuth = async (sessionKey: string) => {
 
     const extra = claudeOAuth.buildExtraInfo(tokenInfo)
 
-    // Persist the exchanged credential payload before clearing provider errors so error
-    // recovery follows a successfully accepted credential write.
-    await adminAPI.providers.update(props.provider.id, {
-      type: addMethod.value, // Update type based on selected method
+    const updatedProvider = await adminAPI.providers.applyOAuthCredentials(props.provider.id, {
+      type: addMethod.value,
       credentials: tokenInfo,
       extra,
     })
-
-    // Clear provider error state after the credential update; failure here leaves the earlier
-    // credential write committed and reports incomplete recovery.
-    const updatedProvider = await adminAPI.providers.clearError(props.provider.id)
 
     appStore.showSuccess(t('admin.providers.reAuthorizedSuccess'))
     emit('reauthorized', updatedProvider)
@@ -785,12 +778,15 @@ const handleValidateRefreshToken = async (refreshTokenInput: string) => {
     const tokenInfo = await antigravityOAuth.validateRefreshToken(
       refreshToken,
       props.provider.proxy_id,
+      oauthFlowRef.value?.projectId || existingGoogleProjectId.value || undefined,
     )
     if (!tokenInfo) return
 
+    const extra = antigravityOAuth.buildExtraInfo?.(tokenInfo)
     const updatedProvider = await adminAPI.providers.applyOAuthCredentials(props.provider.id, {
       type: 'oauth',
       credentials: antigravityOAuth.buildCredentials(tokenInfo, refreshToken),
+      ...(extra ? { extra } : {}),
     })
     appStore.showSuccess(t('admin.providers.reAuthorizedSuccess'))
     emit('reauthorized', updatedProvider)
@@ -885,12 +881,7 @@ watch(
       }
       if (isGemini.value) {
         const creds = (props.provider.credentials || {}) as Record<string, unknown>
-        geminiOAuthType.value =
-          creds.oauth_type === 'google_one'
-            ? 'google_one'
-            : creds.oauth_type === 'ai_studio'
-              ? 'ai_studio'
-              : 'code_assist'
+        geminiOAuthType.value = creds.oauth_type === 'ai_studio' ? 'ai_studio' : 'code_assist'
       }
     } else {
       resetState()

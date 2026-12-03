@@ -77,6 +77,32 @@ func (_u *UsageLogUpdate) AddImageCacheReadTokens(v int) *UsageLogUpdate {
 	return _u
 }
 
+// SetRequestSource sets the "request_source" field.
+func (_u *UsageLogUpdate) SetRequestSource(v string) *UsageLogUpdate {
+	_u.mutation.SetRequestSource(v)
+	return _u
+}
+
+// SetNillableRequestSource sets the "request_source" field if the given value is not nil.
+func (_u *UsageLogUpdate) SetNillableRequestSource(v *string) *UsageLogUpdate {
+	if v != nil {
+		_u.SetRequestSource(*v)
+	}
+	return _u
+}
+
+// SetSystemUsage sets the "system_usage" field.
+func (_u *UsageLogUpdate) SetSystemUsage(v map[string]interface{}) *UsageLogUpdate {
+	_u.mutation.SetSystemUsage(v)
+	return _u
+}
+
+// ClearSystemUsage clears the value of the "system_usage" field.
+func (_u *UsageLogUpdate) ClearSystemUsage() *UsageLogUpdate {
+	_u.mutation.ClearSystemUsage()
+	return _u
+}
+
 // SetUserID sets the "user_id" field.
 func (_u *UsageLogUpdate) SetUserID(v int64) *UsageLogUpdate {
 	_u.mutation.SetUserID(v)
@@ -88,6 +114,12 @@ func (_u *UsageLogUpdate) SetNillableUserID(v *int64) *UsageLogUpdate {
 	if v != nil {
 		_u.SetUserID(*v)
 	}
+	return _u
+}
+
+// ClearUserID clears the value of the "user_id" field.
+func (_u *UsageLogUpdate) ClearUserID() *UsageLogUpdate {
+	_u.mutation.ClearUserID()
 	return _u
 }
 
@@ -149,6 +181,12 @@ func (_u *UsageLogUpdate) SetNillableAPIKeyID(v *int64) *UsageLogUpdate {
 	if v != nil {
 		_u.SetAPIKeyID(*v)
 	}
+	return _u
+}
+
+// ClearAPIKeyID clears the value of the "api_key_id" field.
+func (_u *UsageLogUpdate) ClearAPIKeyID() *UsageLogUpdate {
+	_u.mutation.ClearAPIKeyID()
 	return _u
 }
 
@@ -558,6 +596,84 @@ func (_u *UsageLogUpdate) SetNillableCacheCreation1hTokens(v *int) *UsageLogUpda
 // AddCacheCreation1hTokens adds value to the "cache_creation_1h_tokens" field.
 func (_u *UsageLogUpdate) AddCacheCreation1hTokens(v int) *UsageLogUpdate {
 	_u.mutation.AddCacheCreation1hTokens(v)
+	return _u
+}
+
+// SetCacheCreation30mTokens sets the "cache_creation_30m_tokens" field.
+func (_u *UsageLogUpdate) SetCacheCreation30mTokens(v int) *UsageLogUpdate {
+	_u.mutation.ResetCacheCreation30mTokens()
+	_u.mutation.SetCacheCreation30mTokens(v)
+	return _u
+}
+
+// SetNillableCacheCreation30mTokens sets the "cache_creation_30m_tokens" field if the given value is not nil.
+func (_u *UsageLogUpdate) SetNillableCacheCreation30mTokens(v *int) *UsageLogUpdate {
+	if v != nil {
+		_u.SetCacheCreation30mTokens(*v)
+	}
+	return _u
+}
+
+// AddCacheCreation30mTokens adds value to the "cache_creation_30m_tokens" field.
+func (_u *UsageLogUpdate) AddCacheCreation30mTokens(v int) *UsageLogUpdate {
+	_u.mutation.AddCacheCreation30mTokens(v)
+	return _u
+}
+
+// ClearCacheCreation30mTokens clears the value of the "cache_creation_30m_tokens" field.
+func (_u *UsageLogUpdate) ClearCacheCreation30mTokens() *UsageLogUpdate {
+	_u.mutation.ClearCacheCreation30mTokens()
+	return _u
+}
+
+// SetCacheCreation12hTokens sets the "cache_creation_12h_tokens" field.
+func (_u *UsageLogUpdate) SetCacheCreation12hTokens(v int) *UsageLogUpdate {
+	_u.mutation.ResetCacheCreation12hTokens()
+	_u.mutation.SetCacheCreation12hTokens(v)
+	return _u
+}
+
+// SetNillableCacheCreation12hTokens sets the "cache_creation_12h_tokens" field if the given value is not nil.
+func (_u *UsageLogUpdate) SetNillableCacheCreation12hTokens(v *int) *UsageLogUpdate {
+	if v != nil {
+		_u.SetCacheCreation12hTokens(*v)
+	}
+	return _u
+}
+
+// AddCacheCreation12hTokens adds value to the "cache_creation_12h_tokens" field.
+func (_u *UsageLogUpdate) AddCacheCreation12hTokens(v int) *UsageLogUpdate {
+	_u.mutation.AddCacheCreation12hTokens(v)
+	return _u
+}
+
+// ClearCacheCreation12hTokens clears the value of the "cache_creation_12h_tokens" field.
+func (_u *UsageLogUpdate) ClearCacheCreation12hTokens() *UsageLogUpdate {
+	_u.mutation.ClearCacheCreation12hTokens()
+	return _u
+}
+
+// SetCacheWriteAnomaly sets the "cache_write_anomaly" field.
+func (_u *UsageLogUpdate) SetCacheWriteAnomaly(v map[string]interface{}) *UsageLogUpdate {
+	_u.mutation.SetCacheWriteAnomaly(v)
+	return _u
+}
+
+// ClearCacheWriteAnomaly clears the value of the "cache_write_anomaly" field.
+func (_u *UsageLogUpdate) ClearCacheWriteAnomaly() *UsageLogUpdate {
+	_u.mutation.ClearCacheWriteAnomaly()
+	return _u
+}
+
+// SetProtocolConversion sets the "protocol_conversion" field.
+func (_u *UsageLogUpdate) SetProtocolConversion(v map[string]interface{}) *UsageLogUpdate {
+	_u.mutation.SetProtocolConversion(v)
+	return _u
+}
+
+// ClearProtocolConversion clears the value of the "protocol_conversion" field.
+func (_u *UsageLogUpdate) ClearProtocolConversion() *UsageLogUpdate {
+	_u.mutation.ClearProtocolConversion()
 	return _u
 }
 
@@ -1218,6 +1334,11 @@ func (_u *UsageLogUpdate) ExecX(ctx context.Context) {
 
 // check runs all checks and user-defined validators on the builder.
 func (_u *UsageLogUpdate) check() error {
+	if v, ok := _u.mutation.RequestSource(); ok {
+		if err := usagelog.RequestSourceValidator(v); err != nil {
+			return &ValidationError{Name: "request_source", err: fmt.Errorf(`ent: validator failed for field "UsageLog.request_source": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.Platform(); ok {
 		if err := usagelog.PlatformValidator(v); err != nil {
 			return &ValidationError{Name: "platform", err: fmt.Errorf(`ent: validator failed for field "UsageLog.platform": %w`, err)}
@@ -1303,12 +1424,6 @@ func (_u *UsageLogUpdate) check() error {
 			return &ValidationError{Name: "video_resolution", err: fmt.Errorf(`ent: validator failed for field "UsageLog.video_resolution": %w`, err)}
 		}
 	}
-	if _u.mutation.UserCleared() && len(_u.mutation.UserIDs()) > 0 {
-		return errors.New(`ent: clearing a required unique edge "UsageLog.user"`)
-	}
-	if _u.mutation.APIKeyCleared() && len(_u.mutation.APIKeyIDs()) > 0 {
-		return errors.New(`ent: clearing a required unique edge "UsageLog.api_key"`)
-	}
 	if _u.mutation.ProviderCleared() && len(_u.mutation.ProviderIDs()) > 0 {
 		return errors.New(`ent: clearing a required unique edge "UsageLog.provider"`)
 	}
@@ -1338,6 +1453,15 @@ func (_u *UsageLogUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AddedImageCacheReadTokens(); ok {
 		_spec.AddField(usagelog.FieldImageCacheReadTokens, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.RequestSource(); ok {
+		_spec.SetField(usagelog.FieldRequestSource, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.SystemUsage(); ok {
+		_spec.SetField(usagelog.FieldSystemUsage, field.TypeJSON, value)
+	}
+	if _u.mutation.SystemUsageCleared() {
+		_spec.ClearField(usagelog.FieldSystemUsage, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.BillingUserID(); ok {
 		_spec.SetField(usagelog.FieldBillingUserID, field.TypeInt64, value)
@@ -1449,6 +1573,36 @@ func (_u *UsageLogUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AddedCacheCreation1hTokens(); ok {
 		_spec.AddField(usagelog.FieldCacheCreation1hTokens, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.CacheCreation30mTokens(); ok {
+		_spec.SetField(usagelog.FieldCacheCreation30mTokens, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedCacheCreation30mTokens(); ok {
+		_spec.AddField(usagelog.FieldCacheCreation30mTokens, field.TypeInt, value)
+	}
+	if _u.mutation.CacheCreation30mTokensCleared() {
+		_spec.ClearField(usagelog.FieldCacheCreation30mTokens, field.TypeInt)
+	}
+	if value, ok := _u.mutation.CacheCreation12hTokens(); ok {
+		_spec.SetField(usagelog.FieldCacheCreation12hTokens, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedCacheCreation12hTokens(); ok {
+		_spec.AddField(usagelog.FieldCacheCreation12hTokens, field.TypeInt, value)
+	}
+	if _u.mutation.CacheCreation12hTokensCleared() {
+		_spec.ClearField(usagelog.FieldCacheCreation12hTokens, field.TypeInt)
+	}
+	if value, ok := _u.mutation.CacheWriteAnomaly(); ok {
+		_spec.SetField(usagelog.FieldCacheWriteAnomaly, field.TypeJSON, value)
+	}
+	if _u.mutation.CacheWriteAnomalyCleared() {
+		_spec.ClearField(usagelog.FieldCacheWriteAnomaly, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.ProtocolConversion(); ok {
+		_spec.SetField(usagelog.FieldProtocolConversion, field.TypeJSON, value)
+	}
+	if _u.mutation.ProtocolConversionCleared() {
+		_spec.ClearField(usagelog.FieldProtocolConversion, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.InputCost(); ok {
 		_spec.SetField(usagelog.FieldInputCost, field.TypeFloat64, value)
@@ -1859,6 +2013,32 @@ func (_u *UsageLogUpdateOne) AddImageCacheReadTokens(v int) *UsageLogUpdateOne {
 	return _u
 }
 
+// SetRequestSource sets the "request_source" field.
+func (_u *UsageLogUpdateOne) SetRequestSource(v string) *UsageLogUpdateOne {
+	_u.mutation.SetRequestSource(v)
+	return _u
+}
+
+// SetNillableRequestSource sets the "request_source" field if the given value is not nil.
+func (_u *UsageLogUpdateOne) SetNillableRequestSource(v *string) *UsageLogUpdateOne {
+	if v != nil {
+		_u.SetRequestSource(*v)
+	}
+	return _u
+}
+
+// SetSystemUsage sets the "system_usage" field.
+func (_u *UsageLogUpdateOne) SetSystemUsage(v map[string]interface{}) *UsageLogUpdateOne {
+	_u.mutation.SetSystemUsage(v)
+	return _u
+}
+
+// ClearSystemUsage clears the value of the "system_usage" field.
+func (_u *UsageLogUpdateOne) ClearSystemUsage() *UsageLogUpdateOne {
+	_u.mutation.ClearSystemUsage()
+	return _u
+}
+
 // SetUserID sets the "user_id" field.
 func (_u *UsageLogUpdateOne) SetUserID(v int64) *UsageLogUpdateOne {
 	_u.mutation.SetUserID(v)
@@ -1870,6 +2050,12 @@ func (_u *UsageLogUpdateOne) SetNillableUserID(v *int64) *UsageLogUpdateOne {
 	if v != nil {
 		_u.SetUserID(*v)
 	}
+	return _u
+}
+
+// ClearUserID clears the value of the "user_id" field.
+func (_u *UsageLogUpdateOne) ClearUserID() *UsageLogUpdateOne {
+	_u.mutation.ClearUserID()
 	return _u
 }
 
@@ -1931,6 +2117,12 @@ func (_u *UsageLogUpdateOne) SetNillableAPIKeyID(v *int64) *UsageLogUpdateOne {
 	if v != nil {
 		_u.SetAPIKeyID(*v)
 	}
+	return _u
+}
+
+// ClearAPIKeyID clears the value of the "api_key_id" field.
+func (_u *UsageLogUpdateOne) ClearAPIKeyID() *UsageLogUpdateOne {
+	_u.mutation.ClearAPIKeyID()
 	return _u
 }
 
@@ -2340,6 +2532,84 @@ func (_u *UsageLogUpdateOne) SetNillableCacheCreation1hTokens(v *int) *UsageLogU
 // AddCacheCreation1hTokens adds value to the "cache_creation_1h_tokens" field.
 func (_u *UsageLogUpdateOne) AddCacheCreation1hTokens(v int) *UsageLogUpdateOne {
 	_u.mutation.AddCacheCreation1hTokens(v)
+	return _u
+}
+
+// SetCacheCreation30mTokens sets the "cache_creation_30m_tokens" field.
+func (_u *UsageLogUpdateOne) SetCacheCreation30mTokens(v int) *UsageLogUpdateOne {
+	_u.mutation.ResetCacheCreation30mTokens()
+	_u.mutation.SetCacheCreation30mTokens(v)
+	return _u
+}
+
+// SetNillableCacheCreation30mTokens sets the "cache_creation_30m_tokens" field if the given value is not nil.
+func (_u *UsageLogUpdateOne) SetNillableCacheCreation30mTokens(v *int) *UsageLogUpdateOne {
+	if v != nil {
+		_u.SetCacheCreation30mTokens(*v)
+	}
+	return _u
+}
+
+// AddCacheCreation30mTokens adds value to the "cache_creation_30m_tokens" field.
+func (_u *UsageLogUpdateOne) AddCacheCreation30mTokens(v int) *UsageLogUpdateOne {
+	_u.mutation.AddCacheCreation30mTokens(v)
+	return _u
+}
+
+// ClearCacheCreation30mTokens clears the value of the "cache_creation_30m_tokens" field.
+func (_u *UsageLogUpdateOne) ClearCacheCreation30mTokens() *UsageLogUpdateOne {
+	_u.mutation.ClearCacheCreation30mTokens()
+	return _u
+}
+
+// SetCacheCreation12hTokens sets the "cache_creation_12h_tokens" field.
+func (_u *UsageLogUpdateOne) SetCacheCreation12hTokens(v int) *UsageLogUpdateOne {
+	_u.mutation.ResetCacheCreation12hTokens()
+	_u.mutation.SetCacheCreation12hTokens(v)
+	return _u
+}
+
+// SetNillableCacheCreation12hTokens sets the "cache_creation_12h_tokens" field if the given value is not nil.
+func (_u *UsageLogUpdateOne) SetNillableCacheCreation12hTokens(v *int) *UsageLogUpdateOne {
+	if v != nil {
+		_u.SetCacheCreation12hTokens(*v)
+	}
+	return _u
+}
+
+// AddCacheCreation12hTokens adds value to the "cache_creation_12h_tokens" field.
+func (_u *UsageLogUpdateOne) AddCacheCreation12hTokens(v int) *UsageLogUpdateOne {
+	_u.mutation.AddCacheCreation12hTokens(v)
+	return _u
+}
+
+// ClearCacheCreation12hTokens clears the value of the "cache_creation_12h_tokens" field.
+func (_u *UsageLogUpdateOne) ClearCacheCreation12hTokens() *UsageLogUpdateOne {
+	_u.mutation.ClearCacheCreation12hTokens()
+	return _u
+}
+
+// SetCacheWriteAnomaly sets the "cache_write_anomaly" field.
+func (_u *UsageLogUpdateOne) SetCacheWriteAnomaly(v map[string]interface{}) *UsageLogUpdateOne {
+	_u.mutation.SetCacheWriteAnomaly(v)
+	return _u
+}
+
+// ClearCacheWriteAnomaly clears the value of the "cache_write_anomaly" field.
+func (_u *UsageLogUpdateOne) ClearCacheWriteAnomaly() *UsageLogUpdateOne {
+	_u.mutation.ClearCacheWriteAnomaly()
+	return _u
+}
+
+// SetProtocolConversion sets the "protocol_conversion" field.
+func (_u *UsageLogUpdateOne) SetProtocolConversion(v map[string]interface{}) *UsageLogUpdateOne {
+	_u.mutation.SetProtocolConversion(v)
+	return _u
+}
+
+// ClearProtocolConversion clears the value of the "protocol_conversion" field.
+func (_u *UsageLogUpdateOne) ClearProtocolConversion() *UsageLogUpdateOne {
+	_u.mutation.ClearProtocolConversion()
 	return _u
 }
 
@@ -3013,6 +3283,11 @@ func (_u *UsageLogUpdateOne) ExecX(ctx context.Context) {
 
 // check runs all checks and user-defined validators on the builder.
 func (_u *UsageLogUpdateOne) check() error {
+	if v, ok := _u.mutation.RequestSource(); ok {
+		if err := usagelog.RequestSourceValidator(v); err != nil {
+			return &ValidationError{Name: "request_source", err: fmt.Errorf(`ent: validator failed for field "UsageLog.request_source": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.Platform(); ok {
 		if err := usagelog.PlatformValidator(v); err != nil {
 			return &ValidationError{Name: "platform", err: fmt.Errorf(`ent: validator failed for field "UsageLog.platform": %w`, err)}
@@ -3098,12 +3373,6 @@ func (_u *UsageLogUpdateOne) check() error {
 			return &ValidationError{Name: "video_resolution", err: fmt.Errorf(`ent: validator failed for field "UsageLog.video_resolution": %w`, err)}
 		}
 	}
-	if _u.mutation.UserCleared() && len(_u.mutation.UserIDs()) > 0 {
-		return errors.New(`ent: clearing a required unique edge "UsageLog.user"`)
-	}
-	if _u.mutation.APIKeyCleared() && len(_u.mutation.APIKeyIDs()) > 0 {
-		return errors.New(`ent: clearing a required unique edge "UsageLog.api_key"`)
-	}
 	if _u.mutation.ProviderCleared() && len(_u.mutation.ProviderIDs()) > 0 {
 		return errors.New(`ent: clearing a required unique edge "UsageLog.provider"`)
 	}
@@ -3150,6 +3419,15 @@ func (_u *UsageLogUpdateOne) sqlSave(ctx context.Context) (_node *UsageLog, err 
 	}
 	if value, ok := _u.mutation.AddedImageCacheReadTokens(); ok {
 		_spec.AddField(usagelog.FieldImageCacheReadTokens, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.RequestSource(); ok {
+		_spec.SetField(usagelog.FieldRequestSource, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.SystemUsage(); ok {
+		_spec.SetField(usagelog.FieldSystemUsage, field.TypeJSON, value)
+	}
+	if _u.mutation.SystemUsageCleared() {
+		_spec.ClearField(usagelog.FieldSystemUsage, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.BillingUserID(); ok {
 		_spec.SetField(usagelog.FieldBillingUserID, field.TypeInt64, value)
@@ -3261,6 +3539,36 @@ func (_u *UsageLogUpdateOne) sqlSave(ctx context.Context) (_node *UsageLog, err 
 	}
 	if value, ok := _u.mutation.AddedCacheCreation1hTokens(); ok {
 		_spec.AddField(usagelog.FieldCacheCreation1hTokens, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.CacheCreation30mTokens(); ok {
+		_spec.SetField(usagelog.FieldCacheCreation30mTokens, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedCacheCreation30mTokens(); ok {
+		_spec.AddField(usagelog.FieldCacheCreation30mTokens, field.TypeInt, value)
+	}
+	if _u.mutation.CacheCreation30mTokensCleared() {
+		_spec.ClearField(usagelog.FieldCacheCreation30mTokens, field.TypeInt)
+	}
+	if value, ok := _u.mutation.CacheCreation12hTokens(); ok {
+		_spec.SetField(usagelog.FieldCacheCreation12hTokens, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedCacheCreation12hTokens(); ok {
+		_spec.AddField(usagelog.FieldCacheCreation12hTokens, field.TypeInt, value)
+	}
+	if _u.mutation.CacheCreation12hTokensCleared() {
+		_spec.ClearField(usagelog.FieldCacheCreation12hTokens, field.TypeInt)
+	}
+	if value, ok := _u.mutation.CacheWriteAnomaly(); ok {
+		_spec.SetField(usagelog.FieldCacheWriteAnomaly, field.TypeJSON, value)
+	}
+	if _u.mutation.CacheWriteAnomalyCleared() {
+		_spec.ClearField(usagelog.FieldCacheWriteAnomaly, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.ProtocolConversion(); ok {
+		_spec.SetField(usagelog.FieldProtocolConversion, field.TypeJSON, value)
+	}
+	if _u.mutation.ProtocolConversionCleared() {
+		_spec.ClearField(usagelog.FieldProtocolConversion, field.TypeJSON)
 	}
 	if value, ok := _u.mutation.InputCost(); ok {
 		_spec.SetField(usagelog.FieldInputCost, field.TypeFloat64, value)

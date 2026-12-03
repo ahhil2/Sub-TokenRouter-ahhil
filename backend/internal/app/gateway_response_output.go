@@ -14,10 +14,10 @@ import (
 
 // gateway_response_output.go constructs OpenAI response handling with shared
 // health, session state, and header policy.
-// OpenAI output shares provider health, reasoning history, response lineage,
-// and the proxy stream circuit. Its startup options retain platform stream
-// budgets and a default response-read limit. The compatible provider selector
-// supplies the continuation lifetime used when recording response lineage.
+// OpenAI output shares provider health, response lineage, and the proxy stream
+// circuit. Its startup options retain platform stream budgets and a default
+// response-read limit. The compatible provider selector supplies the
+// continuation lifetime used when recording response lineage.
 
 // provideOpenAIResponseHealth combines shared containment, transient models,
 // and deferred writes.
@@ -29,9 +29,9 @@ func provideOpenAIResponseHealth(observer *provideradapter.UpstreamHealth, block
 // health and session services. Nil cfg uses the default read bytes; positive
 // configured bytes replace them. Identity supplies redaction, and choices
 // supplies the response-lineage lifetime callback used during completion.
-func provideOpenAIResponseOutput(cfg *config.Config, health *provideradapter.OpenAIResponseHealth, grok *provideradapter.GrokHealth, observer *provideradapter.UpstreamHealth, headers *egress.CompiledHeaderFilter, turns *gatewayhttp.CodexTurnStateHeaders, circuit *egress.ProxyStreamCircuit, responses session.OpenAIWSStateStore, choices *selection.Compatible, history *session.ReasoningHistory, identity *gatewayadapter.ExecutionAgentIdentity) *gatewayhttp.OpenAIResponseOutput {
+func provideOpenAIResponseOutput(cfg *config.Config, health *provideradapter.OpenAIResponseHealth, grok *provideradapter.GrokHealth, observer *provideradapter.UpstreamHealth, headers *egress.CompiledHeaderFilter, turns *gatewayhttp.CodexTurnStateHeaders, circuit *egress.ProxyStreamCircuit, responses session.OpenAIWSStateStore, choices *selection.Compatible, identity *gatewayadapter.ExecutionAgentIdentity) *gatewayhttp.OpenAIResponseOutput {
 	output := &gatewayhttp.OpenAIResponseOutput{
-		Reasoning: history, Redact: identity.Redact, Health: health, GrokHealth: grok, Observer: observer, Headers: headers, Turns: turns,
+		Redact: identity.Redact, Health: health, GrokHealth: grok, Observer: observer, Headers: headers, Turns: turns,
 		Corrector: openai.NewCodexToolCorrector(), ProxyCircuit: circuit, Responses: responses,
 		ResponseTTL: choices.OpenAIHTTPResponseStickyTTL,
 		Options:     gatewayhttp.OpenAIResponseOptions{ReadLimit: config.DefaultUpstreamResponseReadMaxBytes},
@@ -39,29 +39,21 @@ func provideOpenAIResponseOutput(cfg *config.Config, health *provideradapter.Ope
 	if cfg != nil {
 		v := cfg.Gateway
 		output.Options.Configured = true
-		output.Options.MaxLineSize = v.MaxLineSize
-		output.Options.StreamDataIntervalTimeout = v.StreamDataIntervalTimeout
-		output.Options.StreamKeepaliveInterval = v.StreamKeepaliveInterval
-		output.Options.ImageStreamDataIntervalTimeout = v.ImageStreamDataIntervalTimeout
-		output.Options.ImageStreamKeepaliveInterval = v.ImageStreamKeepaliveInterval
-		output.Options.OpenAIFirstOutputTimeoutSeconds = v.OpenAIFirstOutputTimeoutSeconds
-		output.Options.OpenAIHighEffortFirstOutputTimeoutSeconds = v.OpenAIHighEffortFirstOutputTimeoutSeconds
-		output.Options.LogUpstreamErrorBody = v.LogUpstreamErrorBody
-		output.Options.LogUpstreamErrorBodyMaxBytes = v.LogUpstreamErrorBodyMaxBytes
-		output.Options.ResponseHeadersEnabled = cfg.Security.ResponseHeaders.Enabled
-		if v.UpstreamResponseReadMaxBytes > 0 {
-			output.Options.ReadLimit = v.UpstreamResponseReadMaxBytes
+		output.Options.MaxLineSize = v.MaxSSELineBytes
+		output.Options.StreamKeepaliveInterval = v.Streaming.KeepaliveIntervalSeconds
+		output.Options.StreamDataIntervalTimeout = v.Streaming.DataIdleTimeoutSeconds
+		output.Options.ImageStreamDataIntervalTimeout = v.Images.StreamDataIdleTimeoutSeconds
+		output.Options.ImageStreamKeepaliveInterval = v.Images.StreamKeepaliveIntervalSeconds
+		output.Options.OpenAIFirstOutputTimeoutSeconds = v.OpenAI.FirstOutputTimeoutSeconds
+		output.Options.OpenAIHighEffortFirstOutputTimeoutSeconds = v.OpenAI.HighEffortFirstOutputTimeoutSeconds
+		output.Options.LogUpstreamErrorBody = v.UpstreamErrorBodyLog.Enabled
+		output.Options.LogUpstreamErrorBodyMaxBytes = v.UpstreamErrorBodyLog.MaxBytes
+		output.Options.ResponseHeadersEnabled = cfg.Gateway.ResponseHeaders.Enabled
+		if v.UpstreamResponseMaxBytes > 0 {
+			output.Options.ReadLimit = v.UpstreamResponseMaxBytes
 		}
 	}
 	return output
-}
-
-// provideReasoningHistory binds the gateway cache's optional reasoning-content
-// capability. Failed capability assertion leaves Cache nil, which the reasoning
-// history adapter receives together with its cache-failure warning callback.
-func provideReasoningHistory(cache session.GatewayCache) *session.ReasoningHistory {
-	store, _ := cache.(session.ReasoningContentCache)
-	return &session.ReasoningHistory{Cache: store, Warn: gatewayadapter.WarnReasoningCacheFailure}
 }
 
 // provideOpenAIResponseState constructs shared HTTP and WS continuation state
@@ -78,5 +70,5 @@ func provideResponseHeaderFilter(cfg *config.Config) *egress.CompiledHeaderFilte
 	if cfg == nil {
 		return nil
 	}
-	return egress.CompileHeaderFilter(egress.ResponseHeaderOptions{Enabled: cfg.Security.ResponseHeaders.Enabled, AdditionalAllowed: cfg.Security.ResponseHeaders.AdditionalAllowed, ForceRemove: cfg.Security.ResponseHeaders.ForceRemove})
+	return egress.CompileHeaderFilter(egress.ResponseHeaderOptions{Enabled: cfg.Gateway.ResponseHeaders.Enabled, AdditionalAllowed: cfg.Gateway.ResponseHeaders.AdditionalAllowed, ForceRemove: cfg.Gateway.ResponseHeaders.ForceRemove})
 }

@@ -22,7 +22,10 @@ export function fullPricing(): ModelPricingEntry {
     input_price: 0,
     output_price: 0.000003,
     cache_write_price: 0.000004,
+    cache_write_5m_price: 0.0000035,
     cache_write_1h_price: 0.000005,
+    cache_write_30m_price: 0.0000025,
+    cache_write_12h_price: 0,
     cache_read_price: 0.0000001,
     image_input_price: 0.000006,
     image_output_price: 0.000007,
@@ -35,7 +38,10 @@ export function fullPricing(): ModelPricingEntry {
         input_price: 0,
         output_price: null,
         cache_write_price: null,
+        cache_write_5m_price: null,
         cache_write_1h_price: 0.000008,
+        cache_write_30m_price: null,
+        cache_write_12h_price: 0.00001,
         cache_read_price: null,
         input_multiplier: null,
         output_multiplier: 2,
@@ -86,6 +92,7 @@ describe('共享价格卡', () => {
     const api = fullPricing()
     const form = pricingEntryFromAPI(api)
     expect(form.output_price).toBe(3)
+    expect(form.cache_write_5m_price).toBe(3.5)
     expect(validatePricingForm([form], t)).toBeNull()
     expect(pricingEntryToAPI(form)).toEqual(api)
     form.models.push('another')
@@ -149,6 +156,9 @@ describe('共享价格卡', () => {
   it('拒绝非法价格和时区，接受仅配置 Fast 倍率', () => {
     const form = pricingEntryFromAPI(fullPricing())
     expect(validatePricingForm([{ ...form, output_price: Infinity }], t)).toContain('invalidPrice')
+    expect(validatePricingForm([{ ...form, cache_write_5m_price: -1 }], t)).toContain(
+      'invalidPrice',
+    )
     form.time_pricing.timezone = 'Unknown/Zone'
     expect(validatePricingForm([form], t)).not.toBeNull()
     const onlyFast = pricingEntryFromAPI({
@@ -157,7 +167,10 @@ describe('共享价格卡', () => {
       input_price: null,
       output_price: null,
       cache_write_price: null,
+      cache_write_5m_price: null,
       cache_write_1h_price: null,
+      cache_write_30m_price: null,
+      cache_write_12h_price: null,
       cache_read_price: null,
       image_input_price: null,
       image_output_price: null,
@@ -166,4 +179,40 @@ describe('共享价格卡', () => {
     })
     expect(validatePricingForm([onlyFast], t)).toBeNull()
   })
+})
+
+// Reference drafts retain editable prices locally while their payload contains only
+// the target identity. Switching back restores the custom fields and schedules.
+it('serializes reference targets without draft overrides', () => {
+  const original = fullPricing()
+  const draft = pricingEntryFromAPI(original)
+  draft.reference_mode = true
+  draft.reference_model = ' target '
+  expect(validatePricingForm([draft], t)).toBeNull()
+  const payload = pricingEntryToAPI(draft)
+  expect(payload.reference_model).toBe('target')
+  expect(payload.input_price).toBeNull()
+  expect(payload.fast_multiplier).toBeUndefined()
+  expect(payload.intervals).toEqual([])
+  expect(payload.time_pricing).toBeUndefined()
+  expect(pricingEntryFromAPI(payload).reference_mode).toBe(true)
+  draft.reference_mode = false
+  expect(pricingEntryToAPI(draft)).toEqual(original)
+})
+
+// A wildcard source includes its target and another reference targets that source.
+// Both forms are rejected before the editor can send a recursive reference.
+it('rejects wildcard self references and reference chains', () => {
+  const first = {
+    ...pricingEntryFromAPI(fullPricing()),
+    models: ['custom-*'],
+    reference_mode: true,
+    reference_model: 'CUSTOM-one',
+  }
+  expect(validatePricingForm([first], t)).toBe('admin.pricing.referenceInvalid')
+  first.reference_model = 'target'
+  const second = { ...first, models: ['target'], reference_model: 'final' }
+  expect(validatePricingForm([first, second], t)).toBe('admin.pricing.referenceInvalid')
+  first.reference_model = 'missing'
+  expect(validatePricingForm([first], t)).toBeNull()
 })

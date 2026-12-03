@@ -99,7 +99,7 @@ func TestClientNotifications_FrameScope(t *testing.T) {
 
 // TestClientNotifications_PageEventScope submits page events without any tool
 // call or continuation context. Exact supported names retain complete metadata;
-// disabled compatibility, other fragments, and call IDs retain the input bytes.
+// disabled compatibility and associated call IDs retain the input bytes.
 func TestClientNotifications_PageEventScope(t *testing.T) {
 	for _, tc := range []struct {
 		name      string // request scenario label
@@ -113,8 +113,8 @@ func TestClientNotifications_PageEventScope(t *testing.T) {
 		{name: "selected page", eventName: "codex_apps_selected_page_part_1_of_1", namespace: "agent", enabled: true, converted: true},
 		{name: "disabled page", eventName: "codex_apps_open_page", namespace: "agent"},
 		{name: "disabled selection", eventName: "codex_apps_selected_page_part_1_of_1", namespace: "agent"},
-		{name: "first of two fragments", eventName: "codex_apps_selected_page_part_1_of_2", namespace: "agent", enabled: true},
-		{name: "second of two fragments", eventName: "codex_apps_selected_page_part_2_of_2", namespace: "agent", enabled: true},
+		{name: "first of two fragments", eventName: "codex_apps_selected_page_part_1_of_2", namespace: "agent", enabled: true, converted: true},
+		{name: "second of two fragments", eventName: "codex_apps_selected_page_part_2_of_2", namespace: "agent", enabled: true, converted: true},
 		{name: "other namespace", eventName: "codex_apps_open_page", namespace: "codex_app", enabled: true},
 		{name: "call identifier", eventName: "codex_apps_open_page", namespace: "agent", extra: `,"call_id":null`, enabled: true},
 	} {

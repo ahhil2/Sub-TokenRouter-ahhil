@@ -21,6 +21,7 @@ vi.mock('@/router/title', () => ({ resolveRouteDocumentTitle: () => 'Localized p
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({ siteName: 'TokenRouter', cachedPublicSettings: {} }),
 }))
+vi.mock('@/stores/plugins', () => ({ usePluginsStore: () => ({ plugins: [] }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAuthenticated: false }) }))
 vi.mock('@/stores/adminSettings', () => ({
   useAdminSettingsStore: () => ({ customMenuItems: [] }),

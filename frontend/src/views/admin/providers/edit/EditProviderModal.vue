@@ -89,18 +89,18 @@
           >
             <!-- API-key credential fields. -->
             <template v-if="provider.type === 'apikey'">
-              <!-- CN billing-mode selection. -->
-              <div v-if="isCNApiKeyProvider">
+              <!-- Provider mode selection for platforms with billing or service modes. -->
+              <div v-if="modeChoices.length > 0">
                 <span class="input-label">{{
                   t('admin.providers.cnProviders.providerMode.title')
                 }}</span>
                 <SettingsSegmented
                   v-model="editProviderMode"
                   :ariaLabel="t('admin.providers.cnProviders.providerMode.title')"
-                  :options="cnProviderModeSegmentOptions"
+                  :options="providerModeSegmentOptions"
                 />
-                <p class="input-hint">
-                  {{ t(`admin.providers.cnProviders.providerMode.${editProviderMode}Desc`) }}
+                <p v-if="selectedModeChoice" class="input-hint">
+                  {{ t(selectedModeChoice.descriptionKey) }}
                 </p>
               </div>
               <div v-if="provider.platform === 'gemini'">
@@ -146,24 +146,36 @@
                   @select="onCnPresetSelect"
                 />
               </div>
-              <div v-else class="space-y-4">
-                <p class="input-label mb-0">
-                  {{ t('admin.providers.cnProviders.apiProtocol.endpoints') }}
-                </p>
-                <div v-for="item in editAdaptiveProtocolOptions" :key="item.value">
-                  <label :for="`edit-provider-endpoint-${item.value}`" class="input-label">
-                    {{ t(`admin.providers.cnProviders.apiProtocol.${item.labelKey}`) }}
-                  </label>
+              <div class="grid gap-4 md:grid-cols-2">
+                <div data-provider-field="api-key" :class="{ 'md:col-span-2': !showGeminiTier }">
+                  <label for="edit-provider-api-key" class="input-label">{{
+                    t('admin.providers.apiKey')
+                  }}</label>
                   <input
-                    :id="`edit-provider-endpoint-${item.value}`"
-                    v-model="editAdaptiveBaseUrls[item.value]"
-                    type="text"
-                    class="input"
+                    id="edit-provider-api-key"
+                    v-model="editApiKey"
+                    type="password"
+                    class="input font-mono"
+                    autocomplete="new-password"
+                    data-1p-ignore
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    :placeholder="apiKeyPlaceholder"
                   />
+                  <p class="input-hint">{{ t('admin.providers.leaveEmptyToKeep') }}</p>
                 </div>
-                <p v-if="!cnSupportsNativeResponses(provider.platform)" class="input-hint">
-                  {{ t('admin.providers.cnProviders.apiProtocol.responsesFallbackDesc') }}
-                </p>
+                <div v-if="showGeminiTier" data-testid="edit-gemini-tier">
+                  <label for="edit-gemini-tier" class="input-label">{{
+                    t('admin.providers.gemini.tier.label')
+                  }}</label>
+                  <Select
+                    id="edit-gemini-tier"
+                    v-model="geminiAIStudioTier"
+                    :options="geminiAIStudioTierOptions"
+                    data-testid="edit-gemini-tier-select"
+                  />
+                  <p class="input-hint">{{ t('admin.providers.gemini.tier.aiStudioHint') }}</p>
+                </div>
               </div>
               <!-- Zhipu Coding Plan accepts optional organization and project IDs; clearing the organization selects personal quota endpoints. -->
               <div
@@ -220,37 +232,6 @@
                   </div>
                 </div>
                 <p class="input-hint">{{ t('admin.providers.cnProviders.zhipuTeam.hint') }}</p>
-              </div>
-              <div class="grid gap-4 md:grid-cols-2">
-                <div data-provider-field="api-key" :class="{ 'md:col-span-2': !showGeminiTier }">
-                  <label for="edit-provider-api-key" class="input-label">{{
-                    t('admin.providers.apiKey')
-                  }}</label>
-                  <input
-                    id="edit-provider-api-key"
-                    v-model="editApiKey"
-                    type="password"
-                    class="input font-mono"
-                    autocomplete="new-password"
-                    data-1p-ignore
-                    data-lpignore="true"
-                    data-bwignore="true"
-                    :placeholder="apiKeyPlaceholder"
-                  />
-                  <p class="input-hint">{{ t('admin.providers.leaveEmptyToKeep') }}</p>
-                </div>
-                <div v-if="showGeminiTier" data-testid="edit-gemini-tier">
-                  <label for="edit-gemini-tier" class="input-label">{{
-                    t('admin.providers.gemini.tier.label')
-                  }}</label>
-                  <Select
-                    id="edit-gemini-tier"
-                    v-model="geminiAIStudioTier"
-                    :options="geminiAIStudioTierOptions"
-                    data-testid="edit-gemini-tier-select"
-                  />
-                  <p class="input-hint">{{ t('admin.providers.gemini.tier.aiStudioHint') }}</p>
-                </div>
               </div>
             </template>
 
@@ -383,13 +364,6 @@
               :groups="groups"
               data-tour="provider-form-groups"
             />
-            <SettingToggleRow
-              v-if="provider.platform === 'antigravity'"
-              id="edit-provider-allow-overages"
-              v-model="allowOverages"
-              :label="t('admin.providers.allowOverages')"
-              :help="t('admin.providers.allowOveragesTooltip')"
-            />
             <div v-if="!isSparkShadow">
               <span class="input-label">{{ t('admin.providers.proxy') }}</span>
               <ProxySelector v-model="form.proxy_id" :proxies="proxies" />
@@ -398,48 +372,69 @@
         </template>
 
         <template #models>
+          <SettingsNotice v-if="unobservedQoderTargets.length">
+            {{
+              t('admin.providers.qoder.modelsNotObserved', {
+                models: unobservedQoderTargets.join(', '),
+              })
+            }}
+          </SettingsNotice>
+          <!-- Saved-provider sync reads stored credentials, so unsaved connection edits withhold it. -->
+          <SettingsNotice
+            v-if="showModelRestriction && connectionChanged"
+            data-testid="model-sync-save-first"
+          >
+            {{ t('admin.providers.saveBeforeSync') }}
+          </SettingsNotice>
+
           <ModelRestrictionFields
             v-if="showModelRestriction"
             v-model:mode="modelRestrictionMode"
             :allowed-models="allowedModels"
+            :models="isQoderCosyProvider ? (qoderCatalogStatus?.models ?? []) : undefined"
+            :known-route-keys="qoderEnabledKeys"
             v-model:mappings="modelMappings"
+            v-model:strip-effort="stripEffortOnEffortModelMapping"
             :platform="provider.type === 'bedrock' ? 'anthropic' : provider.platform"
-            :provider-id="provider.type === 'bedrock' ? undefined : provider.id"
+            :provider-id="
+              provider.type === 'bedrock' || connectionChanged ? undefined : provider.id
+            "
             :source-placeholder="
               provider.type === 'bedrock' ? t('admin.providers.fromModel') : undefined
             "
             :target-placeholder="
               provider.type === 'bedrock' ? t('admin.providers.toModel') : undefined
             "
+            wildcard-validation
             @update:allowed-models="setAllowedModels"
+            @synced="storeModelProtocolSuggestions"
             @add="touchQoderModelRestriction"
             @remove="touchQoderModelRestriction"
           />
 
-          <!-- Antigravity uses the whitelist for final model eligibility and mappings for request rewriting. -->
-          <SettingsSection
+          <QoderModelCatalog
+            v-if="isQoderCosyProvider && !connectionChanged && qoderCatalogStatus?.model_details"
+            :models="qoderCatalogStatus.model_details"
+          />
+
+          <OpenCodeFields
+            v-if="provider.platform === 'opencode'"
+            v-model="openCodeProtocols"
+            :mode="editProviderMode"
+            :protocols="upstreamProtocols"
+          />
+
+          <!-- Antigravity shares the segmented whitelist and mapping editor while keeping both drafts independent. -->
+          <ModelRestrictionFields
             v-if="provider.platform === 'antigravity'"
-            :title="t('admin.providers.modelRestriction')"
-            :hint="t('admin.providers.selectAllowedModels')"
-          >
-            <ModelWhitelistSelector v-model="antigravityWhitelistModels" platform="antigravity" />
-            <ProviderModelMappingEditor v-model="antigravityModelMappings" wildcard-validation>
-              <template #header-actions>
-                <button
-                  type="button"
-                  class="btn btn-secondary btn-sm"
-                  :disabled="isSyncingAntigravityUpstream || !provider?.id"
-                  @click="syncAntigravityUpstreamModels"
-                >
-                  {{
-                    isSyncingAntigravityUpstream
-                      ? t('admin.providers.syncUpstreamModelsLoading')
-                      : t('admin.providers.syncUpstreamModels')
-                  }}
-                </button>
-              </template>
-            </ProviderModelMappingEditor>
-          </SettingsSection>
+            v-model:mode="antigravityModelRestrictionMode"
+            v-model:allowed-models="antigravityWhitelistModels"
+            v-model:mappings="antigravityModelMappings"
+            v-model:strip-effort="antigravityStripEffortOnEffortModelMapping"
+            platform="antigravity"
+            :provider-id="provider.id"
+            wildcard-validation
+          />
         </template>
 
         <template #scheduling>
@@ -658,13 +653,12 @@
           />
 
           <UpstreamUsageConfigEditor
-            v-if="provider.type === 'apikey'"
+            v-if="resolvedUpstreamUsageAdapter"
             :enabled="upstreamUsageEnabled"
-            :adapter="upstreamUsageAdapter"
+            :adapter="resolvedUpstreamUsageAdapter"
             :base-url="upstreamUsageBaseUrl"
             :wallet-access-token="upstreamUsageWalletAccessToken"
             :wallet-user-id="upstreamUsageWalletUserId"
-            :automatic-adapter="isCNApiKeyProvider"
             @update:enabled="upstreamUsageEnabled = $event"
             @update:adapter="upstreamUsageAdapter = $event"
             @update:base-url="upstreamUsageBaseUrl = $event"
@@ -704,6 +698,7 @@
           <ProviderProtocolSelector
             v-if="!provider.parent_provider_id"
             v-model="upstreamProtocols"
+            v-model:image-modes="imageModes"
             :platform="provider.platform"
             :type="provider.type"
             :auth-mode="
@@ -712,6 +707,30 @@
               )
             "
           />
+
+          <SettingsSection
+            v-if="showCredentialsSection && provider.type === 'apikey' && endpointSlots.length > 0"
+            :title="t('admin.providers.cnProviders.apiProtocol.endpoints')"
+          >
+            <div v-for="item in endpointSlots" :key="item.slot">
+              <label :for="`edit-provider-endpoint-${item.slot}`" class="input-label">
+                {{ item.label }}
+              </label>
+              <input
+                :id="`edit-provider-endpoint-${item.slot}`"
+                v-model="editAdaptiveBaseUrls[item.slot]"
+                type="text"
+                class="input"
+                :placeholder="item.placeholder"
+              />
+            </div>
+            <p
+              v-if="isCNApiKeyProvider && !cnSupportsNativeResponses(provider.platform)"
+              class="input-hint"
+            >
+              {{ t('admin.providers.cnProviders.apiProtocol.responsesFallbackDesc') }}
+            </p>
+          </SettingsSection>
 
           <SettingsSection :title="t('admin.providers.sections.requestHeaders')">
             <UpstreamRequestIdHeaderField
@@ -727,6 +746,15 @@
             v-model:rows="headerOverrideRows"
             data-provider-field="header-override"
           />
+
+          <SettingsSection v-if="provider.platform === 'antigravity'">
+            <SettingToggleRow
+              id="edit-provider-allow-overages"
+              v-model="allowOverages"
+              :label="t('admin.providers.allowOverages')"
+              :help="t('admin.providers.allowOveragesTooltip')"
+            />
+          </SettingsSection>
 
           <!-- Grok custom addresses control request forwarding; authorization and refresh use their own endpoints. -->
           <SettingsSection
@@ -863,6 +891,24 @@
             </SettingsSection>
 
             <CodexImageToolModeSelector v-model="codexImageToolMode" />
+            <SettingsSection v-if="provider?.type === 'oauth'">
+              <SettingRow
+                id="edit-image-responses-model"
+                label-for="edit-image-responses-model-input"
+                :label="t('admin.providers.openai.imageResponsesModel')"
+                :hint="t('admin.providers.openai.imageResponsesModelDesc')"
+                field
+              >
+                <input
+                  id="edit-image-responses-model-input"
+                  v-model="codexImageResponsesModel"
+                  data-testid="edit-image-responses-model-input"
+                  type="text"
+                  class="input"
+                  :placeholder="t('admin.providers.openai.imageResponsesModelDefault')"
+                />
+              </SettingRow>
+            </SettingsSection>
 
             <ResponsesWSConnectionModeSelector
               v-if="upstreamProtocols?.includes('openai_responses_websocket')"
@@ -987,23 +1033,35 @@ import {
   hydrateProviderEditDraft,
   supportsTLSFingerprint,
   supportsProviderSchedulingThresholdOverridePlatform,
-  normalizeProviderSchedulingThresholdOverride,
-} from './providerEditHydration'
+} from '../form-model/providerFormHydration'
 import {
   buildProviderBasePatch,
   applyProviderProtocolPatch,
-  applyProviderExtraPatch,
   applyPoolModeCredentials,
+  applyCustomErrorCodesCredentials,
   applyPersistedModelRestriction,
   applyQoderModelRestriction,
   applyOpenAIModelMappingCredentials,
+  applyOpenAICompactModelMapping,
+  applyTempUnschedCredentials,
+  applyProviderSchedulingThresholdCredentials,
   type ProviderEditPatch,
-} from './providerEditPatch'
-import { createProviderEditDraft } from './providerEditDraft'
+} from '../form-model/providerFormCredentials'
+import { applyProviderExtraPatch } from '../form-model/providerFormExtra'
+import {
+  GROK_CLIENT_TOOL_CACHE_EXTRA_KEY,
+  createProviderEditDraft,
+} from '../form-model/providerFormDraft'
 import Collapse from '@/components/common/Collapse.vue'
 
+import OpenCodeFields from '@/components/provider/form/OpenCodeFields.vue'
+import { openCodeDraft, openCodeCredentials } from '@/components/provider/form/openCodeDraft'
 import ProviderProtocolSelector from '../../../../components/provider/ProviderProtocolSelector.vue'
-import { loadProtocolCatalog, nativeProtocolOptions } from '@/api/admin/protocolCapabilities'
+import {
+  loadProtocolCatalog,
+  nativeProtocolOptions,
+  protocolName,
+} from '@/api/admin/protocolCapabilities'
 import OpenAICompactionToggle from '../../../../components/provider/OpenAICompactionToggle.vue'
 import { ref, computed, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -1019,11 +1077,9 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/provider/UpstreamRequestIdHeaderField.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ProviderModelMappingEditor from '@/components/provider/ProviderModelMappingEditor.vue'
-import type { TempUnschedRuleForm } from '@/components/provider/TempUnschedRulesEditor.vue'
 import ProxySelector from '@/components/admin/proxy/ProxySelector.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import CodexImageToolModeSelector from '@/components/provider/CodexImageToolModeSelector.vue'
-import ModelWhitelistSelector from '@/components/provider/ModelWhitelistSelector.vue'
 import ResponsesWSConnectionModeSelector from '@/components/provider/ResponsesWSConnectionModeSelector.vue'
 import GrokBaseUrlPresets from '@/components/provider/GrokBaseUrlPresets.vue'
 import CnBaseUrlPresets from '@/components/provider/CnBaseUrlPresets.vue'
@@ -1042,6 +1098,7 @@ import AnthropicOAuthRequestFields from '@/components/provider/form/AnthropicOAu
 import CustomErrorCodesFields from '@/components/provider/form/CustomErrorCodesFields.vue'
 import HeaderOverrideFields from '@/components/provider/form/HeaderOverrideFields.vue'
 import ModelRestrictionFields from '@/components/provider/form/ModelRestrictionFields.vue'
+import QoderModelCatalog from '@/components/provider/form/QoderModelCatalog.vue'
 import PoolModeFields from '@/components/provider/form/PoolModeFields.vue'
 import QuotaLimitFields from '@/components/provider/form/QuotaLimitFields.vue'
 import TempUnschedFields from '@/components/provider/form/TempUnschedFields.vue'
@@ -1063,9 +1120,14 @@ import {
 } from '@/components/provider/form/headerOverrides'
 import { buildPlanTypeOptions } from '@/components/provider/form/planType'
 import {
+  apiKeyPreset,
   cnSupportsNativeResponses,
   defaultCNAdaptiveBaseUrls,
   defaultCNBaseUrl,
+  derivedEndpointOverrides,
+  derivedEndpointSlots,
+  ENDPOINT_SLOT_PROTOCOLS,
+  providerModeChoices,
   type CnProviderMode,
   type CnApiProtocol,
   type CnNativeApiProtocol,
@@ -1073,7 +1135,9 @@ import {
 import { formatDateTimeLocalInput, parseDateTimeLocalInput } from '@/utils/format'
 import { VERTEX_LOCATION_OPTIONS, groupedProviderSelectOptions } from '@/constants/provider'
 import { supportsUpstreamBalanceAlert } from '@/utils/upstreamBalanceAlert'
-import { buildModelMappingObject, type QoderSite } from '@/composables/useModelWhitelist'
+import { resolveUpstreamUsageConfig } from '@/utils/upstreamUsage'
+import type { SyncUpstreamModelsResult } from '@/api/admin/providers'
+import { firstModelMappingRowError, type QoderSite } from '@/composables/useModelWhitelist'
 
 // EditProviderModal.vue presents provider settings, validates draft fields, and submits
 // administration updates. Authentication type and platform determine the visible controls
@@ -1093,6 +1157,7 @@ import { buildModelMappingObject, type QoderSite } from '@/composables/useModelW
 const draft = createProviderEditDraft()
 const {
   upstreamProtocols,
+  imageModes,
   editBaseUrl,
   editApiKey,
   upstreamUsageEnabled,
@@ -1118,6 +1183,7 @@ const {
   editVertexClientEmail,
   editVertexLocation,
   modelMappings,
+  stripEffortOnEffortModelMapping,
   openAICompactModelMappings,
   modelRestrictionMode,
   allowedModels,
@@ -1143,8 +1209,10 @@ const {
   upstreamRequestIdHeader,
   allowOverages,
   antigravityProjectId,
+  antigravityModelRestrictionMode,
   antigravityWhitelistModels,
   antigravityModelMappings,
+  antigravityStripEffortOnEffortModelMapping,
   tempUnschedEnabled,
   semanticErrorPolicy,
   openAIClientClass,
@@ -1183,6 +1251,7 @@ const {
   openAIOAuthClientPolicy,
   codexFingerprintMode,
   codexImageToolMode,
+  codexImageResponsesModel,
   anthropicPassthroughEnabled,
   anthropicAPIKeyAuthScheme,
   webSearchEmulationMode,
@@ -1208,10 +1277,9 @@ interface ProviderEditChoice {
   name: string // Administrator-visible option display name.
 }
 
-// CNProtocolOption binds a native endpoint key to its translation suffix.
+// CNProtocolOption names one native CN endpoint slot edited in adaptive mode.
 interface CNProtocolOption {
   value: CnNativeApiProtocol // Native protocol endpoint key.
-  labelKey: string // Protocol label translation suffix.
 }
 
 // Props supplies the visible provider and selectable administration records.
@@ -1256,14 +1324,11 @@ const handleOllamaCloudUsageUpdated = (state: OllamaCloudUsageState) => {
 // baseUrlHint selects the translated forwarding-address hint for the current platform and
 // Gemini endpoint source in this dialog.
 const baseUrlHint = computed(() => {
-  if (!props.provider) return t('admin.providers.baseUrlHint')
-  if (props.provider.platform === 'openai') return t('admin.providers.openai.baseUrlHint')
-  if (props.provider.platform === 'gemini' && geminiProviderType.value === 'third_party') {
+  if (props.provider?.platform === 'gemini' && geminiProviderType.value === 'third_party') {
     return t('admin.providers.gemini.connectionSource.thirdPartyBaseUrlHint')
   }
-  if (props.provider.platform === 'gemini') return t('admin.providers.gemini.baseUrlHint')
-  if (props.provider.platform === 'grok') return ''
-  return t('admin.providers.baseUrlHint')
+  const hintKey = platformApiKeyPreset.value.baseUrlHintKey
+  return hintKey ? t(hintKey) : ''
 })
 
 // submitting tracks the update request lifetime so the submit button remains disabled
@@ -1326,27 +1391,42 @@ const balanceAlertSupported = computed(() =>
 // subsequent Vue watcher flush, preserving stored relay addresses.
 const syncingForm = ref(false)
 
-// cnProviderModeSegmentOptions builds translated CN billing choices, restricting DeepSeek
-// to pay-as-you-go mode in the visible segmented control.
-const cnProviderModeSegmentOptions = computed(() => {
-  const modes: CnProviderMode[] =
-    props.provider?.platform === 'deepseek' ? ['payg'] : ['payg', 'coding']
-  return modes.map((value) => ({
-    value,
-    label: t(`admin.providers.cnProviders.providerMode.${value}`),
-  }))
-})
+// modeChoices lists the API-key provider modes of the edited platform; empty hides the
+// selector. providerModeSegmentOptions and selectedModeChoice present them as a segmented
+// control with the current mode's description.
+const modeChoices = computed(() =>
+  props.provider?.type === 'apikey' ? providerModeChoices(props.provider.platform) : [],
+)
+const providerModeSegmentOptions = computed(() =>
+  modeChoices.value.map((choice) => ({ value: choice.value, label: t(choice.titleKey) })),
+)
+const selectedModeChoice = computed(() =>
+  modeChoices.value.find((choice) => choice.value === editProviderMode.value),
+)
 
 // editAdaptiveProtocolOptions builds the CN endpoint fields supported by the platform,
 // adding Responses only where its native endpoint exists.
 const editAdaptiveProtocolOptions = computed<CNProtocolOption[]>(() => {
-  const opts: CNProtocolOption[] = [
-    { value: 'chat_completions', labelKey: 'chatCompletions' },
-    { value: 'anthropic', labelKey: 'anthropic' },
-  ]
-  if (cnSupportsNativeResponses(props.provider?.platform ?? ''))
-    opts.push({ value: 'responses', labelKey: 'responses' })
+  const opts: CNProtocolOption[] = [{ value: 'chat_completions' }, { value: 'anthropic' }]
+  if (cnSupportsNativeResponses(props.provider?.platform ?? '')) opts.push({ value: 'responses' })
   return opts
+})
+// endpointSlots lists the per-protocol address inputs with catalog protocol names. CN
+// adaptive mode edits every native slot prefilled from presets; root-derived platforms
+// edit optional overrides whose placeholders follow the entered or official root.
+const endpointSlots = computed(() => {
+  const slots =
+    isCNApiKeyProvider.value && editApiProtocol.value === 'adaptive'
+      ? editAdaptiveProtocolOptions.value.map(({ value }) => ({ slot: value, placeholder: '' }))
+      : derivedEndpointSlots(
+          props.provider?.type === 'apikey' ? props.provider.platform : '',
+          editBaseUrl.value,
+          editProviderMode.value,
+        )
+  return slots.map((item) => ({
+    ...item,
+    label: protocolName(ENDPOINT_SLOT_PROTOCOLS[item.slot]),
+  }))
 })
 // Protocol changes translate the current endpoint into the adaptive map so changing editor
 // mode does not discard an administrator-entered relay address.
@@ -1440,23 +1520,11 @@ const isBedrockAPIKeyMode = computed(
     (props.provider?.credentials as Record<string, unknown>)?.auth_mode === 'apikey',
 )
 
-// GROK_CLIENT_TOOL_CACHE_EXTRA_KEY names the persisted Grok client-tool preference written
-// with both enabled and disabled values on save.
-const GROK_CLIENT_TOOL_CACHE_EXTRA_KEY = 'grok_client_tool_cache_enabled'
-
 // headerOverrideCapable reports whether the selected platform and authentication type
 // expose editable outbound header overrides in the form.
 const headerOverrideCapable = computed(
   () => !!props.provider && isHeaderOverrideCapable(props.provider.platform, props.provider.type),
 )
-
-// isSyncingAntigravityUpstream prevents overlapping model synchronization requests while
-// the dialog appends the current response to its mapping editor.
-const isSyncingAntigravityUpstream = ref(false)
-
-// PROVIDER_SCHEDULING_THRESHOLD_CREDENTIAL_KEY names the optional saturation threshold
-// written only when its effective value changes during an edit.
-const PROVIDER_SCHEDULING_THRESHOLD_CREDENTIAL_KEY = 'provider_scheduling_threshold'
 
 // supportsProviderSchedulingThresholdOverride controls visibility of the per-provider
 // threshold switch using the platform support rule shared with hydration.
@@ -1514,6 +1582,35 @@ const {
 const isQoderCosyProvider = computed(
   () => props.provider?.platform === 'qoder' && props.provider?.type === 'cosy',
 )
+// qoderSyncedStatus retains an accepted manual refresh for the current form. Hydration
+// clears it so a replacement provider never inherits another account's status.
+const qoderSyncedStatus = ref<Provider['qoder_model_catalog_status']>()
+// qoderCatalogStatus prefers a manual refresh over the status supplied at hydration.
+const qoderCatalogStatus = computed(
+  () => qoderSyncedStatus.value ?? props.provider?.qoder_model_catalog_status,
+)
+// qoderEnabledKeys validates raw IDs in older whitelists and explicit mappings.
+// The selector offers the separate display ID list as its account suggestions.
+const qoderEnabledKeys = computed(() =>
+  qoderCatalogStatus.value?.model_details
+    ?.filter((model) => model.enabled)
+    .map((model) => model.key),
+)
+// unobservedQoderTargets compares explicit mapping targets with this account's
+// enabled routes. Keep custom targets editable when reporting missing names.
+const unobservedQoderTargets = computed(() => {
+  const observed = qoderCatalogStatus.value?.models
+  if (!isQoderCosyProvider.value || !observed || modelRestrictionMode.value !== 'mapping') return []
+  const known = new Set(observed.map((id) => id.toLowerCase()))
+  for (const key of qoderEnabledKeys.value ?? []) known.add(key.toLowerCase())
+  return [
+    ...new Set(
+      modelMappings.value
+        .map((row) => row.to.trim())
+        .filter((id) => id && !known.has(id.toLowerCase())),
+    ),
+  ]
+})
 
 // originalQoderSite reads the saved Qoder site for comparison with the draft. Missing and
 // unknown site values select global, matching hydration and allowing the warning to
@@ -1599,43 +1696,21 @@ const showGeminiTier = computed(
   () => props.provider?.platform === 'gemini' && geminiProviderType.value === 'official',
 )
 
-// apiKeyBaseUrlPlaceholder selects a platform-specific example forwarding endpoint for the
-// API-key input without changing its draft value.
-const apiKeyBaseUrlPlaceholder = computed(() => {
-  switch (props.provider?.platform) {
-    case 'jev':
-      return 'https://api.typesafe.ai'
-    case 'openai':
-      return 'https://api.openai.com'
-    case 'gemini':
-      return 'https://generativelanguage.googleapis.com'
-    case 'antigravity':
-      return 'https://cloudcode-pa.googleapis.com'
-    case 'grok':
-      return 'https://api.x.ai/v1'
-    default:
-      return 'https://api.anthropic.com'
-  }
-})
+// platformApiKeyPreset resolves the edited platform's API-key defaults for the current
+// provider mode. The placeholders derived from it leave the draft values unchanged.
+const platformApiKeyPreset = computed(() =>
+  apiKeyPreset(props.provider?.platform ?? '', editProviderMode.value),
+)
+// apiKeyBaseUrlPlaceholder shows the preset forwarding address, which can depend on the mode.
+const apiKeyBaseUrlPlaceholder = computed(() => platformApiKeyPreset.value.baseUrlPlaceholder)
 
 // apiKeyPlaceholder selects an example key prefix for the current platform and Gemini
 // source without exposing stored credentials.
-const apiKeyPlaceholder = computed(() => {
-  switch (props.provider?.platform) {
-    case 'jev':
-      return 'api-key-...'
-    case 'openai':
-      return 'sk-proj-...'
-    case 'gemini':
-      return geminiProviderType.value === 'third_party' ? 'api-key-...' : 'AIza...'
-    case 'antigravity':
-      return 'sk-...'
-    case 'grok':
-      return 'xai-...'
-    default:
-      return 'sk-ant-...'
-  }
-})
+const apiKeyPlaceholder = computed(() =>
+  props.provider?.platform === 'gemini' && geminiProviderType.value === 'third_party'
+    ? 'api-key-...'
+    : platformApiKeyPreset.value.apiKeyPlaceholder,
+)
 
 // qoderSiteOptions provides the global and China site labels and test identifiers used by
 // the Qoder selector.
@@ -1684,18 +1759,27 @@ function failAt(message: string, field: string) {
   appStore.showError(message)
   void tabsRef.value?.revealField(`[data-provider-field="${field}"]`)
 }
-// Global search controls are optional to editing: a failed settings read hides the
-// override until a later dialog instance loads valid availability.
-adminAPI.settings
-  .getWebSearchEmulationConfig()
-  .then((cfg) => {
-    webSearchGlobalEnabled.value = cfg?.enabled === true && (cfg?.providers?.length ?? 0) > 0
-  })
-  .catch(() => {
-    webSearchGlobalEnabled.value = false
-  })
-
-loadQuotaNotifyGlobal()
+// Defer global settings reads until the edit dialog actually opens so mounting hidden
+// modals on the provider list page issues no unnecessary settings requests.
+let globalFeatureSettingsLoaded = false
+watch(
+  () => props.show,
+  (show) => {
+    if (!show || globalFeatureSettingsLoaded) return
+    globalFeatureSettingsLoaded = true
+    adminAPI.settings
+      .getWebSearchEmulationConfig()
+      .then((cfg) => {
+        webSearchGlobalEnabled.value = cfg?.enabled === true && (cfg?.providers?.length ?? 0) > 0
+      })
+      .catch(() => {
+        // Optional search availability hides the override when global settings cannot be read.
+        webSearchGlobalEnabled.value = false
+      })
+    loadQuotaNotifyGlobal()
+  },
+  { immediate: true },
+)
 // quotaLimits binds the persisted refs to shared quota controls; disabling a limit clears
 // its schedule before the patch builder reads the refs.
 const { limits: quotaLimits, setLimit: setQuotaLimit } = bindQuotaLimits({
@@ -1735,12 +1819,8 @@ const openAIClientClassOptions = computed(() => [
 
 // defaultBaseUrl selects the forwarding fallback used when an API-key address is blank. CN
 // providers use their edited billing mode and protocol, preventing their empty address
-// from selecting the Anthropic fallback.
+// from selecting the Anthropic fallback; other platforms use their preset.
 const defaultBaseUrl = computed(() => {
-  if (props.provider?.platform === 'jev') return 'https://api.typesafe.ai'
-  if (props.provider?.platform === 'openai') return 'https://api.openai.com'
-  if (props.provider?.platform === 'gemini') return 'https://generativelanguage.googleapis.com'
-  if (props.provider?.platform === 'grok') return 'https://api.x.ai/v1'
   if (
     props.provider?.platform === 'kimi' ||
     props.provider?.platform === 'zhipu' ||
@@ -1748,7 +1828,7 @@ const defaultBaseUrl = computed(() => {
   ) {
     return defaultCNBaseUrl(props.provider.platform, editProviderMode.value, editApiProtocol.value)
   }
-  return 'https://api.anthropic.com'
+  return platformApiKeyPreset.value.defaultBaseUrl
 })
 
 // A third-party source needs a relay address; clear the official Google host when
@@ -1790,17 +1870,66 @@ const expiresAtInput = computed({
   },
 })
 
+// OpenCode model protocol tables belong to this dialog and are saved with its credential payload.
+const openCodeProtocols = ref(openCodeDraft())
+
+// connectionFingerprint serializes the drafted settings that decide which upstream a
+// saved-provider model sync reaches. savedConnectionFingerprint records the value right
+// after hydration; a difference, or any replacement API key, means sync would mix the
+// stored credentials with an unsaved destination, so the form withholds it until saving.
+const connectionFingerprint = computed(() =>
+  JSON.stringify([
+    editBaseUrl.value.trim(),
+    editProviderMode.value,
+    editApiProtocol.value,
+    editAdaptiveBaseUrls.value,
+    geminiProviderType.value,
+  ]),
+)
+const savedConnectionFingerprint = ref('')
+const connectionChanged = computed(
+  () =>
+    props.provider?.type === 'apikey' &&
+    (editApiKey.value.trim() !== '' ||
+      connectionFingerprint.value !== savedConnectionFingerprint.value),
+)
+
+// storeModelProtocolSuggestions keeps per-model protocol suggestions returned by a model
+// sync as the current mode's accepted catalog table. Responses without suggestions leave
+// the table unchanged; manual overrides stay separate in either case.
+function storeModelProtocolSuggestions(result: SyncUpstreamModelsResult) {
+  if (result.sync_status) qoderSyncedStatus.value = { ...result.sync_status, models: result.models }
+  if (result.model_protocols)
+    openCodeProtocols.value.suggestions[editProviderMode.value] = { ...result.model_protocols }
+}
+
+// resolvedUpstreamUsageAdapter resolves the usage adapter for the edited provider draft,
+// or null when its type and mode support no usage query and the editor stays hidden.
+const resolvedUpstreamUsageAdapter = computed(() =>
+  props.provider
+    ? resolveUpstreamUsageConfig({
+        type: props.provider.type,
+        platform: props.provider.platform,
+        credentials: { provider_mode: editProviderMode.value },
+        extra: { upstream_usage_query: { adapter: upstreamUsageAdapter.value } },
+      }).adapter
+    : null,
+)
+
 // syncFormFromProvider restores editable settings from a provider response. Null input
 // clears native protocols and leaves other refs unchanged. For a provider response, the
 // component marks hydration active before delegating synchronous draft writes. The guard
 // remains set through the next Vue tick because CN mode and protocol watchers run after
 // those writes and would otherwise replace custom addresses with presets. Later
-// administrator changes use their normal watcher behavior.
+// administrator changes use their normal watcher behavior. The connection snapshot is
+// taken after hydration so the restored values count as saved.
 const syncFormFromProvider = (newProvider: Provider | null) => {
+  qoderSyncedStatus.value = undefined
   if (!newProvider) {
     upstreamProtocols.value = undefined
     return
   }
+  openCodeProtocols.value = openCodeDraft(newProvider.credentials as Record<string, unknown>)
   syncingForm.value = true
   // Keep the hydration guard through Vue pre-flush watchers; releasing it synchronously
   // would let mode restoration overwrite saved custom forwarding addresses.
@@ -1811,6 +1940,7 @@ const syncFormFromProvider = (newProvider: Provider | null) => {
     loadFromExtra: loadQuotaNotifyFromExtra,
     reset: resetQuotaNotify,
   })
+  savedConnectionFingerprint.value = connectionFingerprint.value
 }
 
 // loadTLSProfiles loads profile labels for the TLS selector in this dialog. Request
@@ -1878,165 +2008,20 @@ const setAllowedModels = (models: string[]) => {
   allowedModels.value = models
 }
 
-// syncAntigravityUpstreamModels fetches upstream models and appends missing request-side
-// identities. Repeated model names leave existing mappings intact, and a request already
-// in progress prevents another start. The response is applied to the current mapping draft
-// when it arrives; the function does not reject results after provider replacement. Empty
-// results and failures produce translated notices, and the in-progress flag is released in
-// finally so another synchronization can be attempted.
-const syncAntigravityUpstreamModels = async () => {
-  if (!props.provider?.id || isSyncingAntigravityUpstream.value) return
-
-  isSyncingAntigravityUpstream.value = true
-  try {
-    const result = await adminAPI.providers.syncUpstreamModels(props.provider.id)
-    const upstreamModels = result.models.map((model) => model.trim()).filter(Boolean)
-    if (upstreamModels.length === 0) {
-      appStore.showInfo(t('admin.providers.syncUpstreamModelsEmpty'))
-      return
-    }
-
-    let addedCount = 0
-    for (const model of upstreamModels) {
-      const exists = antigravityModelMappings.value.some((mapping) => mapping.from === model)
-      if (!exists) {
-        antigravityModelMappings.value.push({ from: model, to: model })
-        addedCount += 1
-      }
-    }
-
-    if (addedCount > 0) {
-      appStore.showSuccess(
-        t('admin.providers.syncUpstreamModelsSuccess', {
-          count: addedCount,
-          total: upstreamModels.length,
-        }),
-      )
-    } else {
-      appStore.showInfo(
-        t('admin.providers.syncUpstreamModelsNoChanges', { count: upstreamModels.length }),
-      )
-    }
-  } catch (error) {
-    const message =
-      error instanceof Error ? error.message : t('admin.providers.syncUpstreamModelsFailed')
-    appStore.showError(t('admin.providers.syncUpstreamModelsError', { message }))
-  } finally {
-    isSyncingAntigravityUpstream.value = false
-  }
-}
-
-// buildTempUnschedRules converts editable suspension rules into credential values. Rules
-// with invalid HTTP codes, nonpositive durations, or empty keyword lists are omitted;
-// accepted numeric values are truncated to integer units before submission.
-const buildTempUnschedRules = (rules: TempUnschedRuleForm[]) => {
-  const out: Array<{
-    error_code: number // Matched HTTP status code.
-    keywords: string[] // Response substring match terms.
-    duration_minutes: number // Suspension duration in minutes.
-    description: string // Administrator rule description text.
-  }> = []
-
-  for (const rule of rules) {
-    // HTTP error matching accepts status codes from 100 through 599 and positive
-    // durations; malformed rows are omitted so empty rules can fail validation.
-    const errorCode = Number(rule.error_code)
-    const duration = Number(rule.duration_minutes)
-    const keywords = splitTempUnschedKeywords(rule.keywords)
-    if (!Number.isFinite(errorCode) || errorCode < 100 || errorCode > 599) {
-      continue
-    }
-    if (!Number.isFinite(duration) || duration <= 0) {
-      continue
-    }
-    if (keywords.length === 0) {
-      continue
-    }
-    // Suspension rules serialize integer HTTP codes and minute durations, matching the
-    // backend fields after the editable numbers pass range checks.
-    out.push({
-      error_code: Math.trunc(errorCode),
-      keywords,
-      duration_minutes: Math.trunc(duration),
-      description: rule.description.trim(),
-    })
-  }
-
-  return out
-}
-
 // applyTempUnschedConfig writes validated temporary-suspension settings into a credential
-// copy. Disabled configuration removes both keys; enabled configuration with no valid
-// rules reveals the rule editor and stops submission by returning false.
-const applyTempUnschedConfig = (credentials: Record<string, unknown>) => {
-  if (!tempUnschedEnabled.value) {
-    delete credentials.temp_unschedulable_enabled
-    delete credentials.temp_unschedulable_rules
-    return true
-  }
-
-  const rules = buildTempUnschedRules(tempUnschedRules.value)
-  if (rules.length === 0) {
+// copy and reveals the rule editor when enabled rules contain no valid entries.
+const applyTempUnschedConfig = (credentials: Record<string, unknown>) =>
+  applyTempUnschedCredentials(draft, credentials, () => {
     failAt(t('admin.providers.tempUnschedulable.rulesInvalid'), 'temp-unsched')
-    return false
-  }
+  })
 
-  credentials.temp_unschedulable_enabled = true
-  credentials.temp_unschedulable_rules = rules
-  return true
-}
-
-// clampProviderSchedulingThresholdOverride clamps a submitted scheduling percentage to its
-// accepted integer range. Empty or nonnumeric values use one hundred, and finite values
-// remain between one and one hundred inclusive.
-function clampProviderSchedulingThresholdOverride(value: unknown): number {
-  // Scheduling thresholds are integer percentages; clamp submitted values to the accepted
-  // range and use full saturation for empty input.
-  return Math.min(100, Math.max(1, Math.trunc(Number(value) || 100)))
-}
-
-// applyProviderSchedulingThresholdOverridePatch writes a threshold change into mutable
-// credentials for supported platforms. Disabling an existing valid override writes null,
-// which tells the backend to clear it. Unchanged effective values leave the copied field
-// untouched, and unsupported platforms return without modification. The comparison uses
-// normalized stored values and the clamped draft so display defaults do not create a new
-// override during unrelated provider edits.
+// applyProviderSchedulingThresholdOverridePatch delegates per-provider threshold
+// serialization and null-clearing comparisons to the shared form-model helper.
 const applyProviderSchedulingThresholdOverridePatch = (
   credentials: Record<string, unknown>,
   currentCredentials: Record<string, unknown>,
   platform: Provider['platform'] | undefined = props.provider?.platform,
-) => {
-  if (!supportsProviderSchedulingThresholdOverridePlatform(platform)) {
-    return
-  }
-  const current = normalizeProviderSchedulingThresholdOverride(
-    currentCredentials[PROVIDER_SCHEDULING_THRESHOLD_CREDENTIAL_KEY],
-  )
-  if (!providerSchedulingThresholdOverrideEnabled.value) {
-    if (current !== null) {
-      // A disabled existing override needs an explicit null patch because omission would
-      // retain the backend credential value during merging.
-      credentials[PROVIDER_SCHEDULING_THRESHOLD_CREDENTIAL_KEY] = null
-    }
-    return
-  }
-  const next = clampProviderSchedulingThresholdOverride(
-    providerSchedulingThresholdOverrideValue.value,
-  )
-  if (current !== next) {
-    credentials[PROVIDER_SCHEDULING_THRESHOLD_CREDENTIAL_KEY] = next
-  }
-}
-
-// splitTempUnschedKeywords splits comma- or semicolon-separated keywords for suspension
-// rule validation. Whitespace is trimmed and empty fragments are removed so blank input
-// cannot produce a usable rule by itself.
-const splitTempUnschedKeywords = (value: string) => {
-  return value
-    .split(/[,;]/)
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0)
-}
+) => applyProviderSchedulingThresholdCredentials(draft, credentials, platform, currentCredentials)
 
 // formatDateTimeLocal uses the shared local-time formatter for the expiry input, matching
 // other provider forms in the application.
@@ -2079,6 +2064,13 @@ const submitUpdateProvider = async (providerID: number, updatePayload: ProviderE
         ),
       )
     }
+    if (
+      props.provider?.platform === 'openai' &&
+      props.provider.type === 'apikey' &&
+      !props.provider.parent_provider_id
+    ) {
+      updatePayload.credentials = { ...updatePayload.credentials, ...imageModes.value }
+    }
     const updatedProvider = await adminAPI.providers.update(providerID, updatePayload)
     appStore.showSuccess(t('admin.providers.providerUpdated'))
     // Publish the server response before requesting closure so the provider page can
@@ -2110,6 +2102,22 @@ const handleSubmit = async () => {
     failAt(t('admin.providers.pleaseSelectStatus'), 'status')
     return
   }
+  if (showModelRestriction.value || props.provider.platform === 'antigravity') {
+    const activeMappings =
+      props.provider.platform === 'antigravity'
+        ? antigravityModelMappings.value
+        : modelMappings.value
+    const mappingError = firstModelMappingRowError(activeMappings)
+    if (mappingError) {
+      if (props.provider.platform === 'antigravity') {
+        antigravityModelRestrictionMode.value = 'mapping'
+      } else {
+        modelRestrictionMode.value = 'mapping'
+      }
+      failAt(t(`admin.providers.${mappingError}`), 'model-mapping')
+      return
+    }
+  }
 
   const updatePayload = buildProviderBasePatch(draft)
   try {
@@ -2131,10 +2139,20 @@ const handleSubmit = async () => {
         ...currentCredentials,
         base_url: newBaseUrl,
       }
+      if (modeChoices.value.length > 0) newCredentials.provider_mode = editProviderMode.value
+      // Root-derived address slots store only administrator overrides, and OpenCode keeps
+      // its per-mode model protocol tables beside them.
+      const endpointOverrides = derivedEndpointOverrides(
+        props.provider.platform,
+        editAdaptiveBaseUrls.value,
+      )
+      if (endpointOverrides) newCredentials.api_base_urls = endpointOverrides
+      if (props.provider.platform === 'opencode') {
+        Object.assign(newCredentials, openCodeCredentials(openCodeProtocols.value))
+      }
       // The endpoint map and shared URL represent the same CN forwarding settings;
       // update both from the edited native slots before serializing credentials.
       if (isCNApiKeyProvider.value) {
-        newCredentials.provider_mode = editProviderMode.value
         newCredentials.api_protocol = editApiProtocol.value
         if (editApiProtocol.value === 'adaptive') {
           const defaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, editProviderMode.value)
@@ -2200,25 +2218,10 @@ const handleSubmit = async () => {
         applyPersistedModelRestriction(draft, newCredentials)
       }
       if (props.provider.platform === 'openai') {
-        const compactModelMapping = buildModelMappingObject(
-          'mapping',
-          [],
-          openAICompactModelMappings.value,
-        )
-        if (compactModelMapping) {
-          newCredentials.compact_model_mapping = compactModelMapping
-        } else {
-          delete newCredentials.compact_model_mapping
-        }
+        applyOpenAICompactModelMapping(draft, newCredentials)
       }
       applyPoolModeCredentials(draft, newCredentials)
-      if (customErrorCodesEnabled.value) {
-        newCredentials.custom_error_codes_enabled = true
-        newCredentials.custom_error_codes = [...selectedErrorCodes.value]
-      } else {
-        delete newCredentials.custom_error_codes_enabled
-        delete newCredentials.custom_error_codes
-      }
+      applyCustomErrorCodesCredentials(draft, newCredentials)
       if (isHeaderOverrideCapable(props.provider.platform, 'apikey')) {
         if (headerOverrideEnabled.value) {
           const headerError = validateHeaderOverrideRows(headerOverrideRows.value)

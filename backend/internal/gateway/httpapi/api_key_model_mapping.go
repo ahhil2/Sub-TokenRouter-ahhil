@@ -115,7 +115,7 @@ func RewriteAPIKeyAdditionalModels(request *http.Request, apiKey *apikey.APIKey)
 	if err != nil {
 		return err
 	}
-	rewritten, err := modeltrace.RewriteAPIKeyAdditionalModels(body, apiKey.ModelMapping)
+	rewritten, err := modeltrace.RewriteAPIKeyAdditionalModelsContext(request.Context(), body, apiKey.ModelMapping)
 	if err != nil {
 		return err
 	}

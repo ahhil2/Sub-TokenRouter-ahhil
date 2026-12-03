@@ -76,11 +76,11 @@
             />
           </div>
 
-          <!-- Options list -->
+          <!-- Created search actions can share a value with catalog options, so their render keys distinguish those two entries. -->
           <div class="select-options" ref="optionsListRef">
             <div
               v-for="(option, index) in filteredOptions"
-              :key="`${typeof getOptionValue(option)}:${String(getOptionValue(option) ?? '')}`"
+              :key="`${option._creatable ? 'created' : 'option'}:${typeof getOptionValue(option)}:${String(getOptionValue(option) ?? '')}`"
               role="option"
               :aria-selected="isSelected(option)"
               :aria-disabled="isOptionDisabled(option)"
@@ -133,17 +133,16 @@
 <script setup lang="ts">
 import { useFloatingMotion } from '@/composables/useFloatingMotion'
 import MotionTransition from '@/components/common/MotionTransition.vue'
-import { ref, computed, watch, onMounted, onUnmounted, nextTick, inject } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { SELECT_PANEL_MAX_HEIGHT, Z_INDEX } from '@/constants/overlay'
-import { FILTER_FIELD_KEY, isSameFilterValue, resolveEmptyValue } from './filterPanel'
+import { matchesOptionQuery } from './filterPanel'
 
 // Select.vue renders a controlled option picker with searching, keyboard navigation,
 // and a teleported menu. Option values and labels can come from caller-selected record
 // keys, and a generated instance marker links the separate menu to its trigger for
-// outside-click handling. FilterField integration reports the selection and supplies
-// its clear action.
+// outside-click handling.
 //
 // Opening schedules menu measurement and chooses a focused option after filtering.
 // Placement combines trigger bounds, menu dimensions, and viewport space, then updates
@@ -356,20 +355,7 @@ const filteredOptions = computed(() => {
   let opts = props.options as any[]
   if (isSearchable.value && searchQuery.value) {
     const query = searchQuery.value.toLowerCase()
-    opts = opts.filter((opt) => {
-      // Search aliases and translated labels feed one predicate, keeping each supplied
-      // business option at most once in the filtered result.
-      if (
-        Array.isArray(opt.search_terms) &&
-        opt.search_terms.some((text: string) => text.toLowerCase().includes(query))
-      )
-        return true
-
-      if (getOptionLabel(opt).toLowerCase().includes(query)) return true
-      if (opt.description && String(opt.description).toLowerCase().includes(query)) return true
-      if (opt.displayBrand && String(opt.displayBrand).toLowerCase().includes(query)) return true
-      return false
-    })
+    opts = opts.filter((opt) => matchesOptionQuery(opt, getOptionLabel(opt), query))
 
     // A nonblank query adds an independent creation entry ahead of matches, allowing
     // the user to submit that text even when supplied options also match.
@@ -549,31 +535,6 @@ const clearSelection = () => {
   emit('change', null, null)
 }
 
-// filterField connects an embedded selector to its owning filter chip and supplies the
-// value used when that chip is removed.
-const filterField = inject(FILTER_FIELD_KEY, null)
-if (filterField) {
-  // An explicitly supplied reset value wins, including null; otherwise infer it from
-  // the first option so removing a chip restores the field default.
-  const emptyValue = computed(() => {
-    const explicit = filterField.emptyValue()
-    if (explicit !== undefined) return explicit
-    return resolveEmptyValue(props.options.length ? getOptionValue(props.options[0]) : null)
-  })
-  filterField.bindControl(
-    computed(() => ({
-      active: !isSameFilterValue(props.modelValue, emptyValue.value),
-      text: selectedLabel.value,
-      clear: () => {
-        const value = (emptyValue.value ?? null) as SelectOption['value']
-        const option = props.options.find((opt) => getOptionValue(opt) === value) ?? null
-        emit('update:modelValue', value)
-        emit('change', value, option as SelectOption | null)
-      },
-    })),
-  )
-}
-
 // onTriggerKeyDown opens the menu when a trigger keyboard action requests it.
 const onTriggerKeyDown = () => {
   if (!isOpen.value) {
@@ -667,12 +628,12 @@ onUnmounted(() => {
   border, and focus styling. These rules add open, error, and disabled states.
 */
 .select-trigger-open {
-  /* The open state uses a neutral outline and outer ring matching focused input controls. */
-  @apply border-primary-900/10 ring-2 ring-black/10 dark:border-dark-400 dark:ring-white/6;
+  /* The open state keeps the hover border instead of drawing an outer halo. */
+  @apply border-black/20 dark:border-dark-500;
 }
 
 .select-trigger-error {
-  @apply border-red-500 focus:border-red-500 focus:ring-red-500/30;
+  @apply border-red-500;
 }
 
 .select-trigger-disabled {

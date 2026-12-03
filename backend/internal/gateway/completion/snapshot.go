@@ -64,11 +64,18 @@ func SnapshotResult(in *Result) *Result {
 		return nil
 	}
 	out := *in
+	if in.Usage.CacheCreation30mTokens != nil {
+		out.Usage.CacheCreation30mTokens = new(*in.Usage.CacheCreation30mTokens)
+	}
+	if in.Usage.CacheCreation12hTokens != nil {
+		out.Usage.CacheCreation12hTokens = new(*in.Usage.CacheCreation12hTokens)
+	}
 	out.UpstreamRequestID = cloneString(in.UpstreamRequestID)
 	out.ServiceTier = cloneString(in.ServiceTier)
 	out.ReasoningEffort = cloneString(in.ReasoningEffort)
 	out.RequestedReasoningEffort = cloneString(in.RequestedReasoningEffort)
 	out.Timings = in.Timings.Clone()
+	out.ProtocolConversion = in.ProtocolConversion.Clone()
 	out.ImageOutputSizes = slices.Clone(in.ImageOutputSizes)
 	out.ImageSizeBreakdown = maps.Clone(in.ImageSizeBreakdown)
 	if in.AudioUsage != nil {
@@ -110,6 +117,8 @@ func SnapshotKey(in *KeySnapshot) *KeySnapshot {
 		g := *in.Group
 		g.WebSearchPricePerCall = cloneFloat(g.WebSearchPricePerCall)
 		g.SearchPricePer1k = cloneFloat(g.SearchPricePer1k)
+		g.DeepSeekSearchPricePer1k = cloneFloat(g.DeepSeekSearchPricePer1k)
+		g.DeepSeekFetchPricePer1k = cloneFloat(g.DeepSeekFetchPricePer1k)
 		if g.AudioPrice != nil {
 			a := *g.AudioPrice
 			a.RealtimePerMin = cloneFloat(a.RealtimePerMin)

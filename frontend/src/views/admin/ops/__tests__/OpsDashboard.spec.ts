@@ -150,7 +150,6 @@ describe('OpsDashboard requests', () => {
     mocks.getMetricThresholds.mockResolvedValue(null)
     mocks.getAdvancedSettings.mockResolvedValue({
       display_alert_events: true,
-      display_openai_token_stats: false,
       auto_refresh_enabled: false,
       auto_refresh_interval_seconds: 30,
     })

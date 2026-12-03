@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 )
 
@@ -23,24 +24,35 @@ import (
 // pricing analysis. Average output TPS uses the completed upstream exchange;
 // generated media and Live sessions are excluded from text-performance samples.
 
+// ProtocolConversion aliases bounded protocol-conversion diagnostic metadata
+// for administrator usage responses and repository persistence.
+type ProtocolConversion = telemetry.ProtocolConversion
+
 // UsageLog is the completed-request analysis row with attribution, measured
 // usage, cost and loaded display relations.
 type UsageLog struct {
+	RequestSource string       // customer or system request source
+	SystemUsage   *SystemUsage // optional internal execution evidence
 	// Timings owns the frozen observations of the exchange producing this usage.
 	// Completion clones it before asynchronous processing and never mutates its values.
 	Timings *timing.Performance
+	// ProtocolConversion retains bounded conversion mode, route, dialect, replay
+	// scheme, and aggregated LossKind counts for administrator diagnostics; nil on
+	// lossless native passthrough rows and omitted from regular user responses.
+	ProtocolConversion *ProtocolConversion
 
 	ID int64 // usage row identifier
 	// UserID records the acting member, BillingUserID the payer and TeamID
 	// team-key attribution. User visibility selects acting records, while
 	// PostgreSQL spending rankings group recorded charges by payer.
-	UserID int64 // acting user identifier
+	UserID int64 // acting user or zero for system
 	// BillingUserID supplies payer attribution. PostgreSQL insertion substitutes
-	// UserID when this value is nonpositive, and query reads coalesce absent
+	// UserID for customer rows when this value is nonpositive. System rows
+	// persist a null payer; query reads use zero for that absence and coalesce absent
 	// historical payer identity to the acting user.
 	BillingUserID int64  // paying user identifier
 	TeamID        *int64 // optional team identifier
-	APIKeyID      int64  // used key identifier
+	APIKeyID      int64  // used key or zero for system
 	ProviderID    int64  // execution provider identifier
 	// Platform retains the execution platform recorded at completion; reports
 	// use this stored value after provider or group configuration changes.
@@ -92,11 +104,18 @@ type UsageLog struct {
 	CacheCreationTokens int // cache creation token count
 	CacheReadTokens     int // cache read token count
 
-	// CacheCreation5mTokens and CacheCreation1hTokens describe TTL-specific
-	// creation buckets. TotalTokens uses CacheCreationTokens once, keeping these
-	// detail counters outside its four-counter sum.
-	CacheCreation5mTokens int `gorm:"column:cache_creation_5m_tokens"` // five minute cache creation tokens
-	CacheCreation1hTokens int `gorm:"column:cache_creation_1h_tokens"` // one hour cache creation tokens
+	// CacheCreation5mTokens and CacheCreation1hTokens describe Claude TTL
+	// creation buckets, while CacheCreation30mTokens and CacheCreation12hTokens
+	// describe OpenAI TTL buckets. TotalTokens uses CacheCreationTokens once,
+	// keeping these detail counters outside its four-counter sum.
+	CacheCreation5mTokens  int  `gorm:"column:cache_creation_5m_tokens"` // five minute cache creation tokens
+	CacheCreation1hTokens  int  `gorm:"column:cache_creation_1h_tokens"` // one hour cache creation tokens
+	CacheCreation30mTokens *int // billed thirty-minute writes
+	CacheCreation12hTokens *int // billed twelve-hour writes
+	// CacheWriteAnomaly retains raw upstream cache-write counters for
+	// administrator diagnostics when upstream details differ from the aggregate.
+	// Nil indicates a normal or unrecorded row and is omitted from user responses.
+	CacheWriteAnomaly *billing.CacheWriteAnomaly // administrator cache-write anomaly diagnostics
 
 	ImageInputTokens     int     // image input token count
 	ImageCacheReadTokens int     // explicit cached image token subset

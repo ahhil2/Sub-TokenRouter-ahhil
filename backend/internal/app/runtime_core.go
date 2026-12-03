@@ -40,6 +40,7 @@ const (
 	shutdownStageRequests                    = 15  // HTTP and gateway request completion
 	shutdownStageProducers                   = 20  // periodic and task-producing workers
 	shutdownStageProbesAndRefresh            = 25  // probes and runtime refresh loops
+	shutdownStagePlugins                     = 27  // plugin process draining and cleanup
 	shutdownStageAggregatesSessionsAndSearch = 30  // aggregation, credential sessions, and search cleanup
 	shutdownStageOpenAIQuota                 = 35  // administrative OpenAI quota operations
 	shutdownStageUsageRecords                = 40  // request completion recording
@@ -83,6 +84,7 @@ func provideCoreRuntime(
 	authCacheInvalidationWorker *apikey.AuthCacheInvalidationWorker,
 	schedulerSnapshot *scheduler.SnapshotService,
 	usageCleanup *usage.UsageCleanupService,
+	usageExport *usage.UsageExportService,
 	idempotencyCleanup *idempotency.IdempotencyCleanupService,
 	paymentOrderExpiry *payment.OrderExpiry,
 	tlsFingerprintCollector *provider.TLSFingerprintCollectorService,
@@ -125,6 +127,17 @@ func provideCoreRuntime(
 	}, Stop: func(ctx context.Context) error {
 		if usageCleanup != nil {
 			usageCleanup.Stop()
+		}
+		return nil
+	}})
+	manager.Register(lifecycle.Hook{Name: "UsageExportService", StartOrder: 980, StopOrder: shutdownStageProducers, Start: func(ctx context.Context) error {
+		if usageExport != nil {
+			usageExport.Start()
+		}
+		return nil
+	}, Stop: func(ctx context.Context) error {
+		if usageExport != nil {
+			usageExport.Stop()
 		}
 		return nil
 	}})

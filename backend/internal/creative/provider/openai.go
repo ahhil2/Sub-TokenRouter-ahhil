@@ -84,7 +84,7 @@ func (e *Target) ExecuteOpenAI(ctx context.Context, run creative.CreativeRun, pa
 		if parseErr != nil {
 			return nil, creative.CreativeNonRetryableError("invalid image request: %v", parseErr)
 		}
-		responsesBody, buildErr := openai.BuildOpenAIImagesResponsesRequest(parsed, upstreamModel)
+		responsesBody, buildErr := openai.BuildOpenAIImagesResponsesRequest(parsed, upstreamModel, e.OpenAI.MainModel)
 		if buildErr != nil {
 			return nil, buildErr
 		}

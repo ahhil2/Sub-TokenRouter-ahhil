@@ -2,12 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 
 import { defineComponent, h, onMounted } from 'vue'
+import { mockMotionEnvironment } from '@/__tests__/helpers/motion'
 import UserDashboardUsageChart from '../UserDashboardUsageChart.vue'
 import UserDashboardUsageToolbar from '../UserDashboardUsageToolbar.vue'
 import { provideUsageChartState } from '../usageChartState'
-import Select from '@/components/common/Select.vue'
+import FilterOptions from '@/components/common/FilterOptions.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import { Line } from 'vue-chartjs'
+import { keysAPI } from '@/api/keys'
+import { userGroupsAPI } from '@/api/groups'
+import { teamAPI } from '@/api/team'
 import { usageAPI } from '@/api/usage'
 import { formatDayKey } from '../usageChartData'
 
@@ -135,8 +139,8 @@ const mountChart = async () => {
       stubs: {
         Line: true,
         DateRangePicker: true,
-        Select: true,
-        // Render filter-panel slot content directly so each dropdown remains inspectable in component assertions.
+        FilterOptions: true,
+        // Render filter-panel slot content directly so each option list remains inspectable in component assertions.
         FilterDropdown: { template: '<div><slot /></div>' },
         RouterLink: { template: '<a><slot /></a>' },
         ModelIcon: true,
@@ -178,6 +182,8 @@ describe('UserDashboardUsageChart', () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
     localStorage.clear()
   })
 
@@ -260,26 +266,26 @@ describe('UserDashboardUsageChart', () => {
     vi.mocked(usageAPI.getDashboardTrend).mockResolvedValue(trendOf([]) as any)
     const wrapper = await mountChart()
 
-    const selects = wrapper.findAllComponents(Select)
-    expect(selects).toHaveLength(7)
-    const [keySelect, modelSelect, groupSelect, typeSelect] = selects
-    expect(keySelect.props('options')).toEqual([
+    const filterOptions = wrapper.findAllComponents(FilterOptions)
+    expect(filterOptions).toHaveLength(7)
+    const [keyFilter, modelFilter, groupFilter, typeFilter] = filterOptions
+    expect(keyFilter.props('options')).toEqual([
       { value: null, label: 'usage.allApiKeys' },
       { value: 7, label: 'personal-key' },
     ])
-    expect(modelSelect.props('options')).toEqual([
+    expect(modelFilter.props('options')).toEqual([
       { value: null, label: 'admin.usage.allModels' },
       { value: 'claude-opus', label: 'claude-opus' },
     ])
-    expect(groupSelect.props('options')).toEqual([
+    expect(groupFilter.props('options')).toEqual([
       { value: null, label: 'admin.usage.allGroups' },
       { value: 3, label: 'Claude' },
     ])
 
     vi.mocked(usageAPI.getDashboardTrend).mockClear()
-    groupSelect.vm.$emit('update:modelValue', 3)
-    typeSelect.vm.$emit('update:modelValue', 'sync')
-    typeSelect.vm.$emit('change', 'sync', null)
+    groupFilter.vm.$emit('update:modelValue', 3)
+    typeFilter.vm.$emit('update:modelValue', 'sync')
+    typeFilter.vm.$emit('change', 'sync', null)
     await flushPromises()
 
     const calls = vi.mocked(usageAPI.getDashboardTrend).mock.calls.map((call) => call[0])
@@ -290,7 +296,7 @@ describe('UserDashboardUsageChart', () => {
     const modelCalls = vi.mocked(usageAPI.getDashboardModels).mock.calls
     expect(modelCalls).toHaveLength(2)
     expect(modelCalls[1][0]).toMatchObject({ group_id: 3, request_type: 'sync' })
-    expect(modelSelect.props('options')).toHaveLength(2)
+    expect(modelFilter.props('options')).toHaveLength(2)
   })
 
   // No usage filters are active during initial loading. The test protects reuse of one
@@ -318,6 +324,10 @@ describe('UserDashboardUsageChart', () => {
   // protects four unstacked unfilled lines, the incomplete-bucket dashed segment, and both
   // drawing plugins.
   it('Token 画成四条不堆叠的折线，未结束的末段画虚线，并挂上竖线和描线插件', async () => {
+    // Use an afternoon clock so the partial last hour has an incoming segment
+    // even when the suite runs just after midnight.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 0, 15, 13, 30))
     const today = formatDayKey(new Date())
     vi.mocked(usageAPI.getDashboardTrend).mockResolvedValue(
       trendOf([{ date: `${today} 00:00`, requests: 3, actual_cost: 1 }]) as any,
@@ -447,5 +457,151 @@ describe('UserDashboardUsageChart', () => {
     await wrapper.get('[data-testid="top-model-claude-opus"]').trigger('click')
     await flushPromises()
     expect(vi.mocked(usageAPI.getDashboardTrend).mock.calls.at(-1)?.[0]).not.toHaveProperty('model')
+  })
+
+  // Filter candidate loading starts teamAPI.current alongside personal keys and groups rather
+  // than waiting for slow personal lookups, then awaits team identity before requesting team keys.
+  it('starts team identity lookup in parallel with personal filter queries before fetching team keys', async () => {
+    let resolvePersonalKeys!: (value: { items: Array<{ id: number; name: string }> }) => void
+    let resolveTeamCurrent!: (value: { team: { id: number }; membership: { role: string } }) => void
+    vi.mocked(keysAPI.list).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePersonalKeys = resolve
+        }) as any,
+    )
+    vi.mocked(teamAPI.current).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveTeamCurrent = resolve
+        }) as any,
+    )
+    vi.mocked(teamAPI.keys).mockResolvedValueOnce([
+      { id: 19, name: 'team-key', group_id: 8, group_name: 'Team Group' } as any,
+    ])
+    vi.mocked(usageAPI.getDashboardTrend).mockResolvedValue(trendOf([]) as any)
+
+    const wrapper = mount(DashboardHarness, {
+      global: {
+        stubs: {
+          Line: true,
+          DateRangePicker: true,
+          FilterOptions: true,
+          FilterDropdown: { template: '<div><slot /></div>' },
+          RouterLink: { template: '<a><slot /></a>' },
+          ModelIcon: true,
+        },
+      },
+    })
+
+    expect(keysAPI.list).toHaveBeenCalled()
+    expect(userGroupsAPI.getAvailable).toHaveBeenCalled()
+    expect(teamAPI.current).toHaveBeenCalled()
+    expect(teamAPI.keys).not.toHaveBeenCalled()
+
+    resolveTeamCurrent({ team: { id: 1 }, membership: { role: 'member' } })
+    await flushPromises()
+    expect(teamAPI.keys).toHaveBeenCalledOnce()
+
+    resolvePersonalKeys({ items: [{ id: 7, name: 'personal-key' }] })
+    await flushPromises()
+
+    const [keyFilter, , groupFilter] = wrapper.findAllComponents(FilterOptions)
+    expect(keyFilter.props('options')).toEqual([
+      { value: null, label: 'usage.allApiKeys' },
+      { value: 7, label: 'personal-key' },
+      { value: 19, label: 'team-key' },
+    ])
+    expect(groupFilter.props('options')).toContainEqual({
+      value: 8,
+      label: 'Team Group',
+      brand: undefined,
+    })
+  })
+
+  // Advancing count-up animation frames with normal motion enabled tweens the visible
+  // digits across frames while keeping the static sparkline value arrays identical, and
+  // flat ApiError 404 responses from teamAPI.current allow personal filters to publish.
+  it('tweens visible count-up numbers across frames while keeping sparkline series references stable', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 6, 15, 12, 0, 0))
+    mockMotionEnvironment(false)
+    let now = 1000
+    const frames: FrameRequestCallback[] = []
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      frames.push(cb)
+      return frames.length
+    })
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+    vi.mocked(teamAPI.current).mockRejectedValueOnce({ status: 404 })
+
+    const SparklineProbe = defineComponent({
+      name: 'UsageSparkline',
+      props: { values: { type: Array, required: true } },
+      setup(props) {
+        return () => h('div', { 'data-probe-len': props.values.length })
+      },
+    })
+
+    const today = formatDayKey(new Date())
+    vi.mocked(usageAPI.getDashboardTrend).mockResolvedValue(
+      trendOf([
+        { date: `${today} 00:00`, requests: 120, actual_cost: 2.5 },
+        { date: `${today} 01:00`, requests: 240, actual_cost: 5.0 },
+      ]) as any,
+    )
+
+    const wrapper = mount(DashboardHarness, {
+      global: {
+        stubs: {
+          Line: true,
+          DateRangePicker: true,
+          FilterOptions: true,
+          FilterDropdown: { template: '<div><slot /></div>' },
+          RouterLink: { template: '<a><slot /></a>' },
+          ModelIcon: true,
+          UsageSparkline: SparklineProbe,
+        },
+      },
+    })
+    await flushPromises()
+
+    const [keyFilter] = wrapper.findAllComponents(FilterOptions)
+    expect(keyFilter.props('options')).toEqual([
+      { value: null, label: 'usage.allApiKeys' },
+      { value: 7, label: 'personal-key' },
+    ])
+
+    const readVisibleRequests = () =>
+      wrapper.get('[data-testid="usage-metric-requests"] .tabular-nums [aria-hidden="true"]').text()
+    expect(readVisibleRequests()).toBe('0')
+    expect(frames.length).toBeGreaterThan(0)
+
+    const initialRefs = wrapper
+      .findAllComponents(SparklineProbe)
+      .map((comp) => comp.props('values'))
+    expect(initialRefs).toHaveLength(4)
+
+    now = 1200
+    for (const cb of frames.splice(0)) cb(now)
+    await flushPromises()
+
+    const midVisibleRequests = readVisibleRequests()
+    expect(midVisibleRequests).not.toBe('0')
+    expect(midVisibleRequests).not.toBe('360')
+
+    const midAnimationRefs = wrapper
+      .findAllComponents(SparklineProbe)
+      .map((comp) => comp.props('values'))
+    expect(midAnimationRefs[0]).toBe(initialRefs[0])
+    expect(midAnimationRefs[1]).toBe(initialRefs[1])
+    expect(midAnimationRefs[2]).toBe(initialRefs[2])
+    expect(midAnimationRefs[3]).toBe(initialRefs[3])
+
+    now = 2000
+    for (const cb of frames.splice(0)) cb(now)
+    await flushPromises()
+    expect(readVisibleRequests()).toBe('360')
   })
 })

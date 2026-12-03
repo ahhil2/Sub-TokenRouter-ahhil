@@ -102,7 +102,7 @@
           </SettingsSection>
 
           <SettingsSection :title="t('admin.providers.sections.platformAndType')">
-            <!-- Platform choices keep international and CN providers on separate rows. -->
+            <!-- Platform choices fill two balanced rows and wrap within each row on narrow screens. -->
             <div class="space-y-2">
               <span class="input-label">{{ t('admin.providers.platform') }}</span>
               <div
@@ -132,15 +132,11 @@
                     :class="platformIconClass(item.value)"
                   />
                   <span :class="form.platform === item.value && platformTextClass(item.value)">{{
-                    item.label
+                    platformLabel(item.value)
                   }}</span>
                 </button>
               </div>
             </div>
-
-            <SettingsNotice v-if="form.platform === 'jev'" data-testid="jev-provider-type-api-key">
-              {{ t('admin.providers.jev.description') }}
-            </SettingsNotice>
 
             <!-- Anthropic provider authentication category. -->
             <div v-if="form.platform === 'anthropic'" v-content-reveal class="space-y-2">
@@ -243,8 +239,8 @@
               </div>
             </div>
 
-            <!-- CN provider billing mode selection. -->
-            <div v-if="isCNPlatform" class="space-y-2">
+            <!-- Provider mode selection for platforms with billing or service modes. -->
+            <div v-if="modeChoices.length > 0" class="space-y-2">
               <span class="input-label">{{
                 t('admin.providers.cnProviders.providerMode.title')
               }}</span>
@@ -254,22 +250,15 @@
                 data-tour="provider-form-mode"
               >
                 <ProviderChoiceCard
+                  v-for="choice in modeChoices"
+                  :key="choice.value"
                   :accent="form.platform"
-                  :selected="providerMode === 'payg'"
-                  icon="creditCard"
-                  :title="t('admin.providers.cnProviders.providerMode.payg')"
-                  :description="t('admin.providers.cnProviders.providerMode.paygDesc')"
-                  @click="providerMode = 'payg'"
-                />
-                <!-- Kimi and Zhipu offer Coding Plan mode. -->
-                <ProviderChoiceCard
-                  :accent="form.platform"
-                  v-if="form.platform !== 'deepseek'"
-                  :selected="providerMode === 'coding'"
-                  icon="bolt"
-                  :title="t('admin.providers.cnProviders.providerMode.coding')"
-                  :description="t('admin.providers.cnProviders.providerMode.codingDesc')"
-                  @click="providerMode = 'coding'"
+                  :selected="providerMode === choice.value"
+                  :icon="choice.icon"
+                  :title="t(choice.titleKey)"
+                  :description="t(choice.descriptionKey)"
+                  :data-testid="`provider-mode-${choice.value}`"
+                  @click="providerMode = choice.value"
                 />
               </div>
             </div>
@@ -383,7 +372,7 @@
                   <p>{{ t('admin.providers.gemini.providerType.apiKeyNote') }}</p>
                   <a
                     :href="geminiHelpLinks.apiKey"
-                    class="font-medium text-primary-600 hover:underline dark:text-primary-500"
+                    class="font-medium text-link"
                     target="_blank"
                     rel="noreferrer"
                   >
@@ -397,27 +386,13 @@
 
               <!-- Gemini OAuth authorization variant. -->
               <div v-if="providerCategory === 'oauth-based'" v-content-reveal class="space-y-2">
+                <SettingsNotice>
+                  {{ t('admin.providers.gemini.oauthType.personalUseAntigravityNotice') }}
+                </SettingsNotice>
                 <span class="input-label">{{
                   t('admin.providers.oauth.gemini.oauthTypeLabel')
                 }}</span>
                 <div class="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup">
-                  <ProviderChoiceCard
-                    :accent="form.platform"
-                    :selected="geminiOAuthType === 'google_one'"
-                    icon="user"
-                    :title="t('admin.providers.gemini.oauthType.googleOneTitle')"
-                    :description="t('admin.providers.gemini.oauthType.googleOneDesc')"
-                    @click="handleSelectGeminiOAuthType('google_one')"
-                  >
-                    <span class="mt-2 flex flex-wrap gap-1">
-                      <span class="provider-choice-badge">{{
-                        t('admin.providers.gemini.oauthType.badges.personal')
-                      }}</span>
-                      <span class="provider-choice-badge">{{
-                        t('admin.providers.gemini.oauthType.badges.noGcp')
-                      }}</span>
-                    </span>
-                  </ProviderChoiceCard>
                   <ProviderChoiceCard
                     :accent="form.platform"
                     :selected="geminiOAuthType === 'code_assist'"
@@ -430,7 +405,7 @@
                       {{ t('admin.providers.gemini.oauthType.codeAssistRequirement') }}
                       <a
                         :href="geminiHelpLinks.gcpProject"
-                        class="ml-1 text-primary-600 hover:underline dark:text-primary-500"
+                        class="ml-1 text-link"
                         target="_blank"
                         rel="noreferrer"
                         @click.stop
@@ -447,55 +422,31 @@
                       }}</span>
                     </span>
                   </ProviderChoiceCard>
+                  <ProviderChoiceCard
+                    :accent="form.platform"
+                    :selected="geminiOAuthType === 'ai_studio'"
+                    :disabled="!geminiAIStudioOAuthEnabled"
+                    icon="sparkles"
+                    :title="t('admin.providers.gemini.oauthType.customTitle')"
+                    :description="t('admin.providers.gemini.oauthType.customDesc')"
+                    @click="handleSelectGeminiOAuthType('ai_studio')"
+                  >
+                    <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">
+                      {{ t('admin.providers.gemini.oauthType.customRequirement') }}
+                    </span>
+                    <span class="mt-2 flex flex-wrap gap-1">
+                      <span class="provider-choice-badge">{{
+                        t('admin.providers.gemini.oauthType.badges.orgManaged')
+                      }}</span>
+                      <span class="provider-choice-badge">{{
+                        t('admin.providers.gemini.oauthType.badges.adminRequired')
+                      }}</span>
+                    </span>
+                  </ProviderChoiceCard>
                 </div>
-
-                <!-- Custom OAuth client controls remain collapsed until advanced settings are opened. -->
-                <button
-                  type="button"
-                  class="flex items-center gap-2 text-sm text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200"
-                  :aria-expanded="showAdvancedOAuth"
-                  @click="showAdvancedOAuth = !showAdvancedOAuth"
-                >
-                  <Icon
-                    name="chevronRight"
-                    size="sm"
-                    :animate-on-hover="false"
-                    :class="['transition-transform', showAdvancedOAuth ? 'rotate-90' : '']"
-                  />
-                  <span>{{
-                    showAdvancedOAuth
-                      ? t('admin.providers.gemini.oauthType.hideAdvanced')
-                      : t('admin.providers.gemini.oauthType.showAdvanced')
-                  }}</span>
-                </button>
-                <Collapse :open="showAdvancedOAuth" unmount-on-hide>
-                  <div class="space-y-2">
-                    <ProviderChoiceCard
-                      :accent="form.platform"
-                      :selected="geminiOAuthType === 'ai_studio'"
-                      :disabled="!geminiAIStudioOAuthEnabled"
-                      icon="sparkles"
-                      :title="t('admin.providers.gemini.oauthType.customTitle')"
-                      :description="t('admin.providers.gemini.oauthType.customDesc')"
-                      @click="handleSelectGeminiOAuthType('ai_studio')"
-                    >
-                      <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">
-                        {{ t('admin.providers.gemini.oauthType.customRequirement') }}
-                      </span>
-                      <span class="mt-2 flex flex-wrap gap-1">
-                        <span class="provider-choice-badge">{{
-                          t('admin.providers.gemini.oauthType.badges.orgManaged')
-                        }}</span>
-                        <span class="provider-choice-badge">{{
-                          t('admin.providers.gemini.oauthType.badges.adminRequired')
-                        }}</span>
-                      </span>
-                    </ProviderChoiceCard>
-                    <SettingsNotice v-if="!geminiAIStudioOAuthEnabled" tone="warning">
-                      {{ t('admin.providers.oauth.gemini.aiStudioNotConfiguredTip') }}
-                    </SettingsNotice>
-                  </div>
-                </Collapse>
+                <SettingsNotice v-if="!geminiAIStudioOAuthEnabled" tone="warning">
+                  {{ t('admin.providers.oauth.gemini.aiStudioNotConfiguredTip') }}
+                </SettingsNotice>
               </div>
 
               <!-- Fallback quota tier used when automatic detection fails. -->
@@ -504,13 +455,7 @@
                   t('admin.providers.gemini.tier.label')
                 }}</label>
                 <Select
-                  v-if="geminiOAuthType === 'google_one'"
-                  id="create-gemini-oauth-tier"
-                  v-model="geminiTierGoogleOne"
-                  :options="geminiGoogleOneTierOptions"
-                />
-                <Select
-                  v-else-if="geminiOAuthType === 'code_assist'"
+                  v-if="geminiOAuthType === 'code_assist'"
                   id="create-gemini-oauth-tier"
                   v-model="geminiTierGcp"
                   :options="geminiGCPTierOptions"
@@ -837,26 +782,6 @@
                   @select="onCnPresetSelect"
                 />
               </div>
-              <div v-else class="space-y-4">
-                <p class="input-label mb-0">
-                  {{ t('admin.providers.cnProviders.apiProtocol.endpoints') }}
-                </p>
-                <div v-for="item in cnAdaptiveProtocolOptions" :key="item.value">
-                  <label :for="`create-provider-endpoint-${item.value}`" class="input-label">
-                    {{ t(`admin.providers.cnProviders.apiProtocol.${item.labelKey}`) }}
-                  </label>
-                  <input
-                    :id="`create-provider-endpoint-${item.value}`"
-                    v-model="adaptiveBaseUrls[item.value]"
-                    type="text"
-                    class="input"
-                    :data-testid="`cn-adaptive-base-url-${item.value}`"
-                  />
-                </div>
-                <p v-if="!cnSupportsNativeResponses(form.platform)" class="input-hint">
-                  {{ t('admin.providers.cnProviders.apiProtocol.responsesFallbackDesc') }}
-                </p>
-              </div>
               <div class="grid gap-4 md:grid-cols-2">
                 <div
                   data-provider-field="api-key"
@@ -978,13 +903,6 @@
               :groups="groups"
               data-tour="provider-form-groups"
             />
-            <SettingToggleRow
-              v-if="form.platform === 'antigravity'"
-              id="create-provider-allow-overages"
-              v-model="allowOverages"
-              :label="t('admin.providers.allowOverages')"
-              :help="t('admin.providers.allowOveragesTooltip')"
-            />
             <div>
               <span class="input-label">{{ t('admin.providers.proxy') }}</span>
               <ProxySelector v-model="form.proxy_id" :proxies="proxies" />
@@ -998,24 +916,36 @@
             v-model:mode="modelRestrictionMode"
             :allowed-models="allowedModels"
             v-model:mappings="modelMappings"
+            v-model:strip-effort="stripEffortOnEffortModelMapping"
             :platform="isBedrockCategory ? 'anthropic' : form.platform"
+            :models="form.platform === 'qoder' ? [] : undefined"
             :sync-credentials="form.platform === 'qoder' ? undefined : syncPreviewCredentials"
             :source-placeholder="isBedrockCategory ? t('admin.providers.fromModel') : undefined"
             :target-placeholder="isBedrockCategory ? t('admin.providers.toModel') : undefined"
+            wildcard-validation
             @update:allowed-models="setAllowedModels"
+            @synced="storeModelProtocolSuggestions"
             @add="touchQoderModelRestriction"
             @remove="touchQoderModelRestriction"
           />
 
-          <!-- Antigravity whitelist and mappings separately control final model admission and request rewriting. -->
-          <SettingsSection
+          <OpenCodeFields
+            v-if="form.platform === 'opencode'"
+            v-model="openCodeProtocols"
+            :mode="providerMode"
+            :protocols="upstreamProtocols"
+          />
+
+          <!-- Antigravity shares the segmented whitelist and mapping editor while keeping both drafts independent. -->
+          <ModelRestrictionFields
             v-if="form.platform === 'antigravity'"
-            :title="t('admin.providers.modelRestriction')"
-            :hint="t('admin.providers.selectAllowedModels')"
-          >
-            <ModelWhitelistSelector v-model="antigravityWhitelistModels" platform="antigravity" />
-            <ProviderModelMappingEditor v-model="antigravityModelMappings" wildcard-validation />
-          </SettingsSection>
+            v-model:mode="antigravityModelRestrictionMode"
+            v-model:allowed-models="antigravityWhitelistModels"
+            v-model:mappings="antigravityModelMappings"
+            v-model:strip-effort="antigravityStripEffortOnEffortModelMapping"
+            platform="antigravity"
+            wildcard-validation
+          />
         </template>
 
         <template #scheduling>
@@ -1081,6 +1011,37 @@
                 <p class="input-hint">{{ t('admin.providers.billingRateMultiplierHint') }}</p>
               </div>
             </div>
+            <template v-if="supportsProviderSchedulingThresholdOverride">
+              <SettingToggleRow
+                id="create-provider-scheduling-threshold"
+                v-model="providerSchedulingThresholdOverrideEnabled"
+                :label="t('admin.providers.providerSchedulingThresholdOverride')"
+                :hint="t('admin.providers.providerSchedulingThresholdOverrideHint')"
+                testid="provider-scheduling-threshold-override-enabled"
+                data-testid="provider-scheduling-threshold-section"
+              />
+              <Collapse :open="providerSchedulingThresholdOverrideEnabled" unmount-on-hide>
+                <SettingsSubpanel>
+                  <div>
+                    <label for="create-provider-scheduling-threshold-value" class="input-label">{{
+                      t('admin.providers.providerSchedulingThresholdOverrideValue')
+                    }}</label>
+                    <input
+                      id="create-provider-scheduling-threshold-value"
+                      v-model.number="providerSchedulingThresholdOverrideValue"
+                      data-testid="provider-scheduling-threshold-override-value"
+                      type="number"
+                      min="1"
+                      max="100"
+                      class="input"
+                    />
+                    <p class="input-hint">
+                      {{ t('admin.providers.providerSchedulingThresholdOverrideDisabledHint') }}
+                    </p>
+                  </div>
+                </SettingsSubpanel>
+              </Collapse>
+            </template>
           </SettingsSection>
 
           <TempUnschedFields
@@ -1201,13 +1162,12 @@
           />
 
           <UpstreamUsageConfigEditor
-            v-if="form.type === 'apikey'"
+            v-if="resolvedUpstreamUsageAdapter"
             :enabled="upstreamUsageEnabled"
-            :adapter="upstreamUsageAdapter"
+            :adapter="resolvedUpstreamUsageAdapter"
             :base-url="upstreamUsageBaseUrl"
             :wallet-access-token="upstreamUsageWalletAccessToken"
             :wallet-user-id="upstreamUsageWalletUserId"
-            :automatic-adapter="isCNPlatform"
             @update:enabled="upstreamUsageEnabled = $event"
             @update:adapter="upstreamUsageAdapter = $event"
             @update:base-url="upstreamUsageBaseUrl = $event"
@@ -1225,6 +1185,7 @@
         <template #request>
           <ProviderProtocolSelector
             v-model="upstreamProtocols"
+            v-model:image-modes="imageModes"
             :platform="form.platform"
             :type="form.type"
             :auth-mode="
@@ -1235,6 +1196,28 @@
                   : ''
             "
           />
+
+          <SettingsSection
+            v-if="isApiKeyCredentials && endpointSlots.length > 0"
+            :title="t('admin.providers.cnProviders.apiProtocol.endpoints')"
+          >
+            <div v-for="item in endpointSlots" :key="item.slot">
+              <label :for="`create-provider-endpoint-${item.slot}`" class="input-label">
+                {{ item.label }}
+              </label>
+              <input
+                :id="`create-provider-endpoint-${item.slot}`"
+                v-model="adaptiveBaseUrls[item.slot]"
+                type="text"
+                class="input"
+                :placeholder="item.placeholder"
+                :data-testid="`provider-endpoint-${item.slot}`"
+              />
+            </div>
+            <p v-if="isCNPlatform && !cnSupportsNativeResponses(form.platform)" class="input-hint">
+              {{ t('admin.providers.cnProviders.apiProtocol.responsesFallbackDesc') }}
+            </p>
+          </SettingsSection>
 
           <SettingsSection :title="t('admin.providers.sections.requestHeaders')">
             <UpstreamRequestIdHeaderField
@@ -1250,6 +1233,15 @@
             v-model:rows="headerOverrideRows"
             data-provider-field="header-override"
           />
+
+          <SettingsSection v-if="form.platform === 'antigravity'">
+            <SettingToggleRow
+              id="create-provider-allow-overages"
+              v-model="allowOverages"
+              :label="t('admin.providers.allowOverages')"
+              :help="t('admin.providers.allowOveragesTooltip')"
+            />
+          </SettingsSection>
 
           <!-- Grok custom URLs control request forwarding; authorization and refresh retain their own endpoints. -->
           <SettingsSection
@@ -1276,6 +1268,13 @@
                 <GrokBaseUrlPresets @select="grokOAuthBaseUrl = $event" />
               </SettingsSubpanel>
             </Collapse>
+            <SettingToggleRow
+              id="create-grok-client-tool-cache"
+              v-model="grokClientToolCacheEnabled"
+              :label="t('admin.providers.grokClientToolCache.title')"
+              :hint="t('admin.providers.grokClientToolCache.hint')"
+              testid="grok-client-tool-cache-toggle"
+            />
           </SettingsSection>
 
           <template v-if="form.platform === 'openai'">
@@ -1358,6 +1357,26 @@
                   v-model="codexFingerprintMode"
                   data-testid="create-codex-fingerprint-mode-select"
                   :options="codexFingerprintModeOptions"
+                />
+              </SettingRow>
+            </SettingsSection>
+
+            <CodexImageToolModeSelector v-model="codexImageToolMode" />
+            <SettingsSection v-if="isOpenAIOAuthCategory">
+              <SettingRow
+                id="create-image-responses-model"
+                label-for="create-image-responses-model-input"
+                :label="t('admin.providers.openai.imageResponsesModel')"
+                :hint="t('admin.providers.openai.imageResponsesModelDesc')"
+                field
+              >
+                <input
+                  id="create-image-responses-model-input"
+                  v-model="codexImageResponsesModel"
+                  data-testid="create-image-responses-model-input"
+                  type="text"
+                  class="input"
+                  :placeholder="t('admin.providers.openai.imageResponsesModelDefault')"
                 />
               </SettingRow>
             </SettingsSection>
@@ -1486,7 +1505,11 @@
         :show-manual-option="true"
         :initial-input-method="'manual'"
         :platform="form.platform"
-        :show-project-id="geminiOAuthType === 'code_assist'"
+        :show-project-id="
+          form.platform === 'antigravity' ||
+          (form.platform === 'gemini' && geminiOAuthType === 'code_assist')
+        "
+        :initial-project-id="form.platform === 'antigravity' ? antigravityProjectId : ''"
         :auth-sessions="currentOpenAIAuthSessions"
         @generate-url="handleGenerateUrl"
         @remove-auth-session="handleRemoveOpenAIAuthSession"
@@ -1597,7 +1620,7 @@
                 href="https://policies.google.com/terms"
                 target="_blank"
                 rel="noreferrer"
-                class="text-sm text-primary-600 hover:underline dark:text-primary-500"
+                class="text-sm text-link"
               >
                 {{ t('admin.providers.gemini.setupGuide.links.countryCheck') }}
               </a>
@@ -1606,7 +1629,7 @@
                 href="https://policies.google.com/country-association-form"
                 target="_blank"
                 rel="noreferrer"
-                class="text-sm text-primary-600 hover:underline dark:text-primary-500"
+                class="text-sm text-link"
               >
                 修改归属地
               </a>
@@ -1615,7 +1638,7 @@
                 href="https://gemini.google.com/gems/create?hl=en-US&pli=1"
                 target="_blank"
                 rel="noreferrer"
-                class="text-sm text-primary-600 hover:underline dark:text-primary-500"
+                class="text-sm text-link"
               >
                 {{ t('admin.providers.gemini.setupGuide.links.geminiWebActivation') }}
               </a>
@@ -1624,7 +1647,7 @@
                 href="https://console.cloud.google.com"
                 target="_blank"
                 rel="noreferrer"
-                class="text-sm text-primary-600 hover:underline dark:text-primary-500"
+                class="text-sm text-link"
               >
                 {{ t('admin.providers.gemini.setupGuide.links.gcpProject') }}
               </a>
@@ -1657,29 +1680,6 @@
               </tr>
             </thead>
             <tbody class="divide-y divide-gray-200 dark:divide-dark-600">
-              <tr>
-                <td class="px-3 py-2 text-gray-900 dark:text-white">
-                  {{ t('admin.providers.gemini.quotaPolicy.rows.googleOne.channel') }}
-                </td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">Free</td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">
-                  {{ t('admin.providers.gemini.quotaPolicy.rows.googleOne.limitsFree') }}
-                </td>
-              </tr>
-              <tr>
-                <td class="px-3 py-2 text-gray-900 dark:text-white"></td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">Pro</td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">
-                  {{ t('admin.providers.gemini.quotaPolicy.rows.googleOne.limitsPro') }}
-                </td>
-              </tr>
-              <tr>
-                <td class="px-3 py-2 text-gray-900 dark:text-white"></td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">Ultra</td>
-                <td class="px-3 py-2 text-gray-600 dark:text-gray-400">
-                  {{ t('admin.providers.gemini.quotaPolicy.rows.googleOne.limitsUltra') }}
-                </td>
-              </tr>
               <tr>
                 <td class="px-3 py-2 text-gray-900 dark:text-white">
                   {{ t('admin.providers.gemini.quotaPolicy.rows.gcp.channel') }}
@@ -1720,7 +1720,7 @@
             :href="geminiQuotaDocs.codeAssist"
             target="_blank"
             rel="noreferrer"
-            class="text-sm text-primary-600 hover:underline dark:text-primary-500"
+            class="text-sm text-link"
           >
             {{ t('admin.providers.gemini.quotaPolicy.docs.codeAssist') }}
           </a>
@@ -1728,7 +1728,7 @@
             :href="geminiQuotaDocs.aiStudio"
             target="_blank"
             rel="noreferrer"
-            class="text-sm text-primary-600 hover:underline dark:text-primary-500"
+            class="text-sm text-link"
           >
             {{ t('admin.providers.gemini.quotaPolicy.docs.aiStudio') }}
           </a>
@@ -1736,7 +1736,7 @@
             :href="geminiQuotaDocs.vertex"
             target="_blank"
             rel="noreferrer"
-            class="text-sm text-primary-600 hover:underline dark:text-primary-500"
+            class="text-sm text-link"
           >
             {{ t('admin.providers.gemini.quotaPolicy.docs.vertex') }}
           </a>
@@ -1753,7 +1753,7 @@
             :href="geminiHelpLinks.apiKey"
             target="_blank"
             rel="noreferrer"
-            class="text-sm text-primary-600 hover:underline dark:text-primary-500"
+            class="text-sm text-link"
           >
             {{ t('admin.providers.gemini.providerType.apiKeyLink') }}
           </a>
@@ -1761,7 +1761,7 @@
             :href="geminiHelpLinks.aiStudioPricing"
             target="_blank"
             rel="noreferrer"
-            class="text-sm text-primary-600 hover:underline dark:text-primary-500"
+            class="text-sm text-link"
           >
             {{ t('admin.providers.gemini.providerType.quotaLink') }}
           </a>
@@ -1787,18 +1787,44 @@ import {
   buildOpenAICreateExtra,
   buildQoderCreateExtra,
   buildAnthropicCreateExtra,
-} from './providerCreatePayload'
+  buildAnthropicOAuthCreateExtra,
+  buildAntigravityCreateExtra,
+  buildGrokOAuthCreateExtra,
+  withUpstreamRequestIdHeader as applyUpstreamRequestIdHeader,
+} from '../form-model/providerFormExtra'
+import {
+  createProviderFormDraft,
+  resetPlatformScopedDraft,
+  resetProviderFormDraft,
+  supportsProviderSchedulingThresholdOverridePlatform,
+} from '../form-model/providerFormDraft'
+import {
+  applyAntigravityPolicyCredentials,
+  applyCustomErrorCodesCredentials,
+  applyOpenAICompactModelMapping,
+  applyPersistedModelRestriction as writePersistedModelRestriction,
+  applyPoolModeCredentials,
+  applyProviderSchedulingThresholdCredentials,
+  applyQoderModelRestriction as writeQoderModelRestriction,
+  applyTempUnschedCredentials,
+  buildTempUnschedRules,
+} from '../form-model/providerFormCredentials'
+import CodexImageToolModeSelector from '@/components/provider/CodexImageToolModeSelector.vue'
+import OpenCodeFields from '@/components/provider/form/OpenCodeFields.vue'
+import { openCodeDraft, openCodeCredentials } from '@/components/provider/form/openCodeDraft'
 import ProviderProtocolSelector from '../../../../components/provider/ProviderProtocolSelector.vue'
-import { loadProtocolCatalog, nativeProtocolOptions } from '@/api/admin/protocolCapabilities'
-import type { ProtocolID } from '@/api/protocols.types'
+import {
+  loadProtocolCatalog,
+  nativeProtocolOptions,
+  protocolName,
+} from '@/api/admin/protocolCapabilities'
 import OpenAICompactionToggle from '../../../../components/provider/OpenAICompactionToggle.vue'
-import { ref, reactive, computed, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import {
-  buildModelMappingObject,
-  buildPersistedModelRestriction,
   fetchAntigravityDefaultMappings,
+  firstModelMappingRowError,
 } from '@/composables/useModelWhitelist'
 import { adminAPI } from '@/api/admin'
 import { useQuotaNotifyState } from '@/composables/useQuotaNotifyState'
@@ -1819,9 +1845,6 @@ import type {
   ProviderPlatform,
   ProviderType,
   CreateProviderRequest,
-  OpenAICompactMode,
-  OpenAIOAuthClientPolicy,
-  UpstreamUsageAdapter,
 } from '@/api/admin/providers.types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
@@ -1830,11 +1853,8 @@ import UpstreamRequestIdHeaderField from '@/components/provider/UpstreamRequestI
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ProviderModelMappingEditor from '@/components/provider/ProviderModelMappingEditor.vue'
-import type { TempUnschedRuleForm } from '@/components/provider/TempUnschedRulesEditor.vue'
-import type { ModelMappingRow } from '@/utils/modelMappingRules'
 import ProxySelector from '@/components/admin/proxy/ProxySelector.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
-import ModelWhitelistSelector from '@/components/provider/ModelWhitelistSelector.vue'
 import ResponsesWSConnectionModeSelector from '@/components/provider/ResponsesWSConnectionModeSelector.vue'
 import GrokBaseUrlPresets from '@/components/provider/GrokBaseUrlPresets.vue'
 import CnBaseUrlPresets from '@/components/provider/CnBaseUrlPresets.vue'
@@ -1859,38 +1879,34 @@ import TempUnschedFields from '@/components/provider/form/TempUnschedFields.vue'
 import TLSFingerprintFields from '@/components/provider/form/TLSFingerprintFields.vue'
 import { bindQuotaLimits } from '@/components/provider/form/quotaLimit'
 import {
-  DEFAULT_POOL_MODE_RETRY_COUNT,
-  normalizePoolModeRetryCount,
-  parsePoolModeRetryStatusCodes,
-} from '@/components/provider/form/poolMode'
-import {
   useAnthropicAPIKeyAuthSchemeOptions,
   useCodexFingerprintModeOptions,
   useOpenAIOAuthClientPolicyOptions,
   useWebSearchEmulationOptions,
-  type AnthropicAPIKeyAuthScheme,
-  type CodexFingerprintMode,
-  type RpmStrategy,
 } from '@/components/provider/form/providerFormOptions'
 import { vSegmented } from '@/directives/segmented'
-import { platformIconClass, platformTextClass } from '@/utils/platformColors'
-import {
-  applyAntigravityProjectID,
-  applyInterceptWarmup,
-} from '@/components/provider/credentialsBuilder'
+import { platformIconClass, platformLabel, platformTextClass } from '@/utils/platformColors'
+import { resolveUpstreamUsageConfig } from '@/utils/upstreamUsage'
+import type { SyncUpstreamModelsResult } from '@/api/admin/providers'
+import { applyInterceptWarmup } from '@/components/provider/credentialsBuilder'
 import {
   applyHeaderOverride,
   isHeaderOverrideCapable,
   validateHeaderOverrideRows,
-  type HeaderOverrideRow,
 } from '@/components/provider/form/headerOverrides'
 import {
+  apiKeyPreset,
   cnSupportsNativeResponses,
   defaultCNAdaptiveBaseUrls,
   defaultCNBaseUrl,
-  type CnProviderMode,
+  derivedEndpointOverrides,
+  derivedEndpointSlots,
+  ENDPOINT_SLOT_PROTOCOLS,
+  providerModeChoices,
   type CnApiProtocol,
   type CnNativeApiProtocol,
+  type CnProviderMode,
+  type ProviderMode,
 } from '@/components/provider/form/providerEndpoints'
 import { formatDateTimeLocalInput, parseDateTimeLocalInput } from '@/utils/format'
 import {
@@ -1898,10 +1914,8 @@ import {
   VERTEX_LOCATION_OPTIONS,
   groupedProviderSelectOptions,
 } from '@/constants/provider'
-import { RESPONSES_WS_POOLED, type ResponsesWSConnectionMode } from '@/utils/responsesWsConnection'
 import {
   buildUpstreamBalanceAlert,
-  defaultUpstreamBalanceAlert,
   supportsUpstreamBalanceAlert,
 } from '@/utils/upstreamBalanceAlert'
 import OAuthAuthorizationFlow from '../../../../components/provider/OAuthAuthorizationFlow.vue'
@@ -1918,9 +1932,122 @@ import OAuthAuthorizationFlow from '../../../../components/provider/OAuthAuthori
 // to apply across request diagnostics and usage recording. The dialog reports
 // completed creation through its event callbacks.
 
-// upstreamProtocols distinguishes an untouched selection from an explicitly
-// empty native set; submission filters either against the loaded catalog.
-const upstreamProtocols = ref<ProtocolID[] | undefined>(undefined)
+// draft allocates isolated reactive refs shared with form-model serializers and
+// platform reset helpers for this create-dialog instance.
+const draft = createProviderFormDraft('create')
+const {
+  upstreamProtocols,
+  imageModes,
+  editBaseUrl: apiKeyBaseUrl,
+  editApiKey: apiKeyValue,
+  upstreamUsageEnabled,
+  balanceAlert,
+  upstreamUsageAdapter,
+  upstreamUsageBaseUrl,
+  upstreamUsageWalletAccessToken,
+  upstreamUsageWalletUserId,
+  geminiProviderType,
+  geminiAIStudioTier: geminiTierAIStudio,
+  editApiProtocol: apiProtocol,
+  editProviderMode: providerMode,
+  editZhipuOrganization: zhipuOrganization,
+  editZhipuProject: zhipuProject,
+  editAdaptiveBaseUrls: adaptiveBaseUrls,
+  editBedrockAccessKeyId: bedrockAccessKeyId,
+  editBedrockSecretAccessKey: bedrockSecretAccessKey,
+  editBedrockSessionToken: bedrockSessionToken,
+  editBedrockRegion: bedrockRegion,
+  editBedrockForceGlobal: bedrockForceGlobal,
+  editBedrockApiKeyValue: bedrockApiKeyValue,
+  editVertexProjectId: vertexProjectId,
+  editVertexClientEmail: vertexClientEmail,
+  editVertexLocation: vertexLocation,
+  modelMappings,
+  stripEffortOnEffortModelMapping,
+  openAICompactModelMappings,
+  modelRestrictionMode,
+  allowedModels,
+  qoderModelRestrictionTouched,
+  qoderModelWhitelistTouched,
+  qoderSite,
+  poolModeEnabled,
+  poolModeRetryCount,
+  poolModeRetryStatusCodesInput,
+  customErrorCodesEnabled,
+  selectedErrorCodes,
+  headerOverrideEnabled,
+  headerOverrideRows,
+  grokOAuthCustomBaseUrlEnabled,
+  grokOAuthBaseUrl,
+  grokClientToolCacheEnabled,
+  interceptWarmupRequests,
+  autoPauseOnExpired,
+  autoPause5hThreshold,
+  autoPause7dThreshold,
+  autoPause5hDisabled,
+  autoPause7dDisabled,
+  upstreamRequestIdHeader,
+  allowOverages,
+  antigravityProjectId,
+  antigravityModelRestrictionMode,
+  antigravityWhitelistModels,
+  antigravityModelMappings,
+  antigravityStripEffortOnEffortModelMapping,
+  tempUnschedEnabled,
+  providerSchedulingThresholdOverrideEnabled,
+  providerSchedulingThresholdOverrideValue,
+  tempUnschedRules,
+  windowCostEnabled,
+  windowCostLimit,
+  windowCostStickyReserve,
+  sessionLimitEnabled,
+  maxSessions,
+  sessionIdleTimeout,
+  rpmLimitEnabled,
+  baseRpm,
+  rpmStrategy,
+  rpmStickyBuffer,
+  userMsgQueueMode,
+  tlsFingerprintEnabled,
+  tlsFingerprintProfileId,
+  tlsFingerprintRouterId,
+  sessionIdMaskingEnabled,
+  cacheTTLOverrideEnabled,
+  cacheTTLOverrideTarget,
+  customBaseUrlEnabled,
+  customBaseUrl,
+  openaiPassthroughEnabled,
+  openaiFlattenNamespacesEnabled,
+  openAICompactMode,
+  openAINativeCompactionV2Mode,
+  openAIResponsesContinuationSupported,
+  openAIImagesGIFEnabled,
+  openAIImagesURLToB64JSON,
+  responsesWSConnectionMode,
+  codexCLIOnlyAllowClaudeCodeEnabled,
+  openAIOAuthClientPolicy,
+  codexFingerprintMode,
+  codexImageToolMode,
+  codexImageResponsesModel,
+  anthropicPassthroughEnabled,
+  anthropicAPIKeyAuthScheme,
+  webSearchEmulationMode,
+  editQuotaLimit,
+  editQuotaDailyLimit,
+  editQuotaWeeklyLimit,
+  editQuotaMonthlyLimit,
+  editDailyResetMode,
+  editDailyResetHour,
+  editWeeklyResetMode,
+  editMonthlyResetMode,
+  editWeeklyResetDay,
+  editMonthlyResetDay,
+  editWeeklyResetHour,
+  editMonthlyResetHour,
+  editResetTimezone,
+  form,
+} = draft
+
 // OAuthFlowExposed represents public authorization input after Vue unwraps
 // exposed refs.
 interface OAuthFlowExposed {
@@ -1954,31 +2081,20 @@ const oauthStepTitle = computed(() => {
   return t('admin.providers.oauth.title')
 })
 
-// upstreamRequestIdHeader selects the upstream response header captured in request
-// diagnostics and usage records; a blank field uses the backend X-Request-ID default.
-const upstreamRequestIdHeader = ref('')
 // withUpstreamRequestIdHeader applies the trimmed diagnostic header override to
-// optional metadata. Blank input preserves the supplied base unchanged,
-// allowing the backend default header to remain effective for the created
-// provider.
+// optional metadata through the shared form-model helper.
 const withUpstreamRequestIdHeader = <T extends Record<string, unknown> | undefined>(
   extra: T,
-): T | Record<string, unknown> => {
-  const name = upstreamRequestIdHeader.value.trim()
-  if (!name) return extra
-  return { ...(extra || {}), upstream_request_id_header: name }
-}
+): T | Record<string, unknown> => applyUpstreamRequestIdHeader(upstreamRequestIdHeader.value, extra)
 
-// baseUrlHint and apiKeyHint describe the selected platform and Gemini source
-// beside credential inputs; Grok uses empty hints for both displayed fields.
+// baseUrlHint describes the selected platform's address and Gemini connection source.
+// apiKeyHint supplies credential guidance for Anthropic, OpenAI, and Gemini.
 const baseUrlHint = computed(() => {
-  if (form.platform === 'openai') return t('admin.providers.openai.baseUrlHint')
   if (form.platform === 'gemini' && geminiProviderType.value === 'third_party') {
     return t('admin.providers.gemini.connectionSource.thirdPartyBaseUrlHint')
   }
-  if (form.platform === 'gemini') return t('admin.providers.gemini.baseUrlHint')
-  if (form.platform === 'grok') return ''
-  return t('admin.providers.baseUrlHint')
+  const hintKey = platformApiKeyPreset.value.baseUrlHintKey
+  return hintKey ? t(hintKey) : ''
 })
 
 const apiKeyHint = computed(() => {
@@ -1987,18 +2103,12 @@ const apiKeyHint = computed(() => {
     return t('admin.providers.gemini.connectionSource.thirdPartyApiKeyHint')
   }
   if (form.platform === 'gemini') return t('admin.providers.gemini.apiKeyHint')
-  if (form.platform === 'grok') return ''
-  return t('admin.providers.apiKeyHint')
+  if (form.platform === 'anthropic') return t('admin.providers.apiKeyHint')
+  return ''
 })
 
 // Gemini tier and source options keep submitted identifiers stable while
 // translating only their visible labels for the current language.
-const geminiGoogleOneTierOptions = computed(() => [
-  { value: 'google_one_free', label: t('admin.providers.gemini.tier.googleOne.free') },
-  { value: 'google_ai_pro', label: t('admin.providers.gemini.tier.googleOne.pro') },
-  { value: 'google_ai_ultra', label: t('admin.providers.gemini.tier.googleOne.ultra') },
-])
-
 const geminiGCPTierOptions = computed(() => [
   { value: 'gcp_standard', label: t('admin.providers.gemini.tier.gcp.standard') },
   { value: 'gcp_enterprise', label: t('admin.providers.gemini.tier.gcp.enterprise') },
@@ -2113,7 +2223,7 @@ const currentOpenAIAuthSessions = computed(() =>
 // means the configuration step has no authorization child to inspect or reset.
 const oauthFlowRef = ref<OAuthFlowExposed | null>(null)
 
-// Dialog progression and credential drafts belong to this mounted component;
+// Dialog progression and category selectors belong to this mounted component;
 // resetForm restores their defaults when the parent hides the creation dialog.
 const step = ref(1)
 const submitting = ref(false)
@@ -2121,28 +2231,12 @@ const providerCategory = ref<'oauth-based' | 'apikey' | 'bedrock' | 'service_acc
   'oauth-based',
 ) // UI selection for provider category
 const addMethod = ref<AddMethod>('oauth') // For oauth-based: 'oauth' or 'setup-token'
-const apiKeyBaseUrl = ref('https://api.anthropic.com')
-const apiKeyValue = ref('')
-const upstreamUsageEnabled = ref(true)
-const balanceAlert = ref(defaultUpstreamBalanceAlert())
-const upstreamUsageAdapter = ref<UpstreamUsageAdapter>('sub2api')
-const upstreamUsageBaseUrl = ref('')
-const upstreamUsageWalletAccessToken = ref('')
-const upstreamUsageWalletUserId = ref('')
 
-// CN billing mode and API protocol select the default endpoints written into the credential draft.
-const providerMode = ref<CnProviderMode>('payg')
-// Zhipu organization and project drafts are submitted for Coding Plan providers when their trimmed values are nonempty.
-const zhipuOrganization = ref('')
-const zhipuProject = ref('')
-// API protocol selects native forwarding endpoints independently of provider type.
-// Adaptive mode retains per-protocol URLs; Responses is available for DeepSeek and Kimi.
-const apiProtocol = ref<CnApiProtocol>('adaptive')
-const adaptiveBaseUrls = ref<Record<CnNativeApiProtocol, string>>({
-  chat_completions: '',
-  anthropic: '',
-  responses: '',
-})
+// OpenCode model protocol tables belong to this dialog and are saved with its credential payload.
+const openCodeProtocols = ref(openCodeDraft())
+
+// modeChoices lists the provider modes offered by the selected platform; empty hides the selector.
+const modeChoices = computed(() => providerModeChoices(form.platform))
 const isCNPlatform = computed(
   () => form.platform === 'kimi' || form.platform === 'zhipu' || form.platform === 'deepseek',
 )
@@ -2154,39 +2248,41 @@ const cnPresetPlatform = computed<'kimi' | 'zhipu' | 'deepseek'>(() => {
   return 'kimi'
 })
 // CN protocol choices include native Responses only for platforms whose preset metadata declares that endpoint.
-const cnAdaptiveProtocolOptions = computed<
-  Array<{
-    value: CnNativeApiProtocol // native endpoint selector
-    labelKey: string // protocol translation suffix
-  }>
->(() => {
-  const opts: Array<{
-    value: CnNativeApiProtocol // native endpoint selector
-    labelKey: string // protocol translation suffix
-  }> = [
-    { value: 'chat_completions', labelKey: 'chatCompletions' },
-    { value: 'anthropic', labelKey: 'anthropic' },
+const cnAdaptiveProtocolOptions = computed<Array<{ value: CnNativeApiProtocol }>>(() => {
+  const opts: Array<{ value: CnNativeApiProtocol }> = [
+    { value: 'chat_completions' },
+    { value: 'anthropic' },
   ]
-  if (cnSupportsNativeResponses(form.platform))
-    opts.push({ value: 'responses', labelKey: 'responses' })
+  if (cnSupportsNativeResponses(form.platform)) opts.push({ value: 'responses' })
   return opts
+})
+// endpointSlots lists the per-protocol address inputs with catalog protocol names. CN
+// adaptive mode edits every native slot prefilled from presets; root-derived platforms
+// edit optional overrides whose placeholders follow the entered or official root.
+const endpointSlots = computed(() => {
+  const slots =
+    isCNPlatform.value && apiProtocol.value === 'adaptive'
+      ? cnAdaptiveProtocolOptions.value.map(({ value }) => ({ slot: value, placeholder: '' }))
+      : derivedEndpointSlots(form.platform, apiKeyBaseUrl.value, providerMode.value)
+  return slots.map((item) => ({
+    ...item,
+    label: protocolName(ENDPOINT_SLOT_PROTOCOLS[item.slot]),
+  }))
 })
 // resetAdaptiveBaseUrls restores the CN endpoint family for the selected
 // billing mode.
-function resetAdaptiveBaseUrls(platform: 'kimi' | 'zhipu' | 'deepseek', mode: CnProviderMode) {
+function resetAdaptiveBaseUrls(platform: 'kimi' | 'zhipu' | 'deepseek', mode: ProviderMode) {
   adaptiveBaseUrls.value = defaultCNAdaptiveBaseUrls(platform, mode)
 }
 
 // selectCNPlatform selects API Key authentication and resets CN endpoint drafts.
-// DeepSeek uses pay-as-you-go mode, while other CN platforms retain the selected billing mode before adaptive defaults are restored.
+// The caller has already restricted the billing mode to the platform's choices, so
+// adaptive defaults are restored for that mode.
 function selectCNPlatform(platform: 'kimi' | 'zhipu' | 'deepseek') {
   form.platform = platform
   form.type = 'apikey'
   providerCategory.value = 'apikey'
   apiProtocol.value = 'adaptive'
-  if (platform === 'deepseek') {
-    providerMode.value = 'payg'
-  }
   if (platform !== 'zhipu') {
     zhipuOrganization.value = ''
     zhipuProject.value = ''
@@ -2251,6 +2347,7 @@ function onCnPresetSelect(preset: {
 
 // syncPreviewCredentials supplies entered API Key credentials to model discovery;
 // absent keys disable preview, and adaptive CN discovery uses the Chat endpoint.
+// Platforms with provider modes also send the drafted mode.
 const syncPreviewCredentials = computed(() => {
   if (!apiKeyValue.value) return undefined
   const baseUrl =
@@ -2262,29 +2359,31 @@ const syncPreviewCredentials = computed(() => {
     type: form.type,
     base_url: baseUrl || undefined,
     api_key: apiKeyValue.value,
+    provider_mode: modeChoices.value.length > 0 ? providerMode.value : undefined,
   }
 })
 
-// Local quota limits use USD amounts and optional reset schedules. Null fields
-// remain unconfigured until createProviderAndFinish selects the applicable
-// serialized defaults.
-const editQuotaLimit = ref<number | null>(null)
-const editQuotaDailyLimit = ref<number | null>(null)
-const editQuotaWeeklyLimit = ref<number | null>(null)
-const editQuotaMonthlyLimit = ref<number | null>(null)
-const editDailyResetMode = ref<'rolling' | 'fixed' | null>(null)
-const editDailyResetHour = ref<number | null>(null)
-const editWeeklyResetMode = ref<'rolling' | 'fixed' | null>(null)
-// editMonthlyResetMode selects elapsed thirty-day windows or a local monthly date.
-const editMonthlyResetMode = ref<'rolling' | 'fixed' | null>(null)
-const editWeeklyResetDay = ref<number | null>(null)
-// editMonthlyResetDay selects a calendar date from one through thirty-one.
-const editMonthlyResetDay = ref<number | null>(null)
-const editWeeklyResetHour = ref<number | null>(null)
-// editMonthlyResetHour selects the hour in the shared quota timezone.
-const editMonthlyResetHour = ref<number | null>(null)
-const editResetTimezone = ref<string | null>(null)
-// The quota field adapter shares these refs with the reusable editor, so child
+// storeModelProtocolSuggestions keeps per-model protocol suggestions returned by a model
+// sync as the current mode's accepted catalog table. Responses without suggestions leave
+// the table unchanged; manual overrides stay separate in either case.
+function storeModelProtocolSuggestions(result: SyncUpstreamModelsResult) {
+  if (result.model_protocols)
+    openCodeProtocols.value.suggestions[providerMode.value] = { ...result.model_protocols }
+}
+
+// resolvedUpstreamUsageAdapter resolves the usage adapter for the drafted provider, or
+// null when its type and mode support no usage query and the editor stays hidden.
+const resolvedUpstreamUsageAdapter = computed(
+  () =>
+    resolveUpstreamUsageConfig({
+      type: form.type,
+      platform: form.platform,
+      credentials: { provider_mode: providerMode.value },
+      extra: { upstream_usage_query: { adapter: upstreamUsageAdapter.value } },
+    }).adapter,
+)
+
+// The quota field adapter shares draft refs with the reusable editor, so child
 // updates remain part of the dialog's draft until submission.
 const { limits: quotaLimits, setLimit: setQuotaLimit } = bindQuotaLimits({
   totalLimit: editQuotaLimit,
@@ -2301,36 +2400,6 @@ const { limits: quotaLimits, setLimit: setQuotaLimit } = bindQuotaLimits({
   monthlyResetHour: editMonthlyResetHour,
   resetTimezone: editResetTimezone,
 })
-// Model mappings rewrite requests independently of the final whitelist. Qoder
-// additionally tracks explicit interaction so generated editor defaults do not
-// become persisted restrictions.
-const modelMappings = ref<ModelMappingRow[]>([])
-const openAICompactModelMappings = ref<ModelMappingRow[]>([])
-const modelRestrictionMode = ref<'whitelist' | 'mapping'>('whitelist')
-const allowedModels = ref<string[]>([])
-// qoderModelRestrictionTouched distinguishes generated defaults from explicit
-// edits; untouched mapping and whitelist fields are removed from Qoder credentials.
-const qoderModelRestrictionTouched = ref(false)
-// qoderModelWhitelistTouched records direct whitelist edits separately, so
-// mapping-only changes cannot persist model names populated by the editor itself.
-const qoderModelWhitelistTouched = ref(false)
-// Pool retry drafts select optional credential policy; disabled pooling omits
-// retry settings and enabled pooling normalizes the configured retry count.
-const poolModeEnabled = ref(false)
-const poolModeRetryCount = ref(DEFAULT_POOL_MODE_RETRY_COUNT)
-const poolModeRetryStatusCodesInput = ref('')
-
-// Custom error codes and header overrides remain local drafts; submission
-// includes their values only when the corresponding policy is enabled and
-// supported.
-const customErrorCodesEnabled = ref(false)
-const selectedErrorCodes = ref<number[]>([])
-const headerOverrideEnabled = ref(false)
-const headerOverrideRows = ref<HeaderOverrideRow[]>([])
-
-// Grok forwarding drafts apply only to provider requests; authorization and refresh continue using their dedicated OAuth endpoints.
-const grokOAuthCustomBaseUrlEnabled = ref(false)
-const grokOAuthBaseUrl = ref('')
 
 // validateGrokOAuthUpstreamConfig validates forwarding configuration before credentials are consumed.
 // Code exchange, refresh-token batches, and SSO imports share this check so invalid URLs or headers stop before upstream authorization.
@@ -2365,34 +2434,8 @@ const applyGrokOAuthUpstreamConfig = (credentials: Record<string, unknown>) => {
   applyHeaderOverride(credentials, headerOverrideEnabled.value, headerOverrideRows.value, 'create')
 }
 
-// Request and quota controls are collected separately from tokens; platform
-// builders include only policies applicable to the chosen authentication
-// category.
-const interceptWarmupRequests = ref(false)
-const autoPauseOnExpired = ref(true)
-const autoPause5hThreshold = ref<number | null>(null)
-const autoPause7dThreshold = ref<number | null>(null)
-const autoPause5hDisabled = ref(false)
-const autoPause7dDisabled = ref(false)
-const openaiPassthroughEnabled = ref(false)
-// Namespace flattening is an OAuth compatibility option; its disabled default preserves incoming tool namespaces.
-const openaiFlattenNamespacesEnabled = ref(false)
-const openAICompactMode = ref<OpenAICompactMode>('force_on')
-const openAINativeCompactionV2Mode = ref<OpenAICompactMode>('force_on')
-// HTTP continuation starts disabled and is enabled only by the administrator for upstream previous_response_id support.
-const openAIResponsesContinuationSupported = ref(false)
-// Image URL backfill starts disabled and is serialized only for OpenAI API Key providers.
-/** GIF defaults to enabled for each new OpenAI provider draft. */
-const openAIImagesGIFEnabled = ref(true)
-const openAIImagesURLToB64JSON = ref(false)
-const responsesWSConnectionMode = ref<ResponsesWSConnectionMode>(RESPONSES_WS_POOLED)
-const codexCLIOnlyAllowClaudeCodeEnabled = ref(false)
-const openAIOAuthClientPolicy = ref<OpenAIOAuthClientPolicy>('any')
-const codexFingerprintMode = ref<CodexFingerprintMode>('off')
+// Option factories and global availability flags govern request and quota controls.
 const codexFingerprintModeOptions = useCodexFingerprintModeOptions()
-const anthropicPassthroughEnabled = ref(false)
-const anthropicAPIKeyAuthScheme = ref<AnthropicAPIKeyAuthScheme>('x_api_key')
-const webSearchEmulationMode = ref('default')
 const webSearchGlobalEnabled = ref(false)
 
 // Quota notification drafts and global availability share the editor lifecycle;
@@ -2403,130 +2446,68 @@ const {
   loadGlobalState: loadQuotaNotifyGlobal,
   writeToExtra: writeQuotaNotifyToExtra,
   setField: setQuotaNotifyField,
+  reset: resetQuotaNotify,
 } = useQuotaNotifyState()
 
-// Load global feature states once
-adminAPI.settings
-  .getWebSearchEmulationConfig()
-  .then((cfg) => {
-    webSearchGlobalEnabled.value = cfg?.enabled === true && (cfg?.providers?.length ?? 0) > 0
-  })
-  .catch(() => {
-    // Failed configuration loading hides unavailable emulation overrides so the
-    // administrator cannot select a feature whose global availability is unknown.
-    webSearchGlobalEnabled.value = false
-  })
+// Defer global settings reads until the create dialog opens so hidden mounting on
+// the provider list page issues zero background settings requests.
+let globalFeatureSettingsLoaded = false
+watch(
+  () => props.show,
+  (show) => {
+    if (!show || globalFeatureSettingsLoaded) return
+    globalFeatureSettingsLoaded = true
+    adminAPI.settings
+      .getWebSearchEmulationConfig()
+      .then((cfg) => {
+        webSearchGlobalEnabled.value = cfg?.enabled === true && (cfg?.providers?.length ?? 0) > 0
+      })
+      .catch(() => {
+        // Failed configuration loading hides unavailable emulation overrides.
+        webSearchGlobalEnabled.value = false
+      })
+    loadQuotaNotifyGlobal()
+  },
+  { immediate: true },
+)
 
-loadQuotaNotifyGlobal()
-// Antigravity overages and manual Qoder credentials are draft-only until
-// submission; changing authorization site resets sessions without clearing
-// manual credential text.
-const allowOverages = ref(false) // For antigravity providers: enable AI Credits overages
+// Manual Qoder, Bedrock auth-mode, Vertex JSON upload, and Gemini OAuth UI state
+// stay local to the create dialog while shared draft refs live in draft.
 const qoderProviderType = ref<'oauth' | 'manual'>('oauth')
-const qoderSite = ref<QoderSite>('global')
 const qoderPAT = ref('')
 const qoderSecurityOauthToken = ref('')
 const qoderMachineId = ref('')
 const qoderUidAid = ref('')
 const qoderRefreshToken = ref('')
 const qoderUserType = ref('personal_standard')
-// Antigravity project identity, whitelist, and mappings are independent inputs;
-// creation stores project selection and model restrictions alongside exchanged
-// credentials.
-const antigravityProjectId = ref('')
-const antigravityModelRestrictionMode = ref<'whitelist' | 'mapping'>('whitelist')
-const antigravityWhitelistModels = ref<string[]>([])
-const antigravityModelMappings = ref<ModelMappingRow[]>([])
-
-// Bedrock credentials
-// Bedrock credentials select SigV4 or API Key authentication; only the chosen
-// authentication branch validates and serializes its required secret fields.
 const bedrockAuthMode = ref<'sigv4' | 'apikey'>('sigv4')
-const bedrockAccessKeyId = ref('')
-const bedrockSecretAccessKey = ref('')
-const bedrockSessionToken = ref('')
-const bedrockRegion = ref('us-east-1')
-const bedrockForceGlobal = ref(false)
-const bedrockApiKeyValue = ref('')
-// Service-account JSON can be pasted, selected, or dropped; accepted JSON
-// populates project and email previews while location remains an independent
-// provider setting.
 const vertexServiceAccountFileInput = ref<HTMLInputElement | null>(null)
 const vertexServiceAccountJson = ref('')
-const vertexProjectId = ref('')
-const vertexClientEmail = ref('')
-const vertexLocation = ref('global')
 const vertexServiceAccountDragActive = ref(false)
-// Temporary-unschedulable drafts are validated before submission; Gemini
-// authorization capability state controls which OAuth variants can be selected
-// for the current provider.
-const tempUnschedEnabled = ref(false)
-const tempUnschedRules = ref<TempUnschedRuleForm[]>([])
-const geminiOAuthType = ref<'code_assist' | 'google_one' | 'ai_studio'>('google_one')
+const geminiOAuthType = ref<'code_assist' | 'ai_studio'>('code_assist')
 const geminiAIStudioOAuthEnabled = ref(false)
 
 // The shared option factory supplies translated client-policy labels while
 // preserving the stable values consumed by OpenAI metadata construction.
 const openAIOAuthClientPolicyOptions = useOpenAIOAuthClientPolicyOptions()
-// buildAntigravityExtra serializes enabled AI Credits overages for Antigravity
-// creation. Disabled overages return undefined, leaving the backend default
-// policy intact without sending an explicit false override in Extra.
-function buildAntigravityExtra(): Record<string, unknown> | undefined {
-  const extra: Record<string, unknown> = {}
-  if (allowOverages.value) extra.allow_overages = true
-  return Object.keys(extra).length > 0 ? extra : undefined
-}
 
-// buildOpenAICompactModelMapping converts compact-context rows into persisted credentials.
-// An absent mapping object lets callers omit the optional compact_model_mapping
-// key, while populated rows remain separate from the ordinary model restriction.
-const buildOpenAICompactModelMapping = () =>
-  buildModelMappingObject('mapping', [], openAICompactModelMappings.value)
-// Advanced OAuth and Gemini help visibility belong to the dialog; these controls
-// reveal explanations and optional input without changing credential selection.
-const showAdvancedOAuth = ref(false)
+// Gemini help visibility belongs to the dialog and reveals quota and setup
+// guidance without changing credential selection.
 const showGeminiHelpDialog = ref(false)
 
-// Quota control state (Anthropic OAuth/SetupToken only)
-// Anthropic authorization drafts govern cost windows, session limits, RPM
-// limits, and request queue mode; disabled policies are omitted when Extra is
-// assembled.
-const windowCostEnabled = ref(false)
-const windowCostLimit = ref<number | null>(null)
-const windowCostStickyReserve = ref<number | null>(null)
-const sessionLimitEnabled = ref(false)
-const maxSessions = ref<number | null>(null)
-const sessionIdleTimeout = ref<number | null>(null)
-const rpmLimitEnabled = ref(false)
-const baseRpm = ref<number | null>(null)
-const rpmStrategy = ref<RpmStrategy>('tiered')
-const rpmStickyBuffer = ref<number | null>(null)
-const userMsgQueueMode = ref('')
-// TLS fingerprint drafts keep profile and router selection separate. Discovery
-// populates display choices, while platform-specific builders decide which
-// selected identifiers may be persisted.
-const tlsFingerprintEnabled = ref(false)
-// tlsFingerprintProfileId uses null for the default profile and negative one for
-// random selection; discovered profiles contribute their persisted positive identifiers.
-const tlsFingerprintProfileId = ref<number | null>(null)
+// Discovered TLS fingerprint profile and router records populate selector labels.
 const tlsFingerprintProfiles = ref<
   {
     id: number // persisted selection identifier
     name: string // administrator display label
   }[]
 >([])
-// tlsFingerprintRouterId starts unset; metadata builders persist a selected router
-// only for OpenAI OAuth creation, independently of the chosen fingerprint profile.
-const tlsFingerprintRouterId = ref<number | null>(null)
 const tlsFingerprintRouters = ref<
   {
     id: number // persisted selection identifier
     name: string // administrator display label
   }[]
 >([])
-// Fingerprint select options prepend the translated default choice to discovered
-// administrator records; selection uses IDs rather than labels in creation
-// requests.
 const tlsFingerprintProfileOptions = computed(() => [
   { value: null, label: t('admin.providers.quotaControl.tlsFingerprint.defaultProfile') },
   ...(tlsFingerprintProfiles.value.length > 0
@@ -2538,29 +2519,11 @@ const tlsFingerprintRouterOptions = computed(() => [
   { value: null, label: t('admin.providers.quotaControl.tlsFingerprint.noRouter') },
   ...tlsFingerprintRouters.value.map((router) => ({ value: router.id, label: router.name })),
 ])
-// Anthropic request options independently control session masking, cache
-// lifetime, and custom forwarding address; disabled settings do not contribute
-// metadata fields during creation.
-const sessionIdMaskingEnabled = ref(false)
-const cacheTTLOverrideEnabled = ref(false)
-const cacheTTLOverrideTarget = ref<string>('5m')
 const webSearchEmulationOptions = useWebSearchEmulationOptions()
 const anthropicAPIKeyAuthSchemeOptions = useAnthropicAPIKeyAuthSchemeOptions()
-const customBaseUrlEnabled = ref(false)
-const customBaseUrl = ref('')
 
-// Gemini tier selection (used as fallback when auto-detection is unavailable/fails)
-// GeminiProviderType distinguishes official tier handling from third-party endpoint entry.
-type GeminiProviderType = 'official' | 'third_party'
-// Gemini source and quota-tier drafts determine official credential metadata;
-// third-party API Key creation requires a custom endpoint and omits official
-// tier information.
-const geminiProviderType = ref<GeminiProviderType>('official')
-const geminiTierGoogleOne = ref<'google_one_free' | 'google_ai_pro' | 'google_ai_ultra'>(
-  'google_one_free',
-)
+// Gemini OAuth quota-tier fallback used when auto-detection is unavailable.
 const geminiTierGcp = ref<'gcp_standard' | 'gcp_enterprise'>('gcp_standard')
-const geminiTierAIStudio = ref<'aistudio_free' | 'aistudio_paid'>('aistudio_free')
 
 const geminiSelectedTier = computed(() => {
   if (form.platform !== 'gemini') return ''
@@ -2568,8 +2531,6 @@ const geminiSelectedTier = computed(() => {
     return geminiProviderType.value === 'official' ? geminiTierAIStudio.value : ''
   }
   switch (geminiOAuthType.value) {
-    case 'google_one':
-      return geminiTierGoogleOne.value
     case 'code_assist':
       return geminiTierGcp.value
     default:
@@ -2594,24 +2555,6 @@ const geminiHelpLinks = {
   countryCheck: 'https://policies.google.com/terms',
   countryChange: 'https://policies.google.com/country-association-form',
 }
-
-// Shared provider fields remain reactive across both configuration and
-// authorization steps. Request builders preserve these values, applying
-// endpoint-specific omission rules only at submission.
-const form = reactive({
-  name: '', // administrator display name
-  notes: '', // administrator provider notes
-  platform: 'anthropic' as ProviderPlatform, // selected upstream platform
-  type: 'oauth' as ProviderType, // platform-derived credential type
-  credentials: {} as Record<string, unknown>, // pending credential object
-  proxy_id: null as number | null, // optional outbound proxy
-  concurrency: 10, // concurrent request capacity
-  load_factor: null as number | null, // optional load weighting
-  priority: 1, // routing selection priority
-  rate_multiplier: 1, // provider rate multiplier
-  group_ids: [] as number[], // selected routing groups
-  expires_at: null as number | null, // optional expiration Unix seconds
-})
 // OpenAI batches and imports own their progress and partial-success reporting;
 // the dialog supplies the current draft policies at each persistence boundary.
 const {
@@ -2701,38 +2644,49 @@ const isManualInputMethod = computed(() => {
   return oauthFlowRef.value?.inputMethod === 'manual'
 })
 
-// Platform rows preserve the rendered international and CN grouping; CN selection also resets authentication and endpoint defaults.
+// platformRows distributes the platform choices across rows of six and five;
+// labels and brand colors come from the shared platform catalog.
 const platformRows: Array<
   Array<{
     value: ProviderPlatform // selected upstream platform
-    label: string // visible platform name
     testid?: string // optional test selector
   }>
 > = [
   [
-    { value: 'anthropic', label: 'Anthropic' },
-    { value: 'openai', label: 'OpenAI' },
-    { value: 'gemini', label: 'Gemini', testid: 'create-provider-platform-gemini' },
-    { value: 'antigravity', label: 'Antigravity' },
-    { value: 'qoder', label: 'Qoder', testid: 'create-provider-platform-qoder' },
-    { value: 'grok', label: 'Grok' },
-    { value: 'jev', label: 'Jev', testid: 'create-provider-platform-jev' },
+    { value: 'anthropic' },
+    { value: 'openai' },
+    { value: 'gemini', testid: 'create-provider-platform-gemini' },
+    { value: 'antigravity' },
+    { value: 'qoder', testid: 'create-provider-platform-qoder' },
+    { value: 'grok' },
   ],
   [
-    { value: 'kimi', label: 'Kimi' },
-    { value: 'zhipu', label: 'Zhipu GLM' },
-    { value: 'deepseek', label: 'DeepSeek' },
+    { value: 'jev', testid: 'create-provider-platform-jev' },
+    { value: 'opencode', testid: 'create-provider-platform-opencode' },
+    { value: 'kimi' },
+    { value: 'zhipu' },
+    { value: 'deepseek' },
   ],
 ]
 // selectPlatform selects a platform through the CN preset reset when
 // applicable. International platforms update the platform field directly,
 // letting the existing platform watcher restore their authentication and
 // endpoint defaults.
+//
+// A mode chosen for the previous platform may not exist on the new one, so the
+// mode falls back to the new platform's first choice before any endpoint
+// defaults are computed. Address slots belong to one platform, so international
+// platforms start with blank slots.
 function selectPlatform(platform: ProviderPlatform) {
+  const choices = providerModeChoices(platform)
+  if (choices.length > 0 && !choices.some((choice) => choice.value === providerMode.value)) {
+    providerMode.value = choices[0]!.value
+  }
   if (platform === 'kimi' || platform === 'zhipu' || platform === 'deepseek') {
     selectCNPlatform(platform)
     return
   }
+  adaptiveBaseUrls.value = { chat_completions: '', anthropic: '', responses: '' }
   form.platform = platform
 }
 
@@ -2795,7 +2749,11 @@ const showModelRestriction = computed(
     form.platform === 'qoder' ||
     isApiKeyCredentials.value ||
     isBedrockCategory.value ||
+    isServiceAccountCategory.value ||
     (['openai', 'grok', 'gemini'].includes(form.platform) && isOAuthFlow.value),
+)
+const supportsProviderSchedulingThresholdOverride = computed(() =>
+  supportsProviderSchedulingThresholdOverridePlatform(form.platform),
 )
 const showHeaderOverride = computed(
   () =>
@@ -2809,36 +2767,21 @@ const tlsFingerprintTestIdPrefix = computed<string | null>(() => {
   if (isAnthropicOAuthCategory.value) return ''
   return null
 })
-const apiKeyBaseUrlPlaceholder = computed(() => {
-  switch (form.platform) {
-    case 'jev':
-      return 'https://api.typesafe.ai'
-    case 'openai':
-      return 'https://api.openai.com'
-    case 'gemini':
-      return geminiProviderType.value === 'third_party'
-        ? 'https://'
-        : 'https://generativelanguage.googleapis.com'
-    case 'grok':
-      return 'https://api.x.ai/v1'
-    default:
-      return 'https://api.anthropic.com'
-  }
-})
-const apiKeyPlaceholder = computed(() => {
-  switch (form.platform) {
-    case 'jev':
-      return 'api-key-...'
-    case 'openai':
-      return 'sk-proj-...'
-    case 'gemini':
-      return geminiProviderType.value === 'third_party' ? 'api-key-...' : 'AIza...'
-    case 'grok':
-      return 'xai-...'
-    default:
-      return 'sk-ant-...'
-  }
-})
+// platformApiKeyPreset resolves the selected platform's API-key defaults for the current
+// provider mode; the placeholders below apply the Gemini relay source on top of it.
+const platformApiKeyPreset = computed(() => apiKeyPreset(form.platform, providerMode.value))
+// isGeminiRelaySource reports whether the Gemini draft targets an administrator relay.
+const isGeminiRelaySource = computed(
+  () => form.platform === 'gemini' && geminiProviderType.value === 'third_party',
+)
+// apiKeyBaseUrlPlaceholder shows the preset address, or a bare scheme for a Gemini relay.
+const apiKeyBaseUrlPlaceholder = computed(() =>
+  isGeminiRelaySource.value ? 'https://' : platformApiKeyPreset.value.baseUrlPlaceholder,
+)
+// apiKeyPlaceholder shows the preset key prefix, or a generic key for a Gemini relay.
+const apiKeyPlaceholder = computed(() =>
+  isGeminiRelaySource.value ? 'api-key-...' : platformApiKeyPreset.value.apiKeyPlaceholder,
+)
 
 // Tab definitions omit empty categories for the selected platform and provider type; SettingsTabs handles fallback when the active tab disappears.
 const tabsRef = ref<InstanceType<typeof SettingsTabs> | null>(null)
@@ -2909,7 +2852,7 @@ const canExchangeCode = computed(() => {
 watch(
   [providerCategory, addMethod, qoderProviderType, () => form.platform],
   ([category, method]) => {
-    if (form.platform === 'jev') {
+    if (platformApiKeyPreset.value.apiKeyOnly) {
       form.type = 'apikey'
       return
     }
@@ -2941,46 +2884,23 @@ watch(
   { immediate: true },
 )
 
-// Reset platform-specific settings when platform changes
+// Reset platform-specific settings when platform changes so hidden draft controls
+// from the prior platform cannot leak into credentials, concurrency, or Extra.
 watch(
   () => form.platform,
   (newPlatform) => {
-    // Reset base URL based on platform
-    apiKeyBaseUrl.value =
-      newPlatform === 'openai'
-        ? 'https://api.openai.com'
-        : newPlatform === 'gemini'
-          ? geminiProviderType.value === 'third_party'
-            ? ''
-            : 'https://generativelanguage.googleapis.com'
-          : newPlatform === 'grok'
-            ? 'https://api.x.ai/v1'
-            : 'https://api.anthropic.com'
-    // Clear restrictions when the platform changes so prior-platform model names cannot silently become restrictions on the newly selected provider.
-    allowedModels.value = []
-    modelMappings.value = []
-    modelRestrictionMode.value =
-      newPlatform === 'qoder' || newPlatform === 'grok' ? 'mapping' : 'whitelist'
-    qoderModelRestrictionTouched.value = false
-    qoderModelWhitelistTouched.value = false
-    // Antigravity starts in mapping mode and asynchronously fills the platform default mappings while leaving its whitelist unrestricted.
+    openCodeProtocols.value = openCodeDraft()
+    resetPlatformScopedDraft(draft, newPlatform, resetQuotaNotify)
+
     if (newPlatform === 'antigravity') {
-      antigravityModelRestrictionMode.value = 'mapping'
       fetchAntigravityDefaultMappings().then((mappings) => {
         antigravityModelMappings.value = [...mappings]
       })
-      antigravityWhitelistModels.value = []
       providerCategory.value = 'oauth-based'
-    } else {
-      allowOverages.value = false
-      antigravityWhitelistModels.value = []
-      antigravityModelMappings.value = []
-      antigravityModelRestrictionMode.value = 'mapping'
     }
     if (newPlatform === 'qoder') {
       providerCategory.value = 'oauth-based'
       qoderProviderType.value = 'oauth'
-      qoderSite.value = 'global'
     } else {
       qoderProviderType.value = 'oauth'
       qoderPAT.value = ''
@@ -2993,9 +2913,6 @@ watch(
     if (newPlatform === 'grok') {
       providerCategory.value = 'oauth-based'
       addMethod.value = 'oauth'
-      modelRestrictionMode.value = 'mapping'
-      form.concurrency = 1
-      form.load_factor = null
     }
     if (
       newPlatform !== 'gemini' &&
@@ -3007,53 +2924,13 @@ watch(
     if (newPlatform !== 'anthropic' && providerCategory.value === 'bedrock') {
       providerCategory.value = 'oauth-based'
     }
-    if (newPlatform === 'jev') {
-      providerCategory.value = 'apikey'
-      apiKeyBaseUrl.value = 'https://api.typesafe.ai'
-    }
-    upstreamUsageEnabled.value = newPlatform !== 'jev'
-    // Reset Bedrock fields when switching platforms
-    bedrockAccessKeyId.value = ''
-    bedrockSecretAccessKey.value = ''
-    bedrockSessionToken.value = ''
-    bedrockRegion.value = 'us-east-1'
-    bedrockForceGlobal.value = false
-    bedrockAuthMode.value = 'sigv4'
-    bedrockApiKeyValue.value = ''
-    vertexServiceAccountJson.value = ''
-    vertexProjectId.value = ''
-    vertexClientEmail.value = ''
-    vertexLocation.value = 'global'
-    // Reset Anthropic/Antigravity-specific settings when switching to other platforms
-    if (newPlatform !== 'anthropic' && newPlatform !== 'antigravity') {
-      interceptWarmupRequests.value = false
-    }
-    if (newPlatform !== 'openai') {
-      openaiPassthroughEnabled.value = false
-      openaiFlattenNamespacesEnabled.value = false
-      openAIResponsesContinuationSupported.value = false
-      openAIImagesGIFEnabled.value = true
-      openAIImagesURLToB64JSON.value = false
-      responsesWSConnectionMode.value = RESPONSES_WS_POOLED
-      codexCLIOnlyAllowClaudeCodeEnabled.value = false
-      openAIOAuthClientPolicy.value = 'any'
-    }
-    if (newPlatform !== 'anthropic') {
-      anthropicPassthroughEnabled.value = false
-      anthropicAPIKeyAuthScheme.value = 'x_api_key'
-      webSearchEmulationMode.value = 'default'
-    }
+    if (apiKeyPreset(newPlatform).apiKeyOnly) providerCategory.value = 'apikey'
 
-    // Header overrides use platform-specific names; clear their rows during platform
-    // changes so another platform cannot inherit the previous provider draft's request headers.
-    headerOverrideEnabled.value = false
-    headerOverrideRows.value = []
-    grokOAuthCustomBaseUrlEnabled.value = false
-    grokOAuthBaseUrl.value = ''
-    // Reset OAuth states
+    bedrockAuthMode.value = 'sigv4'
+    vertexServiceAccountJson.value = ''
+
     oauth.resetState()
     openaiOAuth.resetState()
-
     geminiOAuth.resetState()
     antigravityOAuth.resetState()
     qoderOAuth.resetState()
@@ -3112,7 +2989,7 @@ watch(
 // variant. AI Studio requires a positive capability response; unsupported
 // selection reports an error and retains the current authorization type for
 // this draft.
-const handleSelectGeminiOAuthType = (oauthType: 'code_assist' | 'google_one' | 'ai_studio') => {
+const handleSelectGeminiOAuthType = (oauthType: 'code_assist' | 'ai_studio') => {
   if (oauthType === 'ai_studio' && !geminiAIStudioOAuthEnabled.value) {
     appStore.showError(t('admin.providers.oauth.gemini.aiStudioNotConfigured'))
     return
@@ -3120,11 +2997,6 @@ const handleSelectGeminiOAuthType = (oauthType: 'code_assist' | 'google_one' | '
   geminiOAuthType.value = oauthType
 }
 
-watch([antigravityModelRestrictionMode, () => form.platform], ([, platform]) => {
-  if (platform !== 'antigravity') return
-  // Antigravity keeps its whitelist empty unless explicitly edited, allowing
-  // unrestricted final models while the independently edited mapping still controls request rewriting.
-})
 // touchQoderModelRestriction records explicit Qoder model-policy edits for
 // subsequent serialization. Generated defaults remain untouched until this
 // marker is set, preventing automatic editor population from becoming an
@@ -3146,116 +3018,22 @@ const setAllowedModels = (models: string[]) => {
   allowedModels.value = models
 }
 
-// applyPersistedModelRestriction updates mutable credentials with independent
-// mappings and whitelist. It removes absent mappings and always writes the
-// whitelist, including an explicit empty array that prevents backend derivation
-// from self-mappings.
-const applyPersistedModelRestriction = (credentials: Record<string, unknown>) => {
-  // Persist request mappings separately from the final whitelist. An explicit
-  // empty array must survive serialization because absence lets the backend
-  // derive a whitelist from self-mapping entries instead.
-  const persisted = buildPersistedModelRestriction(allowedModels.value, modelMappings.value)
-  if (persisted.modelMapping) {
-    credentials.model_mapping = persisted.modelMapping
-  } else {
-    delete credentials.model_mapping
-  }
-  credentials.model_whitelist = persisted.modelWhitelist
-}
+// applyPersistedModelRestriction delegates independent mapping and whitelist
+// serialization to the shared form-model helper.
+const applyPersistedModelRestriction = (credentials: Record<string, unknown>) =>
+  writePersistedModelRestriction(draft, credentials)
 
-// applyQoderModelRestriction preserves the distinction between generated editor
-// defaults and explicit administrator policy. Untouched controls remove both
-// fields so backend defaults remain authoritative. Once restrictions are
-// touched, mapping edits are serialized independently, while whitelist values
-// are included only after a direct whitelist edit. An explicitly cleared
-// whitelist stays an empty array; mapping-only edits also write an empty
-// whitelist to prevent accidental derivation from self-mapping entries.
-const applyQoderModelRestriction = (credentials: Record<string, unknown>) => {
-  if (!qoderModelRestrictionTouched.value) {
-    delete credentials.model_mapping
-    delete credentials.model_whitelist
-    return
-  }
-  const persisted = buildPersistedModelRestriction(
-    qoderModelWhitelistTouched.value ? allowedModels.value : [],
-    modelMappings.value,
-  )
-  if (persisted.modelMapping) {
-    credentials.model_mapping = persisted.modelMapping
-  } else {
-    delete credentials.model_mapping
-  }
-  credentials.model_whitelist = persisted.modelWhitelist
-}
+// applyQoderModelRestriction delegates touch-tracked Qoder model-restriction
+// serialization to the shared form-model helper.
+const applyQoderModelRestriction = (credentials: Record<string, unknown>) =>
+  writeQoderModelRestriction(draft, credentials)
 
-// buildTempUnschedRules converts valid form rows into temporary-unschedulable
-// request rules. Invalid HTTP codes, nonpositive durations, and empty keyword
-// lists are skipped; accepted numeric values are truncated and descriptions are
-// trimmed before persistence.
-const buildTempUnschedRules = (rules: TempUnschedRuleForm[]) => {
-  const out: Array<{
-    error_code: number // HTTP status code
-    keywords: string[] // matched message fragments
-    duration_minutes: number // suspension duration minutes
-    description: string // administrator rule description
-  }> = []
-
-  for (const rule of rules) {
-    const errorCode = Number(rule.error_code)
-    const duration = Number(rule.duration_minutes)
-    const keywords = splitTempUnschedKeywords(rule.keywords)
-    if (!Number.isFinite(errorCode) || errorCode < 100 || errorCode > 599) {
-      continue
-    }
-    if (!Number.isFinite(duration) || duration <= 0) {
-      continue
-    }
-    if (keywords.length === 0) {
-      continue
-    }
-
-    // Valid numeric form values may contain fractions; truncate both fields
-    // before persistence because HTTP codes and configured minutes are serialized as integers.
-    out.push({
-      error_code: Math.trunc(errorCode),
-      keywords,
-      duration_minutes: Math.trunc(duration),
-      description: rule.description.trim(),
-    })
-  }
-
-  return out
-}
-
-// applyTempUnschedConfig writes enabled temporary-unschedulable policy into
-// mutable credentials. Disabled policy removes both fields; enabled policy with
-// no valid rules reports the field error and returns false so submission stops.
-const applyTempUnschedConfig = (credentials: Record<string, unknown>) => {
-  if (!tempUnschedEnabled.value) {
-    delete credentials.temp_unschedulable_enabled
-    delete credentials.temp_unschedulable_rules
-    return true
-  }
-
-  const rules = buildTempUnschedRules(tempUnschedRules.value)
-  if (rules.length === 0) {
+// applyTempUnschedConfig validates enabled temporary-unschedulable rules and
+// reveals the rule editor when enabled rules contain no valid entries.
+const applyTempUnschedConfig = (credentials: Record<string, unknown>) =>
+  applyTempUnschedCredentials(draft, credentials, () => {
     failAt(t('admin.providers.tempUnschedulable.rulesInvalid'), 'temp-unsched')
-    return false
-  }
-
-  credentials.temp_unschedulable_enabled = true
-  credentials.temp_unschedulable_rules = rules
-  return true
-}
-
-// splitTempUnschedKeywords trims comma-separated or semicolon-separated
-// keywords and removes empty entries.
-const splitTempUnschedKeywords = (value: string) => {
-  return value
-    .split(/[,;]/)
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0)
-}
+  })
 
 // createProtocolProvider applies native capability selection before creating a provider.
 // It waits for the protocol catalog, preserves an explicit empty selection, and
@@ -3281,6 +3059,9 @@ async function createProtocolProvider(payload: CreateProviderRequest) {
   payload.credentials = {
     ...payload.credentials,
     upstream_protocols: (upstreamProtocols.value ?? options).filter((id) => options.includes(id)),
+  }
+  if (payload.platform === 'openai' && payload.type === 'apikey') {
+    Object.assign(payload.credentials, imageModes.value)
   }
   delete payload.credentials.api_protocol
   delete payload.credentials.openai_workload_capabilities
@@ -3325,139 +3106,31 @@ const submitCreateProvider = async (
   }
 }
 
-// resetForm clears dialog drafts and selects the initial creation step.
-// It also removes quota amounts and schedules so reopening the dialog starts
-// with unconfigured local spending limits.
+// resetForm clears dialog drafts, local OAuth inputs, and quota schedules so
+// reopening the dialog starts from clean create-mode defaults.
 const resetForm = () => {
   stopQoderPolling()
   closeQoderAuthPopup()
   resetQoderOAuthCompletionState()
   step.value = 1
-  form.name = ''
-  form.notes = ''
-  form.platform = 'anthropic'
-  form.type = 'oauth'
-  form.credentials = {}
-  upstreamProtocols.value = undefined
-  form.proxy_id = null
-  form.concurrency = 10
-  form.load_factor = null
-  form.priority = 1
-  form.rate_multiplier = 1
-  form.group_ids = []
-  form.expires_at = null
   providerCategory.value = 'oauth-based'
   addMethod.value = 'oauth'
-  providerMode.value = 'payg'
-  apiProtocol.value = 'adaptive'
-  zhipuOrganization.value = ''
-  zhipuProject.value = ''
-  adaptiveBaseUrls.value = { chat_completions: '', anthropic: '', responses: '' }
-  apiKeyBaseUrl.value = 'https://api.anthropic.com'
-  apiKeyValue.value = ''
-  upstreamUsageEnabled.value = true
-  balanceAlert.value = defaultUpstreamBalanceAlert()
-  upstreamUsageAdapter.value = 'sub2api'
-  upstreamUsageBaseUrl.value = ''
-  upstreamUsageWalletAccessToken.value = ''
-  upstreamUsageWalletUserId.value = ''
-  upstreamRequestIdHeader.value = ''
-  editQuotaLimit.value = null
-  editQuotaDailyLimit.value = null
-  editQuotaWeeklyLimit.value = null
-  editQuotaMonthlyLimit.value = null
-  editDailyResetMode.value = null
-  editDailyResetHour.value = null
-  editWeeklyResetMode.value = null
-  editMonthlyResetMode.value = null
-  editWeeklyResetDay.value = null
-  editMonthlyResetDay.value = null
-  editWeeklyResetHour.value = null
-  editMonthlyResetHour.value = null
-  editResetTimezone.value = null
-  modelMappings.value = []
-  openAICompactModelMappings.value = []
-  modelRestrictionMode.value = 'whitelist'
-  allowedModels.value = []
-  qoderModelRestrictionTouched.value = false
-  qoderModelWhitelistTouched.value = false
-
-  antigravityModelRestrictionMode.value = 'mapping'
-  antigravityWhitelistModels.value = []
-  antigravityProjectId.value = ''
+  openCodeProtocols.value = openCodeDraft()
+  resetProviderFormDraft(draft, 'create', resetQuotaNotify)
   fetchAntigravityDefaultMappings().then((mappings) => {
     antigravityModelMappings.value = [...mappings]
   })
-  poolModeEnabled.value = false
-  poolModeRetryCount.value = DEFAULT_POOL_MODE_RETRY_COUNT
-  poolModeRetryStatusCodesInput.value = ''
-  customErrorCodesEnabled.value = false
-  selectedErrorCodes.value = []
-  headerOverrideEnabled.value = false
-  headerOverrideRows.value = []
-  grokOAuthCustomBaseUrlEnabled.value = false
-  grokOAuthBaseUrl.value = ''
-  interceptWarmupRequests.value = false
-  autoPauseOnExpired.value = true
-  autoPause5hThreshold.value = null
-  autoPause7dThreshold.value = null
-  autoPause5hDisabled.value = false
-  autoPause7dDisabled.value = false
-  openaiPassthroughEnabled.value = false
-  openaiFlattenNamespacesEnabled.value = false
-  openAICompactMode.value = 'force_on'
-  openAINativeCompactionV2Mode.value = 'force_on'
-  openAIResponsesContinuationSupported.value = false
-  openAIImagesGIFEnabled.value = true
-  openAIImagesURLToB64JSON.value = false
-  responsesWSConnectionMode.value = RESPONSES_WS_POOLED
-  codexCLIOnlyAllowClaudeCodeEnabled.value = false
-  openAIOAuthClientPolicy.value = 'any'
-  codexFingerprintMode.value = 'off'
-  anthropicPassthroughEnabled.value = false
-  anthropicAPIKeyAuthScheme.value = 'x_api_key'
-  webSearchEmulationMode.value = 'default'
-  // Reset quota control state
-  windowCostEnabled.value = false
-  windowCostLimit.value = null
-  windowCostStickyReserve.value = null
-  sessionLimitEnabled.value = false
-  maxSessions.value = null
-  sessionIdleTimeout.value = null
-  rpmLimitEnabled.value = false
-  baseRpm.value = null
-  rpmStrategy.value = 'tiered'
-  rpmStickyBuffer.value = null
-  userMsgQueueMode.value = ''
-  tlsFingerprintEnabled.value = false
-  tlsFingerprintProfileId.value = null
-  tlsFingerprintRouterId.value = null
-  sessionIdMaskingEnabled.value = false
-  cacheTTLOverrideEnabled.value = false
-  cacheTTLOverrideTarget.value = '5m'
-  customBaseUrlEnabled.value = false
-  customBaseUrl.value = ''
-  allowOverages.value = false
   qoderProviderType.value = 'oauth'
-  qoderSite.value = 'global'
   qoderPAT.value = ''
   qoderSecurityOauthToken.value = ''
   qoderMachineId.value = ''
   qoderUidAid.value = ''
   qoderRefreshToken.value = ''
   qoderUserType.value = 'personal_standard'
-  antigravityProjectId.value = ''
+  bedrockAuthMode.value = 'sigv4'
   vertexServiceAccountJson.value = ''
-  vertexProjectId.value = ''
-  vertexClientEmail.value = ''
-  vertexLocation.value = 'global'
-  tempUnschedEnabled.value = false
-  tempUnschedRules.value = []
   geminiOAuthType.value = 'code_assist'
-  geminiProviderType.value = 'official'
-  geminiTierGoogleOne.value = 'google_one_free'
   geminiTierGcp.value = 'gcp_standard'
-  geminiTierAIStudio.value = 'aistudio_free'
   oauth.resetState()
   openaiOAuth.resetState()
   geminiOAuth.resetState()
@@ -3510,6 +3183,8 @@ const buildOpenAIExtra = (base?: Record<string, unknown>) =>
       tlsFingerprintProfileId: tlsFingerprintProfileId.value,
       tlsFingerprintRouterId: tlsFingerprintRouterId.value,
       codexFingerprintMode: codexFingerprintMode.value,
+      codexImageToolMode: codexImageToolMode.value,
+      codexImageResponsesModel: codexImageResponsesModel.value,
       openAICompactMode: openAICompactMode.value,
       openAINativeCompactionV2Mode: openAINativeCompactionV2Mode.value,
       openAIImagesGIFEnabled: openAIImagesGIFEnabled.value,
@@ -3625,6 +3300,16 @@ const handleSubmit = async () => {
   // the form disables native browser validation and must reveal the failing field.
   if (tabsRef.value && !(await tabsRef.value.validate())) return
 
+  const activeMappings =
+    form.platform === 'antigravity' ? antigravityModelMappings.value : modelMappings.value
+  const mappingError = firstModelMappingRowError(activeMappings)
+  if (mappingError) {
+    if (form.platform === 'antigravity') antigravityModelRestrictionMode.value = 'mapping'
+    else modelRestrictionMode.value = 'mapping'
+    failAt(t(`admin.providers.${mappingError}`), 'model-mapping')
+    return
+  }
+
   // OAuth categories enter authorization after the basic draft passes validation.
   if (isOAuthFlow.value) {
     if (!isGrokSSOInputMethod.value && !form.name.trim()) {
@@ -3681,21 +3366,8 @@ const handleSubmit = async () => {
       credentials.aws_force_global = 'true'
     }
 
-    // Model restriction
     applyPersistedModelRestriction(credentials)
-
-    // Pool mode
-    if (poolModeEnabled.value) {
-      credentials.pool_mode = true
-      credentials.pool_mode_retry_count = normalizePoolModeRetryCount(poolModeRetryCount.value)
-      const parsedRetryStatusCodes = parsePoolModeRetryStatusCodes(
-        poolModeRetryStatusCodesInput.value,
-      )
-      if (parsedRetryStatusCodes.length > 0) {
-        credentials.pool_mode_retry_status_codes = parsedRetryStatusCodes
-      }
-    }
-
+    applyPoolModeCredentials(draft, credentials)
     applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
 
     await createProviderAndFinish('anthropic', 'bedrock' as ProviderType, credentials)
@@ -3765,6 +3437,8 @@ const handleSubmit = async () => {
       location: vertexLocation.value.trim(),
       tier_id: 'vertex',
     }
+    applyPersistedModelRestriction(credentials)
+    applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
     await createProviderAndFinish(form.platform, 'service_account' as ProviderType, credentials)
     return
   }
@@ -3785,23 +3459,12 @@ const handleSubmit = async () => {
     return
   }
 
-  // Determine default base URL based on platform
-  const defaultBaseUrl =
-    form.platform === 'jev'
-      ? 'https://api.typesafe.ai'
-      : form.platform === 'openai'
-        ? 'https://api.openai.com'
-        : form.platform === 'gemini'
-          ? 'https://generativelanguage.googleapis.com'
-          : form.platform === 'grok'
-            ? 'https://api.x.ai/v1'
-            : 'https://api.anthropic.com'
-
-  // Build credentials with optional model mapping
+  // Build credentials with optional model mapping; a blank address stores the platform default.
   const credentials: Record<string, unknown> = {
-    base_url: enteredBaseUrl || defaultBaseUrl,
+    base_url: enteredBaseUrl || apiKeyPreset(form.platform).defaultBaseUrl,
     api_key: apiKeyValue.value.trim(),
   }
+  if (modeChoices.value.length > 0) credentials.provider_mode = providerMode.value
 
   // New API wallet queries use a user access token; keep that secret in
   // Credentials alongside the wallet user ID rather than exposing it through Extra.
@@ -3819,12 +3482,18 @@ const handleSubmit = async () => {
       credentials.tier_id = geminiTierAIStudio.value
     }
   }
+  // Root-derived address slots store only administrator overrides, and OpenCode keeps its
+  // per-mode model protocol tables beside them.
+  const endpointOverrides = derivedEndpointOverrides(form.platform, adaptiveBaseUrls.value)
+  if (endpointOverrides) credentials.api_base_urls = endpointOverrides
+  if (form.platform === 'opencode') {
+    Object.assign(credentials, openCodeCredentials(openCodeProtocols.value))
+  }
 
-  // CN credentials carry billing mode and per-protocol endpoint settings. The
+  // CN credentials carry the protocol selector and per-protocol endpoint settings. The
   // shared creation boundary subsequently replaces the legacy protocol selector
   // with the supported native protocol set before the provider API receives it.
   if (form.platform === 'kimi' || form.platform === 'zhipu' || form.platform === 'deepseek') {
-    credentials.provider_mode = providerMode.value
     credentials.api_protocol = apiProtocol.value
     if (apiProtocol.value === 'adaptive') {
       const defaults = defaultCNAdaptiveBaseUrls(form.platform, providerMode.value)
@@ -3858,29 +3527,10 @@ const handleSubmit = async () => {
   // remains explicit rather than being reconstructed from request-side mapping rows.
   applyPersistedModelRestriction(credentials)
   if (form.platform === 'openai') {
-    const compactModelMapping = buildOpenAICompactModelMapping()
-    if (compactModelMapping) {
-      credentials.compact_model_mapping = compactModelMapping
-    }
+    applyOpenAICompactModelMapping(draft, credentials)
   }
-
-  // Add pool mode if enabled
-  if (poolModeEnabled.value) {
-    credentials.pool_mode = true
-    credentials.pool_mode_retry_count = normalizePoolModeRetryCount(poolModeRetryCount.value)
-    const parsedRetryStatusCodes = parsePoolModeRetryStatusCodes(
-      poolModeRetryStatusCodesInput.value,
-    )
-    if (parsedRetryStatusCodes.length > 0) {
-      credentials.pool_mode_retry_status_codes = parsedRetryStatusCodes
-    }
-  }
-
-  // Add custom error codes if enabled
-  if (customErrorCodesEnabled.value) {
-    credentials.custom_error_codes_enabled = true
-    credentials.custom_error_codes = [...selectedErrorCodes.value]
-  }
+  applyPoolModeCredentials(draft, credentials)
+  applyCustomErrorCodesCredentials(draft, credentials)
 
   // Apply header overrides only for supported API Key platforms, after validation
   // has accepted their rows and before the shared provider submission boundary.
@@ -4064,12 +3714,7 @@ const createProviderAndFinish = async (
     }
   }
   if (platform === 'openai') {
-    const compactModelMapping = buildOpenAICompactModelMapping()
-    if (compactModelMapping) {
-      credentials.compact_model_mapping = compactModelMapping
-    } else {
-      delete credentials.compact_model_mapping
-    }
+    applyOpenAICompactModelMapping(draft, credentials)
   }
   if (platform === 'grok') {
     if (!credentials.base_url) {
@@ -4077,6 +3722,7 @@ const createProviderAndFinish = async (
     }
     applyPersistedModelRestriction(credentials)
   }
+  applyProviderSchedulingThresholdCredentials(draft, credentials, platform)
   if (!isCurrent()) return false
   return doCreateProvider(
     {
@@ -4115,15 +3761,13 @@ const ensureOpenAITempUnschedConfigReady = () => {
   return false
 }
 
-// applyOpenAICreateCredentialPolicies writes the currently selected model and
-// temporary-unschedulable policies into mutable credentials. It returns false
-// after validation reports invalid enabled rules, so callers stop before sending.
+// applyOpenAICreateCredentialPolicies writes the currently selected model,
+// scheduling-threshold, and temporary-unschedulable policies into mutable
+// credentials. It returns false after validation reports invalid enabled rules.
 const applyOpenAICreateCredentialPolicies = (credentials: Record<string, unknown>): boolean => {
   applyPersistedModelRestriction(credentials)
-  const compactModelMapping = buildOpenAICompactModelMapping()
-  if (compactModelMapping) {
-    credentials.compact_model_mapping = compactModelMapping
-  }
+  applyOpenAICompactModelMapping(draft, credentials)
+  applyProviderSchedulingThresholdCredentials(draft, credentials, 'openai')
   return applyTempUnschedConfig(credentials)
 }
 
@@ -4176,13 +3820,17 @@ const handleGrokValidateRT = async (refreshTokenInput: string) => {
 
         const credentials = grokOAuth.buildCredentials(tokenInfo)
         applyGrokOAuthUpstreamConfig(credentials)
-        const extra = grokOAuth.buildExtraInfo(tokenInfo)
+        const extra = buildGrokOAuthCreateExtra(
+          grokClientToolCacheEnabled.value,
+          grokOAuth.buildExtraInfo(tokenInfo),
+        )
         const providerName =
           refreshTokens.length > 1
             ? `${form.name || tokenInfo.email || 'Grok OAuth Provider'} #${i + 1}`
             : form.name || tokenInfo.email || 'Grok OAuth Provider'
 
         applyPersistedModelRestriction(credentials)
+        applyProviderSchedulingThresholdCredentials(draft, credentials, 'grok')
         if (!applyTempUnschedConfig(credentials)) {
           failedCount++
           errors.push(`#${i + 1}: ${t('admin.providers.tempUnschedulable.rulesInvalid')}`)
@@ -4262,6 +3910,7 @@ const handleGrokImportSSO = async (ssoInput: string) => {
   const credentials: Record<string, unknown> = {}
   applyGrokOAuthUpstreamConfig(credentials)
   applyPersistedModelRestriction(credentials)
+  applyProviderSchedulingThresholdCredentials(draft, credentials, 'grok')
   if (!applyTempUnschedConfig(credentials)) {
     grokOAuth.loading.value = false
     return
@@ -4275,6 +3924,9 @@ const handleGrokImportSSO = async (ssoInput: string) => {
       proxy_id: form.proxy_id,
       group_ids: form.group_ids,
       credentials,
+      extra: withUpstreamRequestIdHeader(
+        buildGrokOAuthCreateExtra(grokClientToolCacheEnabled.value),
+      ),
       concurrency: form.concurrency,
       load_factor: form.load_factor ?? undefined,
       priority: form.priority,
@@ -4358,6 +4010,7 @@ const handleAntigravityValidateRT = async (refreshTokenInput: string) => {
         const tokenInfo = await antigravityOAuth.validateRefreshToken(
           refreshTokens[i],
           form.proxy_id,
+          oauthFlowRef.value?.projectId || antigravityProjectId.value || undefined,
         )
         if (!tokenInfo) {
           failedCount++
@@ -4367,19 +4020,26 @@ const handleAntigravityValidateRT = async (refreshTokenInput: string) => {
         }
 
         const credentials = antigravityOAuth.buildCredentials(tokenInfo, refreshTokens[i])
-        applyAntigravityProjectID(credentials, antigravityProjectId.value, 'create')
+        applyAntigravityPolicyCredentials(draft, credentials, 'create')
+        if (!applyTempUnschedConfig(credentials)) {
+          failedCount++
+          errors.push(`#${i + 1}: ${t('admin.providers.tempUnschedulable.rulesInvalid')}`)
+          continue
+        }
 
         // Generate provider name with index for batch
         const providerName = refreshTokens.length > 1 ? `${form.name} #${i + 1}` : form.name
 
-        // Note: Antigravity doesn't have buildExtraInfo, so we pass empty extra or rely on credentials
         const createPayload: CreateProviderRequest = {
           name: providerName,
           notes: form.notes,
           platform: 'antigravity',
           type: 'oauth',
           credentials,
-          extra: withUpstreamRequestIdHeader({}),
+          extra: withUpstreamRequestIdHeader({
+            ...buildAntigravityCreateExtra(allowOverages.value),
+            ...(antigravityOAuth.buildExtraInfo(tokenInfo) ?? {}),
+          }),
           proxy_id: form.proxy_id,
           concurrency: form.concurrency,
           load_factor: form.load_factor ?? undefined,
@@ -4448,6 +4108,8 @@ const handleGeminiExchange = async (authCode: string) => {
       code: authCode.trim(),
       sessionId: geminiOAuth.sessionId.value,
       state: stateToUse,
+      projectId:
+        geminiOAuthType.value === 'code_assist' ? oauthFlowRef.value?.projectId : undefined,
       proxyId: form.proxy_id,
       oauthType: geminiOAuthType.value,
       tierId: geminiSelectedTier.value,
@@ -4488,25 +4150,17 @@ const handleAntigravityExchange = async (authCode: string) => {
       code: authCode.trim(),
       sessionId: antigravityOAuth.sessionId.value,
       state: stateToUse,
+      projectId: oauthFlowRef.value?.projectId || antigravityProjectId.value || undefined,
       proxyId: form.proxy_id,
     })
     if (!tokenInfo) return
 
     const credentials = antigravityOAuth.buildCredentials(tokenInfo)
-    applyAntigravityProjectID(credentials, antigravityProjectId.value, 'create')
-    applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
-    // Antigravity mapping serialization uses mapping mode regardless of the UI
-    // selection, while its separate whitelist continues to control final model admission.
-    const antigravityModelMapping = buildModelMappingObject(
-      'mapping',
-      [],
-      antigravityModelMappings.value,
-    )
-    if (antigravityModelMapping) {
-      credentials.model_mapping = antigravityModelMapping
+    applyAntigravityPolicyCredentials(draft, credentials, 'create')
+    const extra = {
+      ...buildAntigravityCreateExtra(allowOverages.value),
+      ...(antigravityOAuth.buildExtraInfo(tokenInfo) ?? {}),
     }
-    credentials.model_whitelist = [...antigravityWhitelistModels.value]
-    const extra = buildAntigravityExtra()
     await createProviderAndFinish('antigravity', 'oauth', credentials, extra)
   } catch (error: any) {
     antigravityOAuth.error.value =
@@ -4519,8 +4173,9 @@ const handleAntigravityExchange = async (authCode: string) => {
 
 // handleGrokExchange validates forwarding settings before exchanging the
 // current Grok code. Successful credentials receive endpoint and header overrides,
-// model mapping and whitelist, and temporary-unschedulable rules through shared
-// creation. Invalid local policy stops persistence while retaining the dialog.
+// model mapping and whitelist, scheduling thresholds, and temporary-unschedulable
+// rules through shared creation. Invalid local policy stops persistence while
+// retaining the dialog.
 const handleGrokExchange = async (authCode: string) => {
   if (!authCode.trim() || !grokOAuth.sessionId.value) return
   if (!validateGrokOAuthUpstreamConfig()) return
@@ -4547,7 +4202,10 @@ const handleGrokExchange = async (authCode: string) => {
 
     const credentials = grokOAuth.buildCredentials(tokenInfo)
     applyGrokOAuthUpstreamConfig(credentials)
-    const extra = grokOAuth.buildExtraInfo(tokenInfo)
+    const extra = buildGrokOAuthCreateExtra(
+      grokClientToolCacheEnabled.value,
+      grokOAuth.buildExtraInfo(tokenInfo),
+    )
     await createProviderAndFinish('grok', 'oauth', credentials, extra)
   } catch (error: any) {
     grokOAuth.error.value = error.response?.data?.detail || t('admin.providers.oauth.authFailed')
@@ -4583,70 +4241,7 @@ const handleAnthropicExchange = async (authCode: string) => {
       ...proxyConfig,
     })
 
-    // Build extra with quota control settings
-    const baseExtra = oauth.buildExtraInfo(tokenInfo) || {}
-    const extra: Record<string, unknown> = { ...baseExtra }
-
-    // Add window cost limit settings
-    if (windowCostEnabled.value && windowCostLimit.value != null && windowCostLimit.value > 0) {
-      extra.window_cost_limit = windowCostLimit.value
-      extra.window_cost_sticky_reserve = windowCostStickyReserve.value ?? 10
-    }
-
-    // Add session limit settings
-    if (sessionLimitEnabled.value && maxSessions.value != null && maxSessions.value > 0) {
-      extra.max_sessions = maxSessions.value
-      extra.session_idle_timeout_minutes = sessionIdleTimeout.value ?? 5
-    }
-
-    // Add RPM limit settings
-    if (rpmLimitEnabled.value) {
-      // Missing or nonpositive RPM input uses fifteen requests per minute.
-      const DEFAULT_BASE_RPM = 15
-      extra.base_rpm = baseRpm.value != null && baseRpm.value > 0 ? baseRpm.value : DEFAULT_BASE_RPM
-      extra.rpm_strategy = rpmStrategy.value
-      if (rpmStickyBuffer.value != null && rpmStickyBuffer.value > 0) {
-        extra.rpm_sticky_buffer = rpmStickyBuffer.value
-      }
-    }
-
-    // User-message queue mode is configured independently of the RPM limiter.
-    if (userMsgQueueMode.value) {
-      extra.user_msg_queue_mode = userMsgQueueMode.value
-    }
-
-    // Add TLS fingerprint settings
-    if (tlsFingerprintEnabled.value) {
-      extra.enable_tls_fingerprint = true
-      if (tlsFingerprintProfileId.value) {
-        extra.tls_fingerprint_profile_id = tlsFingerprintProfileId.value
-      }
-      if (
-        form.platform === 'openai' &&
-        providerCategory.value === 'oauth-based' &&
-        tlsFingerprintRouterId.value
-      ) {
-        extra.tls_fingerprint_router_id = tlsFingerprintRouterId.value
-      }
-    }
-
-    // Add session ID masking settings
-    if (sessionIdMaskingEnabled.value) {
-      extra.session_id_masking_enabled = true
-    }
-
-    // Add cache TTL override settings
-    if (cacheTTLOverrideEnabled.value) {
-      extra.cache_ttl_override_enabled = true
-      extra.cache_ttl_override_target = cacheTTLOverrideTarget.value
-    }
-
-    // Add custom base URL settings
-    if (customBaseUrlEnabled.value && customBaseUrl.value.trim()) {
-      extra.custom_base_url_enabled = true
-      extra.custom_base_url = customBaseUrl.value.trim()
-    }
-
+    const extra = buildAnthropicOAuthCreateExtra(draft, oauth.buildExtraInfo(tokenInfo) || {})
     const credentials: Record<string, unknown> = { ...tokenInfo }
     applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
     await createProviderAndFinish(
@@ -4730,75 +4325,12 @@ const handleCookieAuth = async (sessionKey: string) => {
           ...proxyConfig,
         })
 
-        // Build extra with quota control settings
-        const baseExtra = oauth.buildExtraInfo(tokenInfo) || {}
-        const extra: Record<string, unknown> = { ...baseExtra }
-
-        // Add window cost limit settings
-        if (windowCostEnabled.value && windowCostLimit.value != null && windowCostLimit.value > 0) {
-          extra.window_cost_limit = windowCostLimit.value
-          extra.window_cost_sticky_reserve = windowCostStickyReserve.value ?? 10
-        }
-
-        // Add session limit settings
-        if (sessionLimitEnabled.value && maxSessions.value != null && maxSessions.value > 0) {
-          extra.max_sessions = maxSessions.value
-          extra.session_idle_timeout_minutes = sessionIdleTimeout.value ?? 5
-        }
-
-        // Add RPM limit settings
-        if (rpmLimitEnabled.value) {
-          // Missing or nonpositive RPM input uses fifteen requests per minute.
-          const DEFAULT_BASE_RPM = 15
-          extra.base_rpm =
-            baseRpm.value != null && baseRpm.value > 0 ? baseRpm.value : DEFAULT_BASE_RPM
-          extra.rpm_strategy = rpmStrategy.value
-          if (rpmStickyBuffer.value != null && rpmStickyBuffer.value > 0) {
-            extra.rpm_sticky_buffer = rpmStickyBuffer.value
-          }
-        }
-
-        // User-message queue mode is configured independently of the RPM limiter.
-        if (userMsgQueueMode.value) {
-          extra.user_msg_queue_mode = userMsgQueueMode.value
-        }
-
-        // Add TLS fingerprint settings
-        if (tlsFingerprintEnabled.value) {
-          extra.enable_tls_fingerprint = true
-          if (tlsFingerprintProfileId.value) {
-            extra.tls_fingerprint_profile_id = tlsFingerprintProfileId.value
-          }
-          if (
-            form.platform === 'openai' &&
-            providerCategory.value === 'oauth-based' &&
-            tlsFingerprintRouterId.value
-          ) {
-            extra.tls_fingerprint_router_id = tlsFingerprintRouterId.value
-          }
-        }
-
-        // Add session ID masking settings
-        if (sessionIdMaskingEnabled.value) {
-          extra.session_id_masking_enabled = true
-        }
-
-        // Add cache TTL override settings
-        if (cacheTTLOverrideEnabled.value) {
-          extra.cache_ttl_override_enabled = true
-          extra.cache_ttl_override_target = cacheTTLOverrideTarget.value
-        }
-
-        // Add custom base URL settings
-        if (customBaseUrlEnabled.value && customBaseUrl.value.trim()) {
-          extra.custom_base_url_enabled = true
-          extra.custom_base_url = customBaseUrl.value.trim()
-        }
-
+        const extra = buildAnthropicOAuthCreateExtra(draft, oauth.buildExtraInfo(tokenInfo) || {})
         const providerName = keys.length > 1 ? `${form.name} #${i + 1}` : form.name
 
         const credentials: Record<string, unknown> = { ...tokenInfo }
         applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
+        applyProviderSchedulingThresholdCredentials(draft, credentials, 'anthropic')
         if (tempUnschedEnabled.value) {
           credentials.temp_unschedulable_enabled = true
           credentials.temp_unschedulable_rules = tempUnschedPayload

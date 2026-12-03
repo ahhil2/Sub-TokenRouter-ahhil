@@ -271,13 +271,14 @@ func TestTimingOutputProvenanceSurvivesWriterWrappers(t *testing.T) {
 	})
 }
 
-// TestTextRequestTimingConvertedChat verifies actual Chat readers and conversion
-// into each supported client text protocol. Native CN and OpenAI routes share
-// observation after conversion, while usage and terminal delivery remain intact.
+// TestTextRequestTimingConvertedChat verifies actual Chat readers and
+// conversion into each supported client text protocol. Kimi and DeepSeek and
+// OpenAI routes share observation after conversion, while usage and terminal
+// delivery remain intact.
 func TestTextRequestTimingConvertedChat(t *testing.T) {
 	payload := "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\ndata: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n"
 	for _, platform := range []string{capability.PlatformOpenAI, capability.PlatformDeepseek, capability.PlatformKimi, capability.PlatformZhipu, capability.PlatformGrok} {
-		for _, ingress := range cnProtocolIngressCases() {
+		for _, ingress := range textAPIKeyProtocolIngressCases() {
 			t.Run(platform+"/"+ingress.name, func(t *testing.T) {
 				body := strings.ReplaceAll(string(ingress.body), "false", "true")
 				if platform == capability.PlatformGrok {
@@ -486,6 +487,55 @@ func TestTextRequestTimingFinalUsageAndToolInput(t *testing.T) {
 	}
 }
 
+// TestTextRequestTimingBufferedOutputExcludesAdmissionAndDelivery delays a coalesced
+// upstream response and then emits converted downstream text. Average output speed
+// includes only the upstream wait, excluding earlier admission and later delivery.
+func TestTextRequestTimingBufferedOutputExcludesAdmissionAndDelivery(t *testing.T) {
+	for _, coalesced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("coalesced_%t", coalesced), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				router := gin.New()
+				router.Use(TextRequestTiming())
+				var observed *timing.Performance
+				router.POST("/v1/responses", func(c *gin.Context) {
+					SetOpsRequestContext(c, "model", true)
+					time.Sleep(3 * time.Second)
+					MarkOpsProviderSlotAcquired(c)
+					body := "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"world\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"candidatesTokenCount\":20}}\n\n"
+					if coalesced {
+						body = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}]}}]}\n\n" + body
+					}
+					response := &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": {"text/event-stream"}},
+						Body:       io.NopCloser(strings.NewReader(body)),
+					}
+					timing.ObserveResponse(timing.BeginHTTPTrace(c.Request.Context()), response)
+					// A virtual delay precedes the single body read, matching buffered upstream
+					// delivery without manufacturing separate arrival times while parsing events.
+					time.Sleep(2 * time.Second)
+					_, err := io.ReadAll(response.Body)
+					require.NoError(t, err)
+					require.NoError(t, response.Body.Close())
+					// Downstream conversion and delivery occur after the upstream read. Their
+					// later visible output must not replace the usage-producing attempt's endpoint.
+					time.Sleep(4 * time.Second)
+					c.Header("Content-Type", "text/event-stream")
+					_, err = c.Writer.WriteString("data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello world\"}\n\n")
+					require.NoError(t, err)
+					observed = timing.PerformanceFromContext(c.Request.Context())
+				})
+				router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/responses", nil))
+				require.NotNil(t, observed)
+				require.Equal(t, int64(3000), observed.Values["upstream_started_ms"])
+				require.Equal(t, int64(5000), observed.Values["upstream_first_output_ms"])
+				require.Equal(t, int64(5000), observed.Values["upstream_last_output_ms"])
+				require.Equal(t, 10.0, *observed.TPS(20))
+			})
+		})
+	}
+}
+
 // Read ends the fixture with an unexpected upstream EOF. The preceding reader
 // already supplied a complete response-created frame, so the collector must
 // preserve that earlier metadata.
@@ -627,4 +677,106 @@ func TestTextRequestTimingFailedUploadPersistsDiagnostics(t *testing.T) {
 		require.Equal(t, saved.RequestID, entries[0].ContextMap()["request_id"])
 		require.NotContains(t, fmt.Sprint(entries[0].ContextMap()), "private-prompt")
 	})
+}
+
+// TestTimingFramesFeedChunkSplitsAndLineLimit verifies chunk-scanned SSE and
+// NDJSON framing across split CRLF pairs, multiline data fields, and exact
+// OpenAIResponseDefaultMaxLineSize boundaries.
+func TestTimingFramesFeedChunkSplitsAndLineLimit(t *testing.T) {
+	t.Run("split_crlf_and_multiline_data", func(t *testing.T) {
+		type seen struct {
+			data  string
+			event string
+		}
+		var got []seen
+		f := timingFrames{observe: func(data, event string) {
+			got = append(got, seen{data: data, event: event})
+		}}
+		chunks := []string{
+			": keepalive\r",
+			"\nevent: response.output_text.delta\r",
+			"\ndata: {\"type\":\"response.output_text.delta\",\r",
+			"\ndata: \"delta\":\"hi\"}\r",
+			"\n\r",
+			"\ndata: [DONE]\r\n\r\n",
+		}
+		for _, chunk := range chunks {
+			f.feed([]byte(chunk))
+		}
+		require.Equal(t, []seen{
+			{data: "{\"type\":\"response.output_text.delta\",\n\"delta\":\"hi\"}", event: "response.output_text.delta"},
+			{data: "[DONE]", event: ""},
+		}, got)
+	})
+
+	t.Run("exact_line_limit_incomplete_and_newline_boundaries", func(t *testing.T) {
+		const testLimit = 64
+		prefix := `{"text":"`
+		suffix := `"}`
+
+		// Verify default production ceiling remains OpenAIResponseDefaultMaxLineSize
+		// while exercising exact limit, limit+1, split-chunk, and newline stops with
+		// a small override instead of allocating multi-hundred-MiB strings.
+		var defaultFrames timingFrames
+		require.Equal(t, OpenAIResponseDefaultMaxLineSize, defaultFrames.lineLimit())
+
+		exactLimit := prefix + strings.Repeat("a", testLimit-len(prefix)-len(suffix)) + suffix
+		require.Len(t, exactLimit, testLimit)
+		observedExactNL := 0
+		fExactNL := timingFrames{maxLineSize: testLimit, observe: func(string, string) { observedExactNL++ }}
+		fExactNL.feed([]byte(exactLimit + "\n"))
+		require.False(t, fExactNL.stopped)
+		require.Equal(t, 1, observedExactNL)
+
+		// Without a trailing newline, byte-by-byte feeding accepts testLimit+1 bytes
+		// and lets finish() observe the EOF frame, whereas one extra byte or a
+		// newline stops framing and releases buffered slices.
+		exactPlusOne := prefix + strings.Repeat("a", testLimit+1-len(prefix)-len(suffix)) + suffix
+		require.Len(t, exactPlusOne, testLimit+1)
+
+		observedEOF := 0
+		fEOF := timingFrames{maxLineSize: testLimit, observe: func(string, string) { observedEOF++ }}
+		fEOF.feed([]byte(exactPlusOne))
+		require.False(t, fEOF.stopped)
+		fEOF.finish()
+		require.Equal(t, 1, observedEOF)
+
+		observedSplitEOF := 0
+		fSplitEOF := timingFrames{maxLineSize: testLimit, observe: func(string, string) { observedSplitEOF++ }}
+		fSplitEOF.feed([]byte(exactPlusOne[:31]))
+		fSplitEOF.feed([]byte(exactPlusOne[31:]))
+		require.False(t, fSplitEOF.stopped)
+		fSplitEOF.finish()
+		require.Equal(t, 1, observedSplitEOF)
+
+		observedOver := 0
+		fOver := timingFrames{maxLineSize: testLimit, observe: func(string, string) { observedOver++ }}
+		fOver.feed([]byte(exactPlusOne + "x"))
+		require.True(t, fOver.stopped)
+		require.Nil(t, fOver.line)
+		require.Nil(t, fOver.data)
+		fOver.finish()
+		require.Zero(t, observedOver)
+
+		observedNewlineStop := 0
+		fNL := timingFrames{maxLineSize: testLimit, observe: func(string, string) { observedNewlineStop++ }}
+		fNL.feed([]byte(exactPlusOne + "\n"))
+		require.True(t, fNL.stopped)
+		require.Nil(t, fNL.line)
+		require.Nil(t, fNL.data)
+		require.Zero(t, observedNewlineStop)
+	})
+}
+
+// BenchmarkTimingFramesFeedSSE measures chunk-scanned SSE framing throughput
+// across typical streaming delta events without stopping after the first event.
+func BenchmarkTimingFramesFeedSSE(b *testing.B) {
+	chunk := []byte("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hello world token chunk\"}\n\n")
+	f := timingFrames{observe: func(string, string) {}}
+	b.SetBytes(int64(len(chunk)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		f.feed(chunk)
+	}
 }

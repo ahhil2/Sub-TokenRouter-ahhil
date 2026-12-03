@@ -1,4 +1,5 @@
-import { apiClient } from './client'
+import { apiClient, buildApiUrl } from './client'
+import { getLocale } from '@/i18n'
 import type {
   PaymentConfig,
   SubscriptionPlan,
@@ -163,4 +164,23 @@ export const paymentAPI = {
       provider_instance_ids: string[] // Provider instance IDs.
     }>('/payment/orders/refund-eligible-providers')
   },
+}
+
+/**
+ * getPopupOrderStatus reads an order using the opener's browser credentials and locale.
+ * HTTP failures return undefined for the popup's next polling tick; network and decoding
+ * failures propagate to its existing retry handler without changing shared-client state.
+ */
+export async function getPopupOrderStatus(orderId: string): Promise<string | undefined> {
+  const token = localStorage.getItem('auth_token') || ''
+  const response = await fetch(buildApiUrl(`/payment/orders/${orderId}`), {
+    headers: {
+      'Accept-Language': getLocale(),
+      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+    },
+    credentials: 'include',
+  })
+  if (!response.ok) return undefined
+  const body = await response.json()
+  return body?.data?.status
 }

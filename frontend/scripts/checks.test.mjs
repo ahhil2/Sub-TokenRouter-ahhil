@@ -138,12 +138,24 @@ test('private ownership admits declared entries and rejects external implementat
   )
   for (const [directory, owner] of [
     ['src/views/user/payment/', 'src/views/user/PaymentView.vue'],
+    ['src/views/user/keys/', 'src/views/user/KeysView.vue'],
+    ['src/views/home/', 'src/views/HomeView.vue'],
+    ['src/views/admin/mcp/', 'src/views/admin/McpManagementView.vue'],
+    ['src/views/admin/proxies/', 'src/views/admin/ProxiesView.vue'],
     ['src/views/admin/risk-control/', 'src/views/admin/RiskControlView.vue'],
-    ['src/views/user/batch-image/', 'src/views/user/BatchImageGuideView.vue'],
   ]) {
     assert.equal(importViolation(owner, `${directory}privateHelper`), null)
     assert.equal(importViolation(`${directory}child.ts`, `${directory}privateHelper`), null)
     assert.ok(importViolation('src/views/unrelated.vue', `${directory}privateHelper`))
+  }
+  for (const [directory, entry] of [
+    ['src/views/admin/ops/', 'src/views/admin/ops/OpsDashboard.vue'],
+    ['src/views/admin/orders/', 'src/views/admin/orders/AdminOrdersView.vue'],
+    ['src/views/admin/affiliates/', 'src/views/admin/affiliates/AdminAffiliateInvitesView.vue'],
+  ]) {
+    assert.equal(importViolation('src/router/routes/admin.ts', entry), null)
+    assert.ok(importViolation('src/router/routes/admin.ts', `${directory}privateHelper`))
+    assert.ok(importViolation('src/views/RequestsView.vue', `${directory}privateHelper`))
   }
   assert.equal(
     importViolation(
@@ -290,4 +302,18 @@ test('Vue template expression comments are checked as actual comment tokens', ()
   const source =
     '<!-- Example.vue displays a value. --><template><p :class="/* 中文 */ value as string">{{ /* 中文 */ value }}</p></template>'
   assert.equal(checkComments(source, 'Example.vue').length, 2)
+})
+
+// Plugin host implementation may compose shared controls and application stores.
+// Reverse imports would expose execution internals to foundational layers, so those edges remain forbidden.
+test('plugin host dependency direction preserves shared layer ownership', () => {
+  assert.equal(importViolation('src/pluginHost/hostApi.ts', 'src/stores/auth'), null)
+  assert.equal(
+    importViolation('src/pluginHost/components.ts', 'src/components/common/Input.vue'),
+    null,
+  )
+  assert.equal(importViolation('src/views/plugin/Page.vue', 'src/pluginHost/runtime'), null)
+  assert.ok(importViolation('src/pluginHost/runtime.ts', 'src/views/plugin/Page.vue'))
+  assert.ok(importViolation('src/api/plugins.ts', 'src/pluginHost/runtime'))
+  assert.ok(importViolation('src/components/common/Input.vue', 'src/pluginHost/runtime'))
 })

@@ -352,7 +352,7 @@
                       :href="providerHomepageUrl(row)"
                       target="_blank"
                       rel="noopener noreferrer"
-                      class="border-b border-dotted border-gray-300 font-medium text-gray-900 dark:border-dark-500 dark:text-white"
+                      class="font-medium text-link"
                     >
                       {{ value }}
                     </a>
@@ -393,15 +393,6 @@
                       row.credentials?.subscription_expires_at || row.parent_subscription_expires_at
                     "
                   />
-                  <span
-                    v-if="getAntigravityTierLabel(row)"
-                    :class="[
-                      'inline-block rounded-compact px-1.5 py-0.5 text-xs font-medium',
-                      getAntigravityTierClass(row),
-                    ]"
-                  >
-                    {{ getAntigravityTierLabel(row) }}
-                  </span>
                 </div>
               </div>
             </template>
@@ -617,66 +608,66 @@
       /></template>
     </TablePageLayout>
     <ProviderSortDialog
-      v-if="openedDialogs.showDisplayOrder"
+      v-if="showDisplayOrder"
       :show="showDisplayOrder"
       @close="showDisplayOrder = false"
       @saved="handleDisplayOrderSaved"
     />
     <CreateProviderModal
-      v-if="openedDialogs.showCreate"
-      :show="showCreate"
-      :initial-platform="createInitialPlatform"
+      v-if="createInitialized"
+      :show="activeModal?.kind === 'create'"
+      :initial-platform="activeModal?.kind === 'create' ? activeModal.initialPlatform : undefined"
       :proxies="proxies"
       :groups="groups"
-      @close="showCreate = false"
+      @close="closeActiveModal"
       @created="reload"
     />
     <EditProviderModal
-      v-if="openedDialogs.showEdit"
-      :show="showEdit"
-      :provider="edAcc"
+      v-if="activeModal?.kind === 'edit'"
+      :show="activeModal?.kind === 'edit'"
+      :provider="activeModal?.kind === 'edit' ? activeModal.provider : null"
       :proxies="proxies"
       :groups="groups"
-      @close="showEdit = false"
+      @close="closeActiveModal"
       @updated="handleProviderUpdated"
     />
     <ReAuthProviderModal
-      v-if="openedDialogs.showReAuth"
-      :show="showReAuth"
-      :provider="reAuthAcc"
+      v-if="activeModal?.kind === 'reauth'"
+      :show="activeModal?.kind === 'reauth'"
+      :provider="activeModal?.kind === 'reauth' ? activeModal.provider : null"
       @close="closeReAuthModal"
       @reauthorized="handleProviderUpdated"
     />
     <ProviderTestModal
-      v-if="openedDialogs.showTest"
-      :show="showTest"
-      :provider="testingAcc"
+      v-if="activeModal?.kind === 'test'"
+      :show="activeModal?.kind === 'test'"
+      :provider="activeModal?.kind === 'test' ? activeModal.provider : null"
       :initial-group-id="Number(params.group) || undefined"
       @close="closeTestModal"
     />
     <ProviderStatsModal
-      v-if="openedDialogs.showStats"
-      :show="showStats"
-      :provider="statsAcc"
+      v-if="activeModal?.kind === 'stats'"
+      :show="activeModal?.kind === 'stats'"
+      :provider="activeModal?.kind === 'stats' ? activeModal.provider : null"
       @close="closeStatsModal"
     />
     <AdvancedSchedulerScoreModal
-      v-if="openedDialogs.showAdvancedSchedulerScore"
-      :show="showAdvancedSchedulerScore"
-      :provider="advancedSchedulerScoreAcc"
+      v-if="activeModal?.kind === 'advancedSchedulerScore'"
+      :show="activeModal?.kind === 'advancedSchedulerScore'"
+      :provider="activeModal?.kind === 'advancedSchedulerScore' ? activeModal.provider : null"
       @close="closeAdvancedSchedulerScoreModal"
     />
     <CodexInviteResetModal
-      v-if="openedDialogs.showInviteReset"
-      :show="showInviteReset"
-      :provider="inviteResetAcc"
+      v-if="activeModal?.kind === 'inviteReset'"
+      :show="activeModal?.kind === 'inviteReset'"
+      :provider="activeModal?.kind === 'inviteReset' ? activeModal.provider : null"
       @close="closeInviteResetModal"
       @updated="enterAutoRefreshSilentWindow"
     />
     <ScheduledTestsPanel
-      v-if="openedDialogs.showSchedulePanel"
-      :show="showSchedulePanel"
-      :provider-id="scheduleAcc?.id ?? null"
+      v-if="activeModal?.kind === 'schedule'"
+      :show="activeModal?.kind === 'schedule'"
+      :provider-id="activeModal?.kind === 'schedule' ? activeModal.provider.id : null"
       :model-options="scheduleModelOptions"
       @close="closeSchedulePanel"
     />
@@ -700,61 +691,70 @@
       @delete="handleDelete"
     />
     <SyncFromCrsModal
-      v-if="openedDialogs.showSync"
-      :show="showSync"
-      @close="showSync = false"
+      v-if="activeModal?.kind === 'sync'"
+      :show="activeModal?.kind === 'sync'"
+      @close="closeActiveModal"
       @synced="handleExternalProvidersChanged"
     />
     <ImportDataModal
-      v-if="openedDialogs.showImportData"
-      :show="showImportData"
-      @close="showImportData = false"
+      v-if="activeModal?.kind === 'importData'"
+      :show="activeModal?.kind === 'importData'"
+      @close="closeActiveModal"
       @imported="handleDataImported"
     />
     <BulkEditProviderModal
-      v-if="openedDialogs.showBulkEdit"
-      :show="showBulkEdit"
+      v-if="activeModal?.kind === 'bulkEdit'"
+      :show="activeModal?.kind === 'bulkEdit'"
       :provider-ids="selIds"
+      :selected-providers="visibleSelectedProviders"
       :selected-platforms="selPlatforms"
       :selected-types="selTypes"
-      :target="bulkEditTarget ?? undefined"
+      :target="activeModal?.kind === 'bulkEdit' ? activeModal.target : undefined"
       :proxies="proxies"
       :groups="groups"
-      @close="showBulkEdit = false"
+      @close="closeActiveModal"
       @updated="handleBulkUpdated"
     />
     <TempUnschedStatusModal
-      v-if="openedDialogs.showTempUnsched"
-      :show="showTempUnsched"
-      :provider="tempUnschedAcc"
-      @close="showTempUnsched = false"
+      v-if="activeModal?.kind === 'tempUnsched'"
+      :show="activeModal?.kind === 'tempUnsched'"
+      :provider="activeModal?.kind === 'tempUnsched' ? activeModal.provider : null"
+      @close="closeActiveModal"
       @reset="handleTempUnschedReset"
     />
     <ConfirmDialog
-      :show="showDeleteDialog"
+      :show="activeModal?.kind === 'delete'"
       :title="t('admin.providers.deleteProvider')"
-      :message="t('admin.providers.deleteConfirm', { name: deletingAcc?.name })"
+      :message="
+        t('admin.providers.deleteConfirm', {
+          name: activeModal?.kind === 'delete' ? activeModal.provider.name : undefined,
+        })
+      "
       :confirm-text="t('common.delete')"
       :cancel-text="t('common.cancel')"
       :danger="true"
       @confirm="confirmDelete"
-      @cancel="showDeleteDialog = false"
+      @cancel="closeActiveModal"
     />
     <ConfirmDialog
-      :show="showCreateShadowDialog"
+      :show="activeModal?.kind === 'createShadow'"
       :title="t('admin.providers.createSparkShadow')"
-      :message="t('admin.providers.createSparkShadowConfirm', { name: creatingShadowAcc?.name })"
+      :message="
+        t('admin.providers.createSparkShadowConfirm', {
+          name: activeModal?.kind === 'createShadow' ? activeModal.provider.name : undefined,
+        })
+      "
       @confirm="confirmCreateSparkShadow"
-      @cancel="showCreateShadowDialog = false"
+      @cancel="closeActiveModal"
     />
     <ConfirmDialog
-      :show="showExportDataDialog"
+      :show="activeModal?.kind === 'exportData'"
       :title="t('admin.providers.dataExport')"
       :message="t('admin.providers.dataExportConfirmMessage')"
       :confirm-text="t('admin.providers.dataExportConfirm')"
       :cancel-text="t('common.cancel')"
       @confirm="handleExportData"
-      @cancel="showExportDataDialog = false"
+      @cancel="closeActiveModal"
     >
       <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
         <input
@@ -766,19 +766,19 @@
       </label>
     </ConfirmDialog>
     <ErrorPassthroughRulesModal
-      v-if="openedDialogs.showErrorPassthrough"
-      :show="showErrorPassthrough"
-      @close="showErrorPassthrough = false"
+      v-if="activeModal?.kind === 'errorPassthrough'"
+      :show="activeModal?.kind === 'errorPassthrough'"
+      @close="closeActiveModal"
     />
     <TLSFingerprintProfilesModal
-      v-if="openedDialogs.showTLSFingerprintProfiles"
-      :show="showTLSFingerprintProfiles"
-      @close="showTLSFingerprintProfiles = false"
+      v-if="activeModal?.kind === 'tlsProfiles'"
+      :show="activeModal?.kind === 'tlsProfiles'"
+      @close="closeActiveModal"
     />
     <TLSFingerprintRoutersModal
-      v-if="openedDialogs.showTLSFingerprintRouters"
-      :show="showTLSFingerprintRouters"
-      @close="showTLSFingerprintRouters = false"
+      v-if="activeModal?.kind === 'tlsRouters'"
+      :show="activeModal?.kind === 'tlsRouters'"
+      @close="closeActiveModal"
     />
     <TotpStepUpDialog :controller="providerExportStepUp" />
   </AppLayout>
@@ -794,7 +794,6 @@ import { useProviderSelection, type ProviderBulkEditTarget } from './useProvider
 import MotionTransition from '@/components/common/MotionTransition.vue'
 import {
   defineAsyncComponent,
-  watch,
   ref,
   reactive,
   computed,
@@ -806,6 +805,8 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
 import { supportsUpstreamUsageQuery } from '@/utils/upstreamUsage'
+import { downloadJsonBlob, formatExportTimestamp } from '@/utils/download'
+import { usePersistedTableColumns } from '@/composables/usePersistedTableColumns'
 import { useSwipeSelect, type SwipeSelectVirtualContext } from '@/composables/useSwipeSelect'
 import {
   useStepUp,
@@ -828,6 +829,7 @@ import ProviderActionMenu from '@/views/admin/providers/table/ProviderActionMenu
 import type { SelectOption } from '@/components/common/Select.vue'
 import ProviderStatusIndicator from '@/views/admin/providers/table/ProviderStatusIndicator.vue'
 import ProviderUsageCell from '@/views/admin/providers/table/ProviderUsageCell.vue'
+import { resolveAntigravityPlanType } from '@/views/admin/providers/table/providerUsagePresentation'
 import ProviderTodayStatsCell from '@/views/admin/providers/table/ProviderTodayStatsCell.vue'
 import ProviderGroupsCell from '@/views/admin/providers/table/ProviderGroupsCell.vue'
 import ProviderPriorityCell from '@/views/admin/providers/operations/ProviderPriorityCell.vue'
@@ -921,40 +923,41 @@ const groups = ref<AdminGroupSummary[]>([])
 // table and its virtualized row order.
 const providerTableRef = ref<HTMLElement | null>(null)
 const dataTableRef = ref<InstanceType<typeof DataTable> | null>(null)
-// Dialog visibility flags and selected-provider refs stay in this page so table
-// actions choose a target before its modal renders.
-const showCreate = ref(false)
-const createInitialPlatform = ref<ProviderPlatform | undefined>(undefined)
-const showEdit = ref(false)
-const showSync = ref(false)
-const showImportData = ref(false)
-const showExportDataDialog = ref(false)
+// ProviderActiveModal identifies the single open page dialog and its bound target
+// so interval refresh pausing and row replacement track every modal uniformly.
+type ProviderActiveModal =
+  | { kind: 'create'; initialPlatform?: ProviderPlatform }
+  | { kind: 'edit'; provider: Provider }
+  | { kind: 'reauth'; provider: Provider }
+  | { kind: 'test'; provider: Provider }
+  | { kind: 'stats'; provider: Provider }
+  | { kind: 'advancedSchedulerScore'; provider: Provider }
+  | { kind: 'inviteReset'; provider: Provider }
+  | { kind: 'schedule'; provider: Provider }
+  | { kind: 'tempUnsched'; provider: Provider }
+  | { kind: 'delete'; provider: Provider }
+  | { kind: 'createShadow'; provider: Provider }
+  | { kind: 'bulkEdit'; target?: ProviderBulkEditTarget }
+  | { kind: 'sync' }
+  | { kind: 'importData' }
+  | { kind: 'exportData' }
+  | { kind: 'errorPassthrough' }
+  | { kind: 'tlsProfiles' }
+  | { kind: 'tlsRouters' }
+
+// activeModal stores the currently displayed dialog and its target record, while
+// includeProxyOnExport and scheduleModelOptions hold companion dialog drafts.
+const activeModal = ref<ProviderActiveModal | null>(null)
+// Creation mounts on demand and stays available for its closing transition and
+// draft state. activeModal continues to determine whether the dialog is visible.
+const createInitialized = ref(false)
 const includeProxyOnExport = ref(true)
-const showBulkEdit = ref(false)
-const bulkEditTarget = ref<ProviderBulkEditTarget | null>(null)
-const showTempUnsched = ref(false)
-const showDeleteDialog = ref(false)
-const showCreateShadowDialog = ref(false)
-const showReAuth = ref(false)
-const showTest = ref(false)
-const showStats = ref(false)
-const showAdvancedSchedulerScore = ref(false)
-const showInviteReset = ref(false)
-const showErrorPassthrough = ref(false)
-const showTLSFingerprintProfiles = ref(false)
-const showTLSFingerprintRouters = ref(false)
-const edAcc = ref<Provider | null>(null)
-const tempUnschedAcc = ref<Provider | null>(null)
-const deletingAcc = ref<Provider | null>(null)
-const creatingShadowAcc = ref<Provider | null>(null)
-const reAuthAcc = ref<Provider | null>(null)
-const testingAcc = ref<Provider | null>(null)
-const statsAcc = ref<Provider | null>(null)
-const advancedSchedulerScoreAcc = ref<Provider | null>(null)
-const inviteResetAcc = ref<Provider | null>(null)
-const showSchedulePanel = ref(false)
-const scheduleAcc = ref<Provider | null>(null)
 const scheduleModelOptions = ref<SelectOption[]>([])
+
+// closeActiveModal dismisses the active page dialog and clears its bound target.
+const closeActiveModal = () => {
+  activeModal.value = null
+}
 // togglingSchedulable marks the row whose scheduling request is pending, while
 // menu retains the provider and coordinates used by the open action menu.
 const togglingSchedulable = ref<number | null>(null)
@@ -973,8 +976,8 @@ const exportingData = ref(false)
 // selection. The platform is stored before the dialog becomes visible, allowing
 // platform-specific entry points to initialize the same creation form.
 const openCreateProvider = (platform?: ProviderPlatform) => {
-  createInitialPlatform.value = platform
-  showCreate.value = true
+  createInitialized.value = true
+  activeModal.value = { kind: 'create', initialPlatform: platform }
 }
 
 // The provider-tools and refresh dropdown refs associate each visible toolbar
@@ -1002,10 +1005,8 @@ const providerToolsDropdownStyle = computed(() => ({
   left: `${providerToolsDropdownPosition.left}px`,
   width: `${providerToolsDropdownPosition.width}px`,
 }))
-// hiddenColumns controls rendered table columns; the default list and storage
-// keys restore the administrator preference and track its scheduler-score
-// migration.
-const hiddenColumns = reactive<Set<string>>(new Set())
+// DEFAULT_HIDDEN_COLUMNS and storage keys configure per-administrator provider
+// column visibility and its scheduler-score default-hidden migration.
 const DEFAULT_HIDDEN_COLUMNS = [
   'today_stats',
   'proxy',
@@ -1016,6 +1017,21 @@ const DEFAULT_HIDDEN_COLUMNS = [
 const HIDDEN_COLUMNS_KEY = 'provider-hidden-columns'
 const HIDDEN_COLUMNS_VERSION_KEY = 'provider-hidden-columns-version'
 const HIDDEN_COLUMNS_CURRENT_VERSION = 'scheduler-score-hidden-by-default'
+
+const {
+  hiddenColumns,
+  loadSavedColumns,
+  toggleColumn: togglePersistedColumn,
+  isColumnVisible,
+} = usePersistedTableColumns({
+  storageKey: HIDDEN_COLUMNS_KEY,
+  defaultHiddenColumns: DEFAULT_HIDDEN_COLUMNS,
+  migration: {
+    versionKey: HIDDEN_COLUMNS_VERSION_KEY,
+    currentVersion: HIDDEN_COLUMNS_CURRENT_VERSION,
+    newHiddenColumns: ['scheduler_score'],
+  },
+})
 
 // Auto refresh settings
 // The refresh dropdown stores its trigger, containment root, and computed
@@ -1082,57 +1098,6 @@ const formatSchedulerScoreGroup = (score: ProviderSchedulerGroupScore): string =
   if ('group_name' in score && score.group_name) return score.group_name
   if ('group_id' in score && score.group_id != null) return `#${score.group_id}`
   return t('admin.providers.schedulerScore.ungrouped')
-}
-
-// loadSavedColumns adds saved hidden-column preferences to the active set and
-// applies the scheduler-score visibility migration when its version is absent
-// or outdated. Migrated preferences are persisted before the version marker,
-// so a failed preference write leaves the migration eligible for another visit.
-//
-// Missing preferences add defaults and write the version marker. Any read,
-// parse, or write failure adds defaults to the set already accumulated in memory;
-// earlier storage writes remain committed, including preferences written before
-// a failed version update. Call this during page setup before rendering columns.
-const loadSavedColumns = () => {
-  try {
-    const saved = localStorage.getItem(HIDDEN_COLUMNS_KEY)
-    if (saved) {
-      const parsed = JSON.parse(saved) as string[]
-      parsed.forEach((key) => {
-        hiddenColumns.add(key)
-      })
-      // Older preferences can include scheduler scores by default; recording this version prevents later reloads from overriding an administrator visibility choice again.
-      if (localStorage.getItem(HIDDEN_COLUMNS_VERSION_KEY) !== HIDDEN_COLUMNS_CURRENT_VERSION) {
-        hiddenColumns.add('scheduler_score')
-        localStorage.setItem(HIDDEN_COLUMNS_KEY, JSON.stringify([...hiddenColumns]))
-        localStorage.setItem(HIDDEN_COLUMNS_VERSION_KEY, HIDDEN_COLUMNS_CURRENT_VERSION)
-      }
-    } else {
-      DEFAULT_HIDDEN_COLUMNS.forEach((key) => {
-        hiddenColumns.add(key)
-      })
-      localStorage.setItem(HIDDEN_COLUMNS_VERSION_KEY, HIDDEN_COLUMNS_CURRENT_VERSION)
-    }
-  } catch (e) {
-    console.error('Failed to load saved columns:', e)
-    // Retain any preferences already restored and add defaults after failure;
-    // partial storage writes are left intact for the next setup attempt.
-    DEFAULT_HIDDEN_COLUMNS.forEach((key) => {
-      hiddenColumns.add(key)
-    })
-  }
-}
-
-// saveColumnsToStorage persists hidden column keys together with the visibility
-// migration version. Storage failures are logged while the reactive
-// hidden-column set continues controlling the current table presentation.
-const saveColumnsToStorage = () => {
-  try {
-    localStorage.setItem(HIDDEN_COLUMNS_KEY, JSON.stringify([...hiddenColumns]))
-    localStorage.setItem(HIDDEN_COLUMNS_VERSION_KEY, HIDDEN_COLUMNS_CURRENT_VERSION)
-  } catch (e) {
-    console.error('Failed to save columns:', e)
-  }
 }
 
 // clampDropdownLeft keeps a dropdown inside the viewport with a sixteen-pixel
@@ -1212,13 +1177,8 @@ if (typeof window !== 'undefined') {
 // changing scheduler-score visibility reloads rows with the corresponding
 // server field selection.
 const toggleColumn = (key: string) => {
-  const wasHidden = hiddenColumns.has(key)
-  if (hiddenColumns.has(key)) {
-    hiddenColumns.delete(key)
-  } else {
-    hiddenColumns.add(key)
-  }
-  saveColumnsToStorage()
+  const wasHidden = togglePersistedColumn(key)
+  if (wasHidden === null) return
   if ((key === 'today_stats' || key === 'usage') && wasHidden) {
     refreshTodayStatsBatch().catch((error) => {
       console.error('Failed to load provider today stats after showing column:', error)
@@ -1232,9 +1192,6 @@ const toggleColumn = (key: string) => {
     })
   }
 }
-
-// isColumnVisible reports whether a column is absent from the hidden set.
-const isColumnVisible = (key: string) => !hiddenColumns.has(key)
 
 // The list controller loads rows and invokes these callbacks at reconciliation
 // points; callbacks resolve selection, usage, and modal state when requests
@@ -1370,39 +1327,27 @@ useSwipeSelect(
   swipeVirtualContext,
 )
 
-// isAnyModalOpen combines the dialogs that currently suspend interval refresh,
-// allowing the list controller to read their visibility when each tick is
-// admitted.
-const isAnyModalOpen = computed(() => {
-  return (
-    showCreate.value ||
-    showEdit.value ||
-    showSync.value ||
-    showImportData.value ||
-    showExportDataDialog.value ||
-    showBulkEdit.value ||
-    showTempUnsched.value ||
-    showDeleteDialog.value ||
-    showReAuth.value ||
-    showTest.value ||
-    showStats.value ||
-    showInviteReset.value ||
-    showSchedulePanel.value ||
-    showErrorPassthrough.value ||
-    showTLSFingerprintProfiles.value ||
-    showTLSFingerprintRouters.value
-  )
-})
+// visibleSelectedProviders passes already-loaded current-page rows into bulk
+// editing so prefill avoids issuing duplicate per-provider detail requests.
+const visibleSelectedProviders = computed(() =>
+  providers.value.filter((provider) => isSelected(provider.id)),
+)
 
-// syncProviderRefs replaces matching provider references held by editing,
-// reauthorization, temporary-status, deletion, and action-menu state.
-// References for other provider IDs retain their existing objects when one row
-// changes.
+// isAnyModalOpen reports whether any page dialog is open, pausing automatic
+// interval refreshes across every modal kind including shadow confirmation and
+// scheduler diagnostics.
+const isAnyModalOpen = computed(() => activeModal.value !== null)
+
+// syncProviderRefs replaces matching provider references held by the active
+// dialog and action menu while leaving other provider identities untouched.
 const syncProviderRefs = (nextProvider: Provider) => {
-  if (edAcc.value?.id === nextProvider.id) edAcc.value = nextProvider
-  if (reAuthAcc.value?.id === nextProvider.id) reAuthAcc.value = nextProvider
-  if (tempUnschedAcc.value?.id === nextProvider.id) tempUnschedAcc.value = nextProvider
-  if (deletingAcc.value?.id === nextProvider.id) deletingAcc.value = nextProvider
+  if (
+    activeModal.value &&
+    'provider' in activeModal.value &&
+    activeModal.value.provider.id === nextProvider.id
+  ) {
+    activeModal.value = { ...activeModal.value, provider: nextProvider }
+  }
   if (menu.acc?.id === nextProvider.id) menu.acc = nextProvider
 }
 
@@ -1433,14 +1378,14 @@ const openBulkEditFilteredFromMenu = () => {
 // dialog.
 const openSyncFromCrs = () => {
   closeProviderToolsDropdown()
-  showSync.value = true
+  activeModal.value = { kind: 'sync' }
 }
 
 // openImportData closes provider tools and opens the provider data-import
 // dialog.
 const openImportData = () => {
   closeProviderToolsDropdown()
-  showImportData.value = true
+  activeModal.value = { kind: 'importData' }
 }
 
 // openExportDataDialogFromMenu closes provider tools and opens export with its
@@ -1454,21 +1399,21 @@ const openExportDataDialogFromMenu = () => {
 // rule editor.
 const openErrorPassthrough = () => {
   closeProviderToolsDropdown()
-  showErrorPassthrough.value = true
+  activeModal.value = { kind: 'errorPassthrough' }
 }
 
 // openTLSFingerprintProfiles closes provider tools and opens the TLS
 // fingerprint profile editor.
 const openTLSFingerprintProfiles = () => {
   closeProviderToolsDropdown()
-  showTLSFingerprintProfiles.value = true
+  activeModal.value = { kind: 'tlsProfiles' }
 }
 
 // openTLSFingerprintRouters closes provider tools and opens the TLS fingerprint
 // routing editor.
 const openTLSFingerprintRouters = () => {
   closeProviderToolsDropdown()
-  showTLSFingerprintRouters.value = true
+  activeModal.value = { kind: 'tlsRouters' }
 }
 
 // syncPendingListChanges clears the pending-sync notice and reloads the current
@@ -1619,6 +1564,9 @@ function getProviderPlanType(row: any): string | undefined {
       row.parent_plan_type,
     )
   }
+  if (row.platform === 'antigravity') {
+    return resolveAntigravityPlanType(row, usageBatchByProviderId.value[String(row.id)])
+  }
   return firstNonBlankString(row.credentials?.plan_type, row.parent_plan_type)
 }
 
@@ -1629,39 +1577,6 @@ function getOpenAIAuthMode(row: any): string | undefined {
   if (!row || row.platform !== 'openai' || row.type !== 'oauth') return undefined
   const authMode = row.credentials?.auth_mode
   return typeof authMode === 'string' && authMode.trim() ? authMode : undefined
-}
-
-// getAntigravityTierFromRow reads the tier ID from Antigravity load-code-assist
-// metadata. A string paid-tier ID takes precedence over the current-tier ID;
-// unsupported rows or missing metadata return null.
-function getAntigravityTierFromRow(row: any): string | null {
-  if (row.platform !== 'antigravity') return null
-  const extra = row.extra as Record<string, unknown> | undefined
-  if (!extra) return null
-  const lca = extra.load_code_assist as Record<string, unknown> | undefined
-  if (!lca) return null
-  const paid = lca.paidTier as Record<string, unknown> | undefined
-  if (paid && typeof paid.id === 'string') return paid.id
-  const current = lca.currentTier as Record<string, unknown> | undefined
-  if (current && typeof current.id === 'string') return current.id
-  return null
-}
-
-// getAntigravityTierLabel translates a recognized Antigravity tier into its
-// visible label. Free, Pro, and Ultra tiers have labels; unknown or absent tier
-// IDs return null for the table.
-function getAntigravityTierLabel(row: any): string | null {
-  const tier = getAntigravityTierFromRow(row)
-  switch (tier) {
-    case 'free-tier':
-      return t('admin.providers.tier.free')
-    case 'g1-pro-tier':
-      return t('admin.providers.tier.pro')
-    case 'g1-ultra-tier':
-      return t('admin.providers.tier.ultra')
-    default:
-      return null
-  }
 }
 
 // providerDisplayEmail chooses the email shown in the provider name cell.
@@ -1680,23 +1595,6 @@ function providerHomepageUrl(row: Provider): string {
   if (row.type !== 'apikey' || typeof row.credentials?.base_url !== 'string') return ''
   const baseUrl = sanitizeUrl(row.credentials.base_url)
   return baseUrl ? new URL(baseUrl).origin : ''
-}
-
-// getAntigravityTierClass chooses the theme-aware badge classes for a
-// recognized tier. Free, Pro, and Ultra receive their configured palettes;
-// missing or unknown tiers return an empty class string.
-function getAntigravityTierClass(row: any): string {
-  const tier = getAntigravityTierFromRow(row)
-  switch (tier) {
-    case 'free-tier':
-      return 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-dark-200'
-    case 'g1-pro-tier':
-      return 'bg-blue-100 text-blue-600 dark:bg-blue-900/40 dark:text-blue-300'
-    case 'g1-ultra-tier':
-      return 'bg-purple-100 text-purple-600 dark:bg-purple-900/40 dark:text-purple-300'
-    default:
-      return ''
-  }
 }
 
 // allColumns defines available table fields and server-sortable columns using
@@ -1755,8 +1653,7 @@ const cols = computed(() =>
 
 // handleEdit selects the provider row and opens its editing dialog.
 const handleEdit = (a: Provider) => {
-  edAcc.value = a
-  showEdit.value = true
+  activeModal.value = { kind: 'edit', provider: a }
 }
 // openMenu opens the action menu for one provider and positions it near the
 // trigger or pointer. Narrow viewports center the menu around the trigger and
@@ -2068,13 +1965,15 @@ const handleBulkToggleSchedulable = async (schedulable: boolean) => {
 // into a selected bulk-edit target. It stores that target before opening the
 // dialog so later selection changes do not mutate the request scope.
 const openBulkEditSelected = () => {
-  bulkEditTarget.value = {
-    mode: 'selected',
-    providerIds: [...selIds.value],
-    selectedPlatforms: [...selPlatforms.value],
-    selectedTypes: [...selTypes.value],
+  activeModal.value = {
+    kind: 'bulkEdit',
+    target: {
+      mode: 'selected',
+      providerIds: [...selIds.value],
+      selectedPlatforms: [...selPlatforms.value],
+      selectedTypes: [...selTypes.value],
+    },
   }
-  showBulkEdit.value = true
 }
 
 // openBulkEditFiltered captures current filters and fetches their provider
@@ -2084,12 +1983,14 @@ const openBulkEditSelected = () => {
 const openBulkEditFiltered = async () => {
   const filters = buildBulkEditFilterSnapshot()
   const metadata = await loadBulkEditFilterMetadata(filters)
-  bulkEditTarget.value = {
-    mode: 'filtered',
-    filters,
-    ...metadata,
+  activeModal.value = {
+    kind: 'bulkEdit',
+    target: {
+      mode: 'filtered',
+      filters,
+      ...metadata,
+    },
   }
-  showBulkEdit.value = true
 }
 
 // handleBulkUpdated invalidates upstream observations, closes bulk editing,
@@ -2098,8 +1999,9 @@ const openBulkEditFiltered = async () => {
 // subsequent load.
 const handleBulkUpdated = () => {
   invalidateAllUpstreamUsageCache()
-  showBulkEdit.value = false
-  bulkEditTarget.value = null
+  if (activeModal.value?.kind === 'bulkEdit') {
+    activeModal.value = null
+  }
   clearSelection()
   reload()
 }
@@ -2116,7 +2018,9 @@ const handleExternalProvidersChanged = () => {
 // cache identities from the refreshed list before observations can be restored.
 const handleDataImported = () => {
   invalidateAllUpstreamUsageCache()
-  showImportData.value = false
+  if (activeModal.value?.kind === 'importData') {
+    activeModal.value = null
+  }
   reload()
 }
 // These sentinel values distinguish an absent group or privacy mode from an
@@ -2278,21 +2182,12 @@ const handleProviderUpdated = (updatedProvider: Provider) => {
   patchProviderInList(updatedProvider)
   enterAutoRefreshSilentWindow()
 }
-// formatExportTimestamp formats one local-time sample as a sortable numeric
-// filename suffix. Month, day, hour, minute, and second fields are zero-padded
-// so provider exports retain a consistent naming pattern.
-const formatExportTimestamp = () => {
-  const now = new Date()
-  // pad2 pads one timestamp field to two decimal characters.
-  const pad2 = (value: number) => String(value).padStart(2, '0')
-  return `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`
-}
 // openExportDataDialog opens provider export configuration with proxy inclusion
 // enabled. Every invocation resets that preference, so reopening the dialog
 // starts from the inclusion default even after a previous export disabled it.
 const openExportDataDialog = () => {
   includeProxyOnExport.value = true
-  showExportDataDialog.value = true
+  activeModal.value = { kind: 'exportData' }
 }
 // handleExportData downloads the selected providers or current filtered result
 // after step-up authorization. It prevents duplicate starts, obtains the export
@@ -2319,16 +2214,7 @@ const handleExportData = async () => {
       ),
     )
     const timestamp = formatExportTimestamp()
-    const filename = `tokenrouter-provider-${timestamp}.json`
-    const blob = new Blob([JSON.stringify(dataPayload, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = filename
-    link.click()
-    // Release the temporary download URL after dispatching the link click; the
-    // export payload itself remains owned by this completed action.
-    URL.revokeObjectURL(url)
+    downloadJsonBlob(dataPayload, `tokenrouter-provider-${timestamp}.json`)
     // The backend omits Spark shadows from credential exports because their
     // parent supplies credentials; report how many selected providers are
     // absent from the downloaded payload.
@@ -2353,75 +2239,57 @@ const handleExportData = async () => {
     }
   } finally {
     exportingData.value = false
-    showExportDataDialog.value = false
+    if (activeModal.value?.kind === 'exportData') {
+      activeModal.value = null
+    }
   }
 }
 // providerExportStepUp owns authorization for sensitive provider exports and
 // exposes the verification dialog used by the page template.
 const providerExportStepUp = useStepUp()
 // closeTestModal closes provider testing and clears its selected row reference.
-// The dialog receives no provider after closing, so the next opening starts
-// from the newly chosen row.
 const closeTestModal = () => {
-  showTest.value = false
-  testingAcc.value = null
+  if (activeModal.value?.kind === 'test') activeModal.value = null
 }
-// closeStatsModal closes provider statistics and clears its selected row
-// reference. The next statistics action assigns a provider before reopening,
-// keeping the dialog target tied to that action.
+// closeStatsModal closes provider statistics and clears its selected row reference.
 const closeStatsModal = () => {
-  showStats.value = false
-  statsAcc.value = null
+  if (activeModal.value?.kind === 'stats') activeModal.value = null
 }
-// closeAdvancedSchedulerScoreModal closes scheduler details and clears the
-// selected provider reference. The next opening assigns its target again so
-// cached page references do not choose the subsequent dialog row.
+// closeAdvancedSchedulerScoreModal closes scheduler details and clears its target.
 const closeAdvancedSchedulerScoreModal = () => {
-  showAdvancedSchedulerScore.value = false
-  advancedSchedulerScoreAcc.value = null
+  if (activeModal.value?.kind === 'advancedSchedulerScore') activeModal.value = null
 }
-// closeInviteResetModal closes invitation reset and clears the selected
-// provider reference. The next invitation action supplies its own target before
-// the dialog opens and begins reading account state.
+// closeInviteResetModal closes invitation reset and clears its selected provider.
 const closeInviteResetModal = () => {
-  showInviteReset.value = false
-  inviteResetAcc.value = null
+  if (activeModal.value?.kind === 'inviteReset') activeModal.value = null
 }
-// closeReAuthModal closes reauthorization and clears the selected provider row
-// reference. A later reauthorization action supplies its own target before
-// opening, so dialog state follows the newly chosen account.
+// closeReAuthModal closes reauthorization and clears its selected provider row.
 const closeReAuthModal = () => {
-  showReAuth.value = false
-  reAuthAcc.value = null
+  if (activeModal.value?.kind === 'reauth') activeModal.value = null
 }
 // handleTest selects a provider and opens its request-testing dialog.
 const handleTest = (a: Provider) => {
-  testingAcc.value = a
-  showTest.value = true
+  activeModal.value = { kind: 'test', provider: a }
 }
 // handleViewStats selects a provider and opens its usage-statistics dialog.
 const handleViewStats = (a: Provider) => {
-  statsAcc.value = a
-  showStats.value = true
+  activeModal.value = { kind: 'stats', provider: a }
 }
 // handleAdvancedSchedulerScore selects a provider and opens its detailed
 // scheduler scores.
 const handleAdvancedSchedulerScore = (a: Provider) => {
-  advancedSchedulerScoreAcc.value = a
-  showAdvancedSchedulerScore.value = true
+  activeModal.value = { kind: 'advancedSchedulerScore', provider: a }
 }
 // handleInviteReset selects a provider and opens its invitation-reset dialog.
 const handleInviteReset = (a: Provider) => {
-  inviteResetAcc.value = a
-  showInviteReset.value = true
+  activeModal.value = { kind: 'inviteReset', provider: a }
 }
 // handleSchedule opens scheduled testing and fetches model IDs for the selected
 // provider. Previous choices are cleared before the request; a failed model
 // lookup leaves the panel open with an empty options list.
 const handleSchedule = async (a: Provider) => {
-  scheduleAcc.value = a
   scheduleModelOptions.value = []
-  showSchedulePanel.value = true
+  activeModal.value = { kind: 'schedule', provider: a }
   try {
     const models = await adminAPI.providers.getAvailableModels(a.id)
     scheduleModelOptions.value = models.map((m: ClaudeModel) => ({ value: m.id, label: m.id }))
@@ -2432,18 +2300,15 @@ const handleSchedule = async (a: Provider) => {
   }
 }
 // closeSchedulePanel closes scheduled testing and clears both its provider
-// target and model choices. A later opening starts with an empty choice list
-// while its provider-specific model request runs.
+// target and model choices.
 const closeSchedulePanel = () => {
-  showSchedulePanel.value = false
-  scheduleAcc.value = null
+  if (activeModal.value?.kind === 'schedule') activeModal.value = null
   scheduleModelOptions.value = []
 }
 // handleReAuth selects a provider and opens its credential reauthorization
 // dialog.
 const handleReAuth = (a: Provider) => {
-  reAuthAcc.value = a
-  showReAuth.value = true
+  activeModal.value = { kind: 'reauth', provider: a }
 }
 // duplicatingProviderIDs locks duplicate requests per source provider until
 // their API calls settle, allowing independent providers to be copied
@@ -2571,19 +2436,17 @@ const onRevertFallback = async (a: Provider) => {
 // handleCreateSparkShadow selects a parent provider and opens shadow-creation
 // confirmation.
 const handleCreateSparkShadow = (a: Provider) => {
-  creatingShadowAcc.value = a
-  showCreateShadowDialog.value = true
+  activeModal.value = { kind: 'createShadow', provider: a }
 }
 // confirmCreateSparkShadow creates a named Spark shadow for the selected parent
 // provider. Missing selection does nothing; success clears the dialog target
 // and reloads rows, while failure leaves confirmation available for retry.
 const confirmCreateSparkShadow = async () => {
-  const a = creatingShadowAcc.value
-  if (!a) return
+  if (activeModal.value?.kind !== 'createShadow') return
+  const a = activeModal.value.provider
   try {
     await adminAPI.providers.createSparkShadow(a.id, { name: `${a.name} (Spark)` })
-    showCreateShadowDialog.value = false
-    creatingShadowAcc.value = null
+    activeModal.value = null
     appStore.showSuccess(t('admin.providers.createSparkShadowSuccess'))
     reload()
   } catch (error: any) {
@@ -2595,20 +2458,18 @@ const confirmCreateSparkShadow = async () => {
 }
 // handleDelete selects a provider and opens its deletion confirmation dialog.
 const handleDelete = (a: Provider) => {
-  deletingAcc.value = a
-  showDeleteDialog.value = true
+  activeModal.value = { kind: 'delete', provider: a }
 }
 // confirmDelete invalidates the selected provider cache before requesting
 // deletion. Success clears the dialog target and reloads rows; missing targets
 // do nothing and failures leave the current confirmation state available.
 const confirmDelete = async () => {
-  if (!deletingAcc.value) return
-  const providerID = deletingAcc.value.id
+  if (activeModal.value?.kind !== 'delete') return
+  const providerID = activeModal.value.provider.id
   try {
     invalidateUpstreamUsageCache(providerID)
     await adminAPI.providers.delete(providerID)
-    showDeleteDialog.value = false
-    deletingAcc.value = null
+    activeModal.value = null
     reload()
   } catch (error) {
     console.error('Failed to delete provider:', error)
@@ -2635,15 +2496,15 @@ const handleToggleSchedulable = async (a: Provider) => {
 // handleShowTempUnsched selects a provider and opens its
 // temporary-unavailability status dialog.
 const handleShowTempUnsched = (a: Provider) => {
-  tempUnschedAcc.value = a
-  showTempUnsched.value = true
+  activeModal.value = { kind: 'tempUnsched', provider: a }
 }
 // handleTempUnschedReset closes temporary-status inspection and patches the
 // returned provider row. It clears the dialog target first, then starts the
 // silent refresh window to retain the local reset result.
 const handleTempUnschedReset = async (updated: Provider) => {
-  showTempUnsched.value = false
-  tempUnschedAcc.value = null
+  if (activeModal.value?.kind === 'tempUnsched') {
+    activeModal.value = null
+  }
   patchProviderInList(updated)
   enterAutoRefreshSilentWindow()
 }
@@ -2757,36 +2618,6 @@ onUnmounted(() => {
   window.removeEventListener('resize', handleViewportResize)
   document.removeEventListener('click', handleClickOutside)
 })
-
-// openedDialogs records first use independently of current visibility. Retaining each
-// visited subtree keeps its draft and cleanup watchers available across later openings.
-const openedDialogs = reactive<Record<string, boolean>>({})
-watch(
-  () => ({
-    showDisplayOrder: showDisplayOrder.value,
-    showCreate: showCreate.value,
-    showEdit: showEdit.value,
-    showBulkEdit: showBulkEdit.value,
-    showSync: showSync.value,
-    showTempUnsched: showTempUnsched.value,
-    showImportData: showImportData.value,
-    showReAuth: showReAuth.value,
-    showTest: showTest.value,
-    showStats: showStats.value,
-    showAdvancedSchedulerScore: showAdvancedSchedulerScore.value,
-    showInviteReset: showInviteReset.value,
-    showSchedulePanel: showSchedulePanel.value,
-    showErrorPassthrough: showErrorPassthrough.value,
-    showTLSFingerprintProfiles: showTLSFingerprintProfiles.value,
-    showTLSFingerprintRouters: showTLSFingerprintRouters.value,
-  }),
-  (states) => {
-    for (const [name, open] of Object.entries(states)) {
-      if (open) openedDialogs[name] = true
-    }
-  },
-  { immediate: true },
-)
 </script>
 
 <style scoped>

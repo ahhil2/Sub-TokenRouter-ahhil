@@ -5,6 +5,7 @@ import overview from './overview'
 import pricing from './pricing'
 import resources from './resources'
 import audit from './audit'
+import plugins from './plugins'
 
 // common.ts assembles the Simplified Chinese administrator catalog and defines
 // protocol-control messages. Imported domain dictionaries contribute their top-
@@ -14,8 +15,23 @@ import audit from './audit'
 
 export default {
   providers: providerStatusMessages,
-  settings: { payment: paymentFieldMessages },
+  settings: {
+    payment: paymentFieldMessages,
+    unsavedChanges: '有未保存的修改',
+    discardChanges: '放弃',
+  },
+  plugins,
   protocols: {
+    imageModes: {
+      title: '上游支持模式',
+      hint: '请求模式自动转换。仅非流式的上游返回最终图片，不提供中间预览。',
+      both: '两者支持',
+      non_streaming: '仅非流式',
+      streaming: '仅流式',
+      generationMode: '图片生成模式',
+      editMode: '图片编辑模式',
+    },
+
     responsesWebSocketHTTPHint:
       '允许转换时，客户端继续使用长连接，上游通过普通 HTTP Responses 接收请求。',
     responsesWebSocket: '长连接对话（WebSocket）',

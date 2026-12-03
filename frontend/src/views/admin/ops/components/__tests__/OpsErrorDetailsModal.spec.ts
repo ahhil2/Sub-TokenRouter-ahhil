@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import OpsErrorDetailsModal from '../OpsErrorDetailsModal.vue'
-import OpsErrorLogTable from '../OpsErrorLogTable.vue'
+import OpsErrorLogTable from '@/components/ops/OpsErrorLogTable.vue'
 
 // OpsErrorDetailsModal.spec.ts verifies saved pagination sizes at the request
 // and upstream error endpoints. API doubles capture query parameters while

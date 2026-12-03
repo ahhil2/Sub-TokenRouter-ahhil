@@ -40,10 +40,10 @@ type billingSettingsRequest struct {
 	PeakRateMultiplier *float64 `json:"peak_rate_multiplier"` // peak token price factor
 	// LongContextPricingEnabled controls catalog context rules; configured
 	// price-card intervals remain applicable when the supplied setting is false.
+	// FreeOpenAIFast selects Standard customer funding for premium OpenAI
+	// Fast usage. Nil retains the currently configured billing policy.
+	FreeOpenAIFast            *bool `json:"free_openai_fast"`
 	LongContextPricingEnabled *bool `json:"long_context_pricing_enabled"` // built-in context pricing patch
-	// FreeOpenAIFast selects Standard funding amounts for eligible OpenAI Fast
-	// usage while reported Fast costs retain their own calculation.
-	FreeOpenAIFast *bool `json:"free_openai_fast"` // OpenAI Fast funding patch
 	// BatchImageDiscountMultiplier and BatchImageHoldMultiplier scale batch
 	// settlement and reservation amounts. Nil retains the current factors;
 	// BillingSettingsPatch.Apply rejects a hold factor smaller than the discount
@@ -51,14 +51,18 @@ type billingSettingsRequest struct {
 	BatchImageDiscountMultiplier *float64 `json:"batch_image_discount_multiplier"` // batch settlement discount factor
 	BatchImageHoldMultiplier     *float64 `json:"batch_image_hold_multiplier"`     // batch reservation amount factor
 	// WebSearchPricePerCall, SearchPricePer1k, AudioRealtimePricePerMin,
-	// AudioTTSPricePerMillionChars, and AudioSTTPricePerHour retain
-	// supplied-field presence. Omission keeps the existing override, null clears
-	// it, and numeric zero supplies free operation pricing.
-	WebSearchPricePerCall        optionalBillingPrice `json:"web_search_price_per_call"`         // USD per web-search call
-	SearchPricePer1k             optionalBillingPrice `json:"search_price_per_1k"`               // USD per thousand search calls
-	AudioRealtimePricePerMin     optionalBillingPrice `json:"audio_realtime_price_per_min"`      // USD per Realtime minute
-	AudioTTSPricePerMillionChars optionalBillingPrice `json:"audio_tts_price_per_million_chars"` // USD per million TTS characters
-	AudioSTTPricePerHour         optionalBillingPrice `json:"audio_stt_price_per_hour"`          // USD per STT hour
+	// AudioTTSPricePerMillionChars, AudioSTTPricePerHour, DeepSeekSearchPricePer1k,
+	// and DeepSeekFetchPricePer1k retain supplied-field presence. Omission keeps
+	// the existing override, null clears it, and numeric zero supplies free
+	// operation pricing.
+	WebSearchPricePerCall           optionalBillingPrice `json:"web_search_price_per_call"`           // USD per web-search call
+	SearchPricePer1k                optionalBillingPrice `json:"search_price_per_1k"`                 // USD per thousand search calls
+	AudioRealtimePricePerMin        optionalBillingPrice `json:"audio_realtime_price_per_min"`        // USD per Realtime minute
+	AudioTTSPricePerMillionChars    optionalBillingPrice `json:"audio_tts_price_per_million_chars"`   // USD per million TTS characters
+	AudioSTTPricePerHour            optionalBillingPrice `json:"audio_stt_price_per_hour"`            // USD per STT hour
+	DeepSeekSearchPricePer1k        optionalBillingPrice `json:"deepseek_search_price_per_1k"`        // USD per thousand DeepSeek search calls
+	DeepSeekFetchPricePer1k         optionalBillingPrice `json:"deepseek_fetch_price_per_1k"`         // USD per thousand DeepSeek fetch calls
+	DeepSeekModelToolBillingEnabled *bool                `json:"deepseek_model_tool_billing_enabled"` // charge DeepSeek model server-side tool calls
 }
 
 // UnmarshalJSON records that an operation price was supplied and decodes its
@@ -81,18 +85,21 @@ func (p *optionalBillingPrice) UnmarshalJSON(data []byte) error {
 // or zero override.
 func (r billingSettingsRequest) patch() routing.BillingSettingsPatch {
 	return routing.BillingSettingsPatch{
-		PeakRateEnabled:              r.PeakRateEnabled,
-		PeakStart:                    r.PeakStart,
-		PeakEnd:                      r.PeakEnd,
-		PeakRateMultiplier:           r.PeakRateMultiplier,
-		LongContextPricingEnabled:    r.LongContextPricingEnabled,
-		FreeOpenAIFast:               r.FreeOpenAIFast,
-		BatchImageDiscountMultiplier: r.BatchImageDiscountMultiplier,
-		BatchImageHoldMultiplier:     r.BatchImageHoldMultiplier,
-		WebSearchPricePerCall:        r.WebSearchPricePerCall.PriceUpdate,
-		SearchPricePer1k:             r.SearchPricePer1k.PriceUpdate,
-		AudioRealtimePricePerMin:     r.AudioRealtimePricePerMin.PriceUpdate,
-		AudioTTSPricePerMillionChars: r.AudioTTSPricePerMillionChars.PriceUpdate,
-		AudioSTTPricePerHour:         r.AudioSTTPricePerHour.PriceUpdate,
+		PeakRateEnabled:                 r.PeakRateEnabled,
+		PeakStart:                       r.PeakStart,
+		PeakEnd:                         r.PeakEnd,
+		PeakRateMultiplier:              r.PeakRateMultiplier,
+		FreeOpenAIFast:                  r.FreeOpenAIFast,
+		LongContextPricingEnabled:       r.LongContextPricingEnabled,
+		BatchImageDiscountMultiplier:    r.BatchImageDiscountMultiplier,
+		BatchImageHoldMultiplier:        r.BatchImageHoldMultiplier,
+		WebSearchPricePerCall:           r.WebSearchPricePerCall.PriceUpdate,
+		SearchPricePer1k:                r.SearchPricePer1k.PriceUpdate,
+		AudioRealtimePricePerMin:        r.AudioRealtimePricePerMin.PriceUpdate,
+		AudioTTSPricePerMillionChars:    r.AudioTTSPricePerMillionChars.PriceUpdate,
+		AudioSTTPricePerHour:            r.AudioSTTPricePerHour.PriceUpdate,
+		DeepSeekSearchPricePer1k:        r.DeepSeekSearchPricePer1k.PriceUpdate,
+		DeepSeekFetchPricePer1k:         r.DeepSeekFetchPricePer1k.PriceUpdate,
+		DeepSeekModelToolBillingEnabled: r.DeepSeekModelToolBillingEnabled,
 	}
 }

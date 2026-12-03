@@ -19,7 +19,7 @@ import (
 func TestBuildOpenAIImagesResponsesRequestGIF(t *testing.T) {
 	parsed, err := upstream.ParseImageRequest("/v1/images/generations", "application/json", []byte(`{"model":"gpt-image-2.6-flare","prompt":"A looping light","output_format":"gif","frame_count":4,"frame_duration_ms":255}`))
 	require.NoError(t, err)
-	body, err := BuildOpenAIImagesResponsesRequest(parsed, parsed.Model)
+	body, err := BuildOpenAIImagesResponsesRequest(parsed, parsed.Model, ImagesResponsesMainModel)
 	require.NoError(t, err)
 	require.True(t, gjson.GetBytes(body, "stream").Bool())
 	require.Equal(t, "gif", gjson.GetBytes(body, "tools.0.output_format").String())

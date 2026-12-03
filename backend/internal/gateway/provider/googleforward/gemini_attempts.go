@@ -7,39 +7,34 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/tidwall/sjson"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	egressadapter "github.com/TokenFlux/TokenRouter/internal/egress/provider"
 	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
+	logger "github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	protocolcore "github.com/TokenFlux/TokenRouter/internal/protocol"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/bridge"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/gemini"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
-	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	gemininative "github.com/TokenFlux/TokenRouter/internal/upstream/gemini"
 	geminicli "github.com/TokenFlux/TokenRouter/internal/upstream/gemini/codeassist"
 )
 
-// gemini_attempts.go executes Gemini Messages and native actions and assembles
-// their response observations.
-// Gemini Messages and native actions use one selected-provider exchange while
-// keeping the client model and upstream model separate. Project-bearing OAuth
-// generation can request an upstream stream for a buffered client, and native
-// counting can return an estimate when the OAuth token lacks the required
-// scope.
+// gemini_attempts.go executes native Gemini actions and shared exchange retries,
+// assembling response observations and provider error classifications. Native
+// generation and counting use one selected-provider exchange while keeping the
+// client model and upstream model separate. Project-bearing OAuth generation
+// can request an upstream stream for a buffered client, and native counting can
+// return an estimate when the OAuth token lacks the required scope.
 //
 // Temporary error rules can be applied inside the retry loop before final
 // presentation. An internal response marker carries that completed decision so
@@ -55,16 +50,31 @@ import (
 const (
 	geminiMaxRetries = 5 // same-provider retry count cap
 
+	// maxRelayRetryDelay caps a relay's Retry-After wait before the next
+	// same-provider attempt; it matches the OpenAI 429 retry cap.
+	maxRelayRetryDelay = 8 * time.Second
+
 	geminiAppliedTempPolicyHeader = "X-TokenRouter-Internal-Temp-Policy-Applied" // applied temporary-policy marker
 
-	// Missing functionCall thought signatures receive this sentinel through the
-	// shared bridge so converted tool history can use the compatibility request
-	// representation.
+	// Missing functionCall thought signatures receive this sentinel through
+	// protocol/gemini so native tool history uses the compatibility marker.
 	// Protocol reference: https://ai.google.dev/gemini-api/docs/thought-signatures
-	geminiDummyThoughtSignature = "skip_thought_signature_validator"
+	geminiDummyThoughtSignature = gemini.DummyThoughtSignature
 
 	geminiCustomCodeSkippedClientMessage = "Upstream gateway error" // custom-code miss client message
 )
+
+// geminiFinalFailure carries the final classification and optional outer retry
+// signal for a failed Gemini exchange.
+type geminiFinalFailure struct {
+	policy providercore.ErrorPolicyResult // selected provider error policy
+	// googleConfigError records the raw Google project classification. Protocol
+	// callers use it only for their existing project-error diagnostic log.
+	googleConfigError bool
+	// failover is nil for terminal presentation; otherwise its headers are owned
+	// by this outcome and its initial body borrows the inspected response bytes.
+	failover *forwardcore.UpstreamFailoverError
+}
 
 // readUpstreamErrorBody returns available diagnostic bytes up to the error
 // inspection cap. Missing bodies return nil and reading errors are discarded;
@@ -111,242 +121,6 @@ func (s *Gemini) validateUpstreamBaseURL(raw string) (string, error) {
 	return normalized, nil
 }
 
-// Forward converts one selected-provider Messages request into Gemini and
-// returns separate client and wire model metadata. It resolves model attributes
-// before conversion controls and builds fresh attempt image state.
-//
-// Project-bearing OAuth can use an upstream stream for a buffered client.
-// Signature recovery retains the original Claude body for cleanup and
-// reconversion, while later policy and HTTP presentation classify the selected
-// response before output. Successful completion combines actual token usage
-// with request image-size hints and per-attempt image count selection.
-// @project-doc docs/interfaces/gemini_upstream.md#gemini_native_execution
-func (s *Gemini) Forward(ctx context.Context, output Output, provider *gatewayprovider.ExecutionProvider, body []byte) (*forwardcore.MessagesResult, error) {
-	c := &attempt{Output: output}
-
-	c.Images = 0
-	startTime := time.Now()
-
-	var req struct {
-		Model  string `json:"model"`  // client request model identifier
-		Stream bool   `json:"stream"` // client streaming response flag
-	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		return nil, fmt.Errorf("parse request: %w", err)
-	}
-	if strings.TrimSpace(req.Model) == "" {
-		return nil, fmt.Errorf("missing model")
-	}
-
-	originalModel := req.Model
-	// Resolve provider mapping before conversion capabilities and request
-	// planning so OAuth, API key, and service-account attempts send the
-	// same selected wire model.
-	mappedModel := providercore.ResolveForwardMappedModel(gatewayprovider.ExecutionRecord(provider), req.Model, provideradapter.ModelDefaults())
-
-	toolScope := session.GeminiToolScope{APIKeyID: c.APIKeyID(), ProviderID: provider.Record.ID, Model: mappedModel}
-
-	geminiReq, err := bridge.NativeConvertClaudeMessagesToGeminiGenerateContent(s.geminiToolOptions(toolScope), body)
-	if err != nil {
-		return nil, c.ClaudeError(http.StatusBadRequest, "invalid_request_error", err.Error())
-	}
-	attributes, err := gatewayprovider.ResolveModelAttributes(ctx, provider, mappedModel, s.Attributes, "gemini_generate_content")
-	if err != nil {
-		return nil, err
-	}
-	geminiReq, err = applyGeminiModelParameters(geminiReq, body, attributes, true)
-	if err != nil {
-		return nil, c.ClaudeError(http.StatusBadRequest, "invalid_request_error", err.Error())
-	}
-	originalClaudeBody := body
-
-	proxyURL := ""
-	if provider.Record.ProxyID != nil && provider.Record.Proxy != nil {
-		proxyURL = provider.Record.Proxy.URL()
-	}
-
-	requestIDHeader := "x-request-id"
-	switch provider.Record.Type {
-	case capability.ProviderTypeAPIKey, capability.ProviderTypeOAuth, capability.ProviderTypeServiceAccount:
-	default:
-		return nil, fmt.Errorf("unsupported provider type: %s", provider.Record.Type)
-	}
-	useUpstreamStream := req.Stream
-	// Project-bearing OAuth can collect upstream events for a buffered
-	// Messages client, so the request plan tracks client and upstream
-	// stream choices separately.
-	if provider.Record.Type == capability.ProviderTypeOAuth && !req.Stream && strings.TrimSpace(provider.View().GetCredential("project_id")) != "" {
-		useUpstreamStream = true
-	}
-	plan := s.geminiRequestPlan(provider, mappedModel, "", false, req.Stream, useUpstreamStream, false)
-	buildReq := func(ctx context.Context) (*http.Request, string, error) {
-		return gemininative.BuildRequest(ctx, geminiReq, plan)
-	}
-
-	options := s.geminiExchangeOptions(c, ctx, provider, mappedModel, geminiExchangeMessages, gemininative.OpenAICompatChatCompletions)
-	options.Build = buildReq
-	options.RequestIDHeader = requestIDHeader
-	options.Do = func(req *http.Request) (*http.Response, error) {
-		return s.Transport.Do(req, proxyURL, provider.Record.ID, provider.Record.Concurrency)
-	}
-	options.FilterThinking = func() []byte { return gatewayprovider.FilterThinkingBlocksForRetry(originalClaudeBody, originalModel) }
-	options.FilterTools = func() []byte {
-		return gatewayprovider.FilterSignatureSensitiveBlocksForRetry(originalClaudeBody, originalModel)
-	}
-	options.ConvertRetry = func(stripped []byte) ([]byte, error) {
-		// A provider rejected the original signature. Rebuild with the
-		// compatibility marker so the retry does not send that signature again.
-		converted, err := convertClaudeMessagesToGeminiGenerateContent(stripped)
-		if err != nil {
-			return nil, err
-		}
-		converted, err = applyGeminiModelParameters(converted, stripped, attributes, false)
-		// After signature cleanup and reconversion succeed, disable
-		// thinking when the resolved toggle permits it so recovery
-		// sends the stripped history with compatible controls.
-		if err == nil && attributes.Attributes.HasReasoningOption("toggle") {
-			converted, err = sjson.SetBytes(converted, "generationConfig.thinkingConfig", bridge.GeminiThinkingConfig{BudgetSet: true})
-		}
-		return converted, err
-	}
-	options.ReplaceBody = func(value []byte) { geminiReq = value }
-	var requestID string
-	var compatibilityResult *forwardcore.MessagesResult
-	stopped := false
-	target := &gemininative.Target{
-		ProviderID:     provider.Record.ID,
-		Model:          mappedModel,
-		Mode:           gemininative.MessagesResponse,
-		Exchange:       options,
-		Response:       s.geminiResponseAdapter(c, toolScope).Options,
-		StartedAt:      startTime,
-		UpstreamStream: useUpstreamStream,
-		OAuth:          provider.Record.Type == capability.ProviderTypeOAuth,
-		Enter:          s.Enter,
-	}
-	target.BeforeResponse = func(ctx context.Context, resp *http.Response, requestIDHeader string) (bool, error) {
-		var callbackErr error
-		compatibilityResult, callbackErr = func() (*forwardcore.MessagesResult, error) {
-			if resp.StatusCode >= 400 {
-				respBody := s.readUpstreamErrorBody(resp)
-				decision := s.applyGeminiUpstreamErrorPolicy(ctx, provider, resp.StatusCode, resp.Header, respBody, mappedModel)
-				upstreamReqID := resp.Header.Get(requestIDHeader)
-				if upstreamReqID == "" {
-					upstreamReqID = resp.Header.Get("x-goog-request-id")
-				}
-				if decision.Policy == providercore.ErrorPolicyCustomSkipped || decision.Policy == providercore.ErrorPolicyPoolBypassed {
-					if failoverErr := s.skippedErrorPolicyFailoverError(c, provider, resp.StatusCode, respBody, upstreamReqID); failoverErr != nil {
-						return nil, failoverErr
-					}
-					if decision.Policy == providercore.ErrorPolicyCustomSkipped {
-						return nil, c.GeminiCustomCodeSkippedError(provider, resp.StatusCode, upstreamReqID, respBody, func() {
-							_ = c.ClaudeError(http.StatusInternalServerError, "api_error", geminiCustomCodeSkippedClientMessage)
-						})
-					}
-					return nil, c.GeminiMappedError(provider, resp.StatusCode, upstreamReqID, respBody)
-				}
-				if decision.ShouldReturnGenericError() {
-					genericBody := []byte(`{"error":{"message":"Upstream gateway error"}}`)
-					return nil, c.GeminiMappedError(provider, http.StatusInternalServerError, upstreamReqID, genericBody)
-				}
-				msg400 := strings.ToLower(strings.TrimSpace(upstream.ExtractErrorMessage(respBody)))
-				googleConfigError := resp.StatusCode == http.StatusBadRequest && upstream.IsGoogleProjectConfigError(msg400)
-				defaultFailover := googleConfigError || s.shouldFailoverGeminiUpstreamError(resp.StatusCode)
-				if decision.ShouldFailover(gatewayprovider.ExecutionErrorPolicy(provider), resp.StatusCode, defaultFailover) {
-					upstreamMsg := strings.TrimSpace(upstream.ExtractErrorMessage(respBody))
-					upstreamMsg = logredact.SanitizeUpstreamQueries(upstreamMsg)
-					upstreamDetail := ""
-					if s.Options.Configured && s.Options.LogErrorBody {
-						maxBytes := s.Options.LogErrorBodyMaxBytes
-						if maxBytes <= 0 {
-							maxBytes = 2048
-						}
-						upstreamDetail = logredact.TruncateUTF8(string(respBody), maxBytes)
-					}
-					c.Observe(ops.OpsUpstreamErrorEvent{
-						Platform:           provider.Record.Platform,
-						ProviderID:         provider.Record.ID,
-						ProviderName:       provider.Record.Name,
-						UpstreamStatusCode: resp.StatusCode,
-						UpstreamRequestID:  upstreamReqID,
-						Kind:               "failover",
-						Message:            upstreamMsg,
-						Detail:             upstreamDetail,
-					})
-					if googleConfigError {
-						log.Printf("[Gemini] status=400 google_config_error failover=true upstream_message=%q provider=%d", upstreamMsg, provider.Record.ID)
-					}
-					return nil, &forwardcore.UpstreamFailoverError{
-						StatusCode: resp.StatusCode,
-
-						ResponseBody: respBody,
-
-						RetryableOnSameProvider: decision.RetryableOnSameProvider(gatewayprovider.ExecutionErrorPolicy(provider), resp.StatusCode),
-					}
-				}
-				return nil, c.GeminiMappedError(provider, resp.StatusCode, upstreamReqID, respBody)
-			}
-
-			requestID = resp.Header.Get(requestIDHeader)
-			if requestID == "" {
-				requestID = resp.Header.Get("x-goog-request-id")
-			}
-			if requestID != "" {
-				c.Header("x-request-id", requestID)
-			}
-
-			return nil, nil
-		}()
-		stopped = resp.StatusCode >= 400 || callbackErr != nil || compatibilityResult != nil
-		return stopped, callbackErr
-	}
-	result, executeErr := (gemininative.Executor{}).Execute(ctx, upstream.AttemptInput{
-		Protocol:      protocolcore.ProtocolAnthropicMessages,
-		Body:          body,
-		Stream:        req.Stream,
-		ResponseModel: originalModel,
-		Target:        target,
-	}, c.Sink())
-	if stopped {
-		return compatibilityResult, executeErr
-	}
-	if executeErr != nil {
-		executeErr = s.streamFailure(ctx, c, provider, result, executeErr, func(status int, body []byte) error {
-			return c.GeminiMappedError(provider, status, result.RequestID, body)
-		})
-		// Keep observations from an interrupted generation available for completion
-		// accounting even when a final protocol error has already reached the client.
-		if !result.HasUsage && !result.Served {
-			return nil, executeErr
-		}
-	}
-	requestID = result.RequestID
-	usage := &result.Usage
-
-	// Combine request size hints with the attempt observation after
-	// reading; completion uses observed image counts independently of model
-	// naming or declared output capability.
-	imageInputSize := s.extractImageInputSize(body)
-	imageSize := media.NormalizeImageSizeTier(imageInputSize)
-	imageCount := c.imageCount(originalModel, mappedModel)
-
-	return &forwardcore.MessagesResult{
-		RequestID:             requestID,
-		UpstreamHeaders:       result.UpstreamHeaders,
-		UpstreamResponseModel: result.UpstreamResponseModel,
-		Usage:                 *usage,
-		Model:                 originalModel,
-		UpstreamModel:         mappedModel,
-		Stream:                req.Stream,
-		Duration:              result.Duration,
-		Timings:               result.Timings,
-		ImageCount:            imageCount,
-		ImageSize:             imageSize,
-		ImageInputSize:        imageInputSize,
-		ClientDisconnect:      result.ClientDisconnect,
-	}, executeErr
-}
-
 // ForwardNative executes generateContent, streamGenerateContent, or countTokens
 // for a selected provider. Missing model, action, or body receives a local
 // Google error, and native part/signature cleanup precedes attribute
@@ -356,8 +130,9 @@ func (s *Gemini) Forward(ctx context.Context, output Output, provider *gatewaypr
 // client mode. Insufficient OAuth counting scope selects a local estimate with
 // empty result usage, before custom error policy handling. Other HTTP failures
 // use provider policy and protocol presentation, while successful generation
-// returns separate logical model, wire model, token usage, and image
-// observations.
+// returns separate logical model, wire model, token usage, recorded reasoning
+// effort, and image observations.
+// @project-doc docs/interfaces/gemini_upstream.md#gemini_native_execution
 func (s *Gemini) ForwardNative(ctx context.Context, output Output, provider *gatewayprovider.ExecutionProvider, originalModel string, action string, stream bool, body []byte) (*forwardcore.MessagesResult, error) {
 	c := &attempt{Output: output}
 
@@ -387,21 +162,30 @@ func (s *Gemini) ForwardNative(ctx context.Context, output Output, provider *gat
 		return nil, c.GoogleError(http.StatusNotFound, "Unsupported action: "+action)
 	}
 
-	// Supply the bridge compatibility signature for missing functionCall
-	// history before model attribute preparation, leaving existing
-	// signature values available to platform handling.
+	// Supply the protocol/gemini compatibility signature for missing
+	// functionCall history before model attribute preparation, leaving
+	// existing signature values available to platform handling.
 	body = ensureGeminiFunctionCallThoughtSignatures(body)
 
 	// Resolve the group-mapped model through provider mappings for every
 	// credential type.
-	mappedModel := providercore.ResolveForwardMappedModel(gatewayprovider.ExecutionRecord(provider), originalModel, provideradapter.ModelDefaults())
+	mappedModel := gatewayprovider.ExecutionModelPolicy(provider).UpstreamModel(ctx, originalModel)
 	attributes, err := gatewayprovider.ResolveModelAttributes(ctx, provider, mappedModel, s.Attributes, "gemini_generate_content")
 	if err != nil {
 		return nil, err
 	}
-	body, err = applyGeminiModelParameters(body, body, attributes, false)
+	body, err = applyGeminiModelParameters(body, attributes)
 	if err != nil {
 		return nil, err
+	}
+	// Capture native Gemini thinkingLevel before effort_model_mapping_strip_effort
+	// deletes the wire field so generation usage logs keep the executed effort.
+	var reasoningEffort *string
+	if action != "countTokens" {
+		reasoningEffort = requeststate.ExtractGeminiReasoningEffortFromBody(body)
+	}
+	if gatewayprovider.ExecutionModelPolicy(provider).ShouldStripWireEffort(ctx, originalModel) {
+		body = requeststate.StripWireReasoningEffort(body, protocolcore.ProtocolGeminiGenerateContent)
 	}
 
 	proxyURL := ""
@@ -426,18 +210,18 @@ func (s *Gemini) ForwardNative(ctx context.Context, output Output, provider *gat
 	default:
 		return nil, c.GoogleError(http.StatusBadGateway, "Unsupported provider type: "+provider.Record.Type)
 	}
-	plan := s.geminiRequestPlan(provider, mappedModel, upstreamAction, true, stream, useUpstreamStream, forceAIStudio)
+	plan := s.geminiRequestPlan(provider, mappedModel, upstreamAction, true, stream, useUpstreamStream, forceAIStudio, c.GetHeader)
 	buildReq := func(ctx context.Context) (*http.Request, string, error) {
 		return gemininative.BuildRequest(ctx, body, plan)
 	}
 
-	options := s.geminiExchangeOptions(c, ctx, provider, mappedModel, geminiExchangeNative, gemininative.OpenAICompatChatCompletions)
+	options := s.geminiExchangeOptions(c, provider, mappedModel)
 	options.Build = buildReq
 	options.RequestIDHeader = requestIDHeader
 	options.Do = func(req *http.Request) (*http.Response, error) {
 		return s.Transport.Do(req, proxyURL, provider.Record.ID, provider.Record.Concurrency)
 	}
-	options.CountFallback = action == "countTokens"
+	options.CountFallback = action == "countTokens" && isGoogleAccount(provider)
 	options.EstimateCount = func() int { return gemininative.EstimateGeminiCountTokens(body) }
 	var requestID string
 	var compatibilityResult *forwardcore.MessagesResult
@@ -447,7 +231,7 @@ func (s *Gemini) ForwardNative(ctx context.Context, output Output, provider *gat
 		Model:          mappedModel,
 		Mode:           gemininative.NativeResponse,
 		Exchange:       options,
-		Response:       s.geminiResponseAdapter(c, session.GeminiToolScope{}).Options,
+		Response:       s.geminiResponseAdapter(c).Options,
 		StartedAt:      startTime,
 		UpstreamStream: useUpstreamStream,
 		OAuth:          provider.Record.Type == capability.ProviderTypeOAuth,
@@ -459,9 +243,6 @@ func (s *Gemini) ForwardNative(ctx context.Context, output Output, provider *gat
 			requestID = resp.Header.Get(requestIDHeader)
 			if requestID == "" {
 				requestID = resp.Header.Get("x-goog-request-id")
-			}
-			if requestID != "" {
-				c.Header("x-request-id", requestID)
 			}
 
 			isOAuth := provider.Record.Type == capability.ProviderTypeOAuth
@@ -475,6 +256,9 @@ func (s *Gemini) ForwardNative(ctx context.Context, output Output, provider *gat
 				// upstream token observation.
 				if action == "countTokens" && isOAuth && gemininative.IsGeminiInsufficientScope(resp.Header, respBody) {
 					estimated := gemininative.EstimateGeminiCountTokens(body)
+					if requestID != "" {
+						c.Header("x-request-id", requestID)
+					}
 					c.Count(estimated)
 					return &forwardcore.MessagesResult{
 						RequestID:       requestID,
@@ -487,37 +271,15 @@ func (s *Gemini) ForwardNative(ctx context.Context, output Output, provider *gat
 					}, nil
 				}
 
-				decision := s.applyGeminiUpstreamErrorPolicy(ctx, provider, resp.StatusCode, resp.Header, respBody, mappedModel)
-				if decision.Policy == providercore.ErrorPolicyCustomSkipped || decision.Policy == providercore.ErrorPolicyPoolBypassed {
-					if failoverErr := s.skippedErrorPolicyFailoverError(c, provider, resp.StatusCode, respBody, requestID); failoverErr != nil {
-						return nil, failoverErr
+				outcome := s.buildGeminiFailureOutcome(ctx, provider, resp, respBody, mappedModel)
+				if outcome.failover != nil {
+					// Native ordinary failures expose the OAuth response object to outer
+					// failover; skipped policy keeps the original bytes for diagnostics.
+					if outcome.policy != providercore.ErrorPolicyCustomSkipped && outcome.policy != providercore.ErrorPolicyPoolBypassed {
+						outcome.failover.ResponseBody = gemininative.UnwrapIfNeeded(isOAuth, respBody)
 					}
-					if decision.Policy == providercore.ErrorPolicyCustomSkipped {
-						return nil, c.GeminiCustomCodeSkippedError(provider, resp.StatusCode, requestID, respBody, func() {
-							_ = c.GoogleError(http.StatusInternalServerError, geminiCustomCodeSkippedClientMessage)
-						})
-					}
-					return nil, c.GeminiNativeUpstreamError(provider, resp, respBody, requestID, isOAuth)
-				}
-				if decision.ShouldReturnGenericError() {
-					_ = c.GoogleError(http.StatusInternalServerError, "Upstream gateway error")
-					return nil, fmt.Errorf("gemini upstream error: %d (not in custom error codes)", resp.StatusCode)
-				}
-				msg400 := strings.ToLower(strings.TrimSpace(upstream.ExtractErrorMessage(respBody)))
-				googleConfigError := resp.StatusCode == http.StatusBadRequest && upstream.IsGoogleProjectConfigError(msg400)
-				defaultFailover := googleConfigError || s.shouldFailoverGeminiUpstreamError(resp.StatusCode)
-				if decision.ShouldFailover(gatewayprovider.ExecutionErrorPolicy(provider), resp.StatusCode, defaultFailover) {
-					evBody := gemininative.UnwrapIfNeeded(isOAuth, respBody)
-					upstreamMsg := strings.TrimSpace(upstream.ExtractErrorMessage(evBody))
-					upstreamMsg = logredact.SanitizeUpstreamQueries(upstreamMsg)
-					upstreamDetail := ""
-					if s.Options.Configured && s.Options.LogErrorBody {
-						maxBytes := s.Options.LogErrorBodyMaxBytes
-						if maxBytes <= 0 {
-							maxBytes = 2048
-						}
-						upstreamDetail = logredact.TruncateUTF8(string(evBody), maxBytes)
-					}
+					evBody := outcome.failover.ResponseBody
+					upstreamMsg := logredact.SanitizeUpstreamQueries(strings.TrimSpace(upstream.ExtractErrorMessage(evBody)))
 					c.Observe(ops.OpsUpstreamErrorEvent{
 						Platform:           provider.Record.Platform,
 						ProviderID:         provider.Record.ID,
@@ -526,20 +288,18 @@ func (s *Gemini) ForwardNative(ctx context.Context, output Output, provider *gat
 						UpstreamRequestID:  requestID,
 						Kind:               "failover",
 						Message:            upstreamMsg,
-						Detail:             upstreamDetail,
+						Detail:             s.upstreamErrorDetail(evBody),
 					})
-					if googleConfigError {
-						log.Printf("[Gemini] status=400 google_config_error failover=true upstream_message=%q provider=%d", upstreamMsg, provider.Record.ID)
+					if outcome.googleConfigError {
+						logger.LegacyPrintf("gateway.gemini", "[Gemini] status=400 google_config_error failover=true upstream_message=%q provider=%d", upstreamMsg, provider.Record.ID)
 					}
-					return nil, &forwardcore.UpstreamFailoverError{
-						StatusCode: resp.StatusCode,
-
-						ResponseBody: evBody,
-
-						RetryableOnSameProvider: decision.RetryableOnSameProvider(gatewayprovider.ExecutionErrorPolicy(provider), resp.StatusCode),
-					}
+					return nil, outcome.failover
 				}
-
+				if outcome.policy == providercore.ErrorPolicyCustomSkipped {
+					return nil, c.GeminiCustomCodeSkippedError(provider, resp.StatusCode, requestID, respBody, func() {
+						_ = c.GoogleError(http.StatusInternalServerError, geminiCustomCodeSkippedClientMessage)
+					})
+				}
 				return nil, c.GeminiNativeUpstreamError(provider, resp, respBody, requestID, isOAuth)
 			}
 
@@ -562,8 +322,6 @@ func (s *Gemini) ForwardNative(ctx context.Context, output Output, provider *gat
 		executeErr = s.streamFailure(ctx, c, provider, result, executeErr, func(status int, body []byte) error {
 			return c.GeminiNativeUpstreamError(provider, &http.Response{StatusCode: status, Header: result.UpstreamHeaders}, body, result.RequestID, false)
 		})
-		// Keep observations from an interrupted generation available for completion
-		// accounting even when a final protocol error has already reached the client.
 		if !result.HasUsage && !result.Served {
 			return nil, executeErr
 		}
@@ -597,16 +355,20 @@ func (s *Gemini) ForwardNative(ctx context.Context, output Output, provider *gat
 		Stream:                result.Stream,
 		Duration:              result.Duration,
 		Timings:               result.Timings,
+		ReasoningEffort:       reasoningEffort,
+		ClientDisconnect:      result.ClientDisconnect,
 		ImageCount:            imageCount,
 		ImageSize:             imageSize,
 		ImageInputSize:        imageInputSize,
-		ClientDisconnect:      result.ClientDisconnect,
 	}, executeErr
 }
 
 // checkErrorPolicyInLoop inspects failures before another Gemini retry and
 // returns a readable response body afterward. Success statuses and missing
-// Health return the original response unchanged.
+// Health return the original response unchanged. Providers other than Google
+// accounts also keep ordinary responses unchanged unless pool or custom-code
+// policy needs evaluation; their final shared health observer orders
+// Retry-After before temporary rules.
 //
 // For inspected failures, captured bytes replace the closed source reader and
 // headers are cloned into the replacement response. A temporary rule adds the
@@ -616,7 +378,7 @@ func (s *Gemini) ForwardNative(ctx context.Context, output Output, provider *gat
 func (s *Gemini) checkErrorPolicyInLoop(
 	ctx context.Context, provider *gatewayprovider.ExecutionProvider, resp *http.Response, mappedModel string,
 ) (matched bool, rebuilt *http.Response) {
-	if resp.StatusCode < 400 || s.Health == nil {
+	if resp.StatusCode < 400 || s.Health == nil || (!isGoogleAccount(provider) && !provider.View().IsPoolMode() && !provider.View().IsCustomErrorCodesEnabled()) {
 		return false, resp
 	}
 	// Retain the inspected prefix before closing the network reader, then
@@ -668,6 +430,53 @@ func (s *Gemini) shouldRetryGeminiUpstreamError(provider *gatewayprovider.Execut
 	}
 }
 
+// buildGeminiFailureOutcome applies final provider policy and constructs retry
+// metadata from the raw upstream response. Callers run native counting fallback
+// first and retain responsibility for request-ID headers, diagnostic events,
+// and protocol rendering. A nil failover leaves the policy result for terminal presentation.
+//
+// Pool bypass and custom-code misses use ordinary failover statuses without the
+// Google project exception, and their replay permission follows pool settings.
+// Other decisions combine project classification with provider health evidence.
+// Headers are cloned after policy consumes its internal marker; the body remains
+// borrowed so each protocol can select its existing OAuth presentation.
+func (s *Gemini) buildGeminiFailureOutcome(
+	ctx context.Context,
+	provider *gatewayprovider.ExecutionProvider,
+	resp *http.Response,
+	body []byte,
+	mappedModel string,
+) geminiFinalFailure {
+	decision := s.applyGeminiUpstreamErrorPolicy(ctx, provider, resp.StatusCode, resp.Header, body, mappedModel)
+	outcome := geminiFinalFailure{policy: decision.Policy}
+	var retryableOnSameProvider bool
+	if decision.Policy == providercore.ErrorPolicyCustomSkipped || decision.Policy == providercore.ErrorPolicyPoolBypassed {
+		// Skipped health policy retains server/authentication failover while pool
+		// configuration alone determines whether the outer handler can replay it.
+		if !s.shouldFailoverGeminiUpstreamError(resp.StatusCode) {
+			return outcome
+		}
+		retryableOnSameProvider = provider.View().IsPoolMode() && provider.View().IsPoolModeRetryableStatus(resp.StatusCode)
+	} else {
+		message := strings.ToLower(strings.TrimSpace(upstream.ExtractErrorMessage(body)))
+		outcome.googleConfigError = !usesExternalGeminiRetry(provider) && resp.StatusCode == http.StatusBadRequest && upstream.IsGoogleProjectConfigError(message)
+		defaultFailover := outcome.googleConfigError || s.shouldFailoverGeminiUpstreamError(resp.StatusCode)
+		if !decision.ShouldFailover(gatewayprovider.ExecutionErrorPolicy(provider), resp.StatusCode, defaultFailover) {
+			return outcome
+		}
+		retryableOnSameProvider = decision.RetryableOnSameProvider(gatewayprovider.ExecutionErrorPolicy(provider), resp.StatusCode)
+	}
+	outcome.failover = &forwardcore.UpstreamFailoverError{
+		Platform:                provider.Record.Platform,
+		StatusCode:              resp.StatusCode,
+		ResponseHeaders:         resp.Header.Clone(),
+		SameProviderRetryDelay:  relayRetryDelay(provider, resp.Header),
+		ResponseBody:            body,
+		RetryableOnSameProvider: retryableOnSameProvider,
+	}
+	return outcome
+}
+
 // shouldFailoverGeminiUpstreamError recognizes authentication, quota, and
 // server statuses for provider switching.
 func (s *Gemini) shouldFailoverGeminiUpstreamError(statusCode int) bool {
@@ -676,34 +485,6 @@ func (s *Gemini) shouldFailoverGeminiUpstreamError(statusCode int) bool {
 		return true
 	default:
 		return statusCode >= 500
-	}
-}
-
-// skippedErrorPolicyFailoverError returns a failover signal when the status
-// qualifies despite skipped health handling. Other statuses return nil; pool
-// mode supplies same-provider replay permission only for configured retryable
-// statuses.
-func (s *Gemini) skippedErrorPolicyFailoverError(c *attempt, provider *gatewayprovider.ExecutionProvider, statusCode int, respBody []byte, upstreamRequestID string) *forwardcore.UpstreamFailoverError {
-	if !s.shouldFailoverGeminiUpstreamError(statusCode) {
-		return nil
-	}
-	upstreamMsg := logredact.SanitizeUpstreamQueries(strings.TrimSpace(upstream.ExtractErrorMessage(respBody)))
-	c.Observe(ops.OpsUpstreamErrorEvent{
-		Platform:           provider.Record.Platform,
-		ProviderID:         provider.Record.ID,
-		ProviderName:       provider.Record.Name,
-		UpstreamStatusCode: statusCode,
-		UpstreamRequestID:  upstreamRequestID,
-		Kind:               "failover",
-		Message:            upstreamMsg,
-		Detail:             s.upstreamErrorDetail(respBody),
-	})
-	return &forwardcore.UpstreamFailoverError{
-		StatusCode: statusCode,
-
-		ResponseBody: respBody,
-
-		RetryableOnSameProvider: provider.View().IsPoolMode() && provider.View().IsPoolModeRetryableStatus(statusCode),
 	}
 }
 
@@ -784,6 +565,12 @@ func (s *Gemini) applyGeminiUpstreamErrorPolicy(
 		decision.StopScheduling = true
 		return decision
 	}
+	if !isGoogleAccount(provider) && s.Health != nil {
+		// Shared provider health owns quota and retry evidence for providers that
+		// only borrow the Gemini encoding. Return its decision directly so Google
+		// quota observation cannot write a second deadline for this attempt.
+		return s.Health.ApplyUpstreamError(ctx, gatewayprovider.ExecutionRecord(provider), gatewayprovider.HealthObservationFromContext(ctx, statusCode, headers, body, nil))
+	}
 	if s.Health != nil {
 		decision.Policy = s.Health.ApplyExplicitErrorPolicy(ctx, gatewayprovider.ExecutionRecord(provider), gatewayprovider.HealthObservationFromContext(ctx, statusCode, nil, body, []string{mappedModel}))
 		decision.StopScheduling = decision.Policy == providercore.ErrorPolicyCustomMatched || decision.Policy == providercore.ErrorPolicyTempUnscheduled
@@ -800,18 +587,10 @@ func (s *Gemini) applyGeminiUpstreamErrorPolicy(
 }
 
 // ensureGeminiFunctionCallThoughtSignatures delegates missing function-call
-// signature compatibility to the native bridge. It supplies the configured
-// sentinel while the bridge owns JSON parsing and returned byte-slice handling.
+// signature compatibility to protocol/gemini. It supplies the configured
+// sentinel while protocol/gemini owns JSON parsing and byte-slice fallback.
 func ensureGeminiFunctionCallThoughtSignatures(body []byte) []byte {
-	return bridge.NativeEnsureGeminiFunctionCallThoughtSignatures(bridge.NativeGeminiOptions{DummyThoughtSignature: geminiDummyThoughtSignature}, body)
-}
-
-// convertClaudeMessagesToGeminiGenerateContent delegates Messages conversion
-// using native Gemini bridge options. The compatibility signature is supplied
-// to the converter, and conversion errors return before an upstream request is
-// planned.
-func convertClaudeMessagesToGeminiGenerateContent(body []byte) ([]byte, error) {
-	return bridge.NativeConvertClaudeMessagesToGeminiGenerateContent(bridge.NativeGeminiOptions{DummyThoughtSignature: geminiDummyThoughtSignature}, body)
+	return gemini.NativeEnsureGeminiFunctionCallThoughtSignatures(geminiDummyThoughtSignature, body)
 }
 
 // extractImageInputSize returns the trimmed camelCase request image-size hint.
@@ -851,8 +630,55 @@ func (s *Gemini) extractImageInputSize(body []byte) string {
 // decisions.
 func (s *Gemini) observeHealth(ctx context.Context, target *gatewayprovider.ExecutionProvider, status int, headers http.Header, body []byte) {
 	record := gatewayprovider.ExecutionRecord(target)
-	updated := s.Errors.Observe(ctx, record, status, headers, body, gatewayprovider.HealthObservationFromContext(ctx, status, headers, body, nil))
+	observation := gatewayprovider.HealthObservationFromContext(ctx, status, headers, body, nil)
+	// Google quota classification applies only to Google accounts. A relay that
+	// borrows the Gemini encoding records Retry-After and administrator rules
+	// through shared provider health instead.
+	if target != nil && !isGoogleAccount(target) {
+		if s.Health != nil {
+			s.Health.ApplyUpstreamError(ctx, record, observation)
+		}
+		return
+	}
+	updated := s.Errors.Observe(ctx, record, status, headers, body, observation)
 	if target != nil && updated != nil {
 		target.Record.Credentials, target.Record.Extra = updated.Credentials, updated.Extra
 	}
+}
+
+// isGoogleAccount reports whether the target belongs to the Gemini platform,
+// whose GeminiErrorObserver owns quota and third-party API-key cooldown state.
+// A non-Gemini platform borrowing Gemini encoding uses shared provider health
+// instead.
+func isGoogleAccount(value *gatewayprovider.ExecutionProvider) bool {
+	return value.Record.Platform == capability.PlatformGemini
+}
+
+// usesExternalGeminiRetry reports whether ordinary upstream retries and
+// transport failovers belong to the outer gateway loop instead of Gemini's
+// local retry backoff. Non-Gemini relays and third-party Gemini API Keys both
+// delegate retries to the outer gateway so slow relays do not enter local
+// multi-attempt backoff and transport faults can fail over across providers.
+func usesExternalGeminiRetry(value *gatewayprovider.ExecutionProvider) bool {
+	if value == nil {
+		return false
+	}
+	return !isGoogleAccount(value) || value.View().IsGeminiThirdPartyProvider()
+}
+
+// relayRetryDelay returns the same-provider wait a relay requests through
+// Retry-After, capped at maxRelayRetryDelay so one response cannot hold a
+// pooled request open for the provider's whole cooldown. Official Google
+// accounts and responses without a future deadline return zero, keeping shared
+// retry timing.
+func relayRetryDelay(value *gatewayprovider.ExecutionProvider, headers http.Header) time.Duration {
+	if value == nil || !usesExternalGeminiRetry(value) {
+		return 0
+	}
+	now := time.Now()
+	reset := upstream.RetryAfterResetTime(headers, now)
+	if reset == nil {
+		return 0
+	}
+	return min(reset.Sub(now), maxRelayRetryDelay)
 }

@@ -440,7 +440,7 @@ func TestDescribeOpenAIToolOutputFailure_BootstrapBlockers(t *testing.T) {
 		candidate string // sampled candidate classification
 	}{
 		{"hosted search", false, false, true, "tool_history_disallowed", 1, "delegation"},
-		{"candidate null", true, false, false, "candidate_call_id_type", 0, "delegation"},
+		{"candidate null", true, false, false, "would_normalize", -1, "delegation"},
 		{"previous null", false, true, false, "previous_response_id_type", -1, "delegation"},
 		{"root blocker first", true, true, true, "previous_response_id_type", -1, "delegation"},
 		{"ready candidate", false, false, false, "would_normalize", -1, "delegation"},

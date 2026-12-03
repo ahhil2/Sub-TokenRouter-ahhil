@@ -139,7 +139,7 @@ func TestNormalizeOpenAIResponsesWebSocketCompatibilityBody_OnlyStripsOAuthField
 	oauthBody, changed, err := NormalizeOpenAIResponsesWebSocketCompatibilityBody(body, &providercore.Record{Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth}, false)
 	require.NoError(t, err)
 	require.True(t, changed)
-	require.Equal(t, "hello", gjson.GetBytes(oauthBody, "input").String())
+	require.Equal(t, "hello", gjson.GetBytes(oauthBody, "input.0.content").String())
 	for _, field := range []string{"prompt", "commands", "truncation", "stop_sequences", "chat_template_kwargs"} {
 		require.False(t, gjson.GetBytes(oauthBody, field).Exists(), field)
 	}
@@ -621,4 +621,33 @@ func TestResponsesCompatibilityRechecksLegacyFunctionSchemas(t *testing.T) {
 	require.Equal(t, "object", gjson.GetBytes(normalized, "tools.0.parameters.type").String())
 	require.False(t, gjson.GetBytes(normalized, "tools.0.parameters.properties.q.pattern").Exists())
 	require.Contains(t, gjson.GetBytes(normalized, "input").Raw, "hello")
+}
+
+// TestResponsesWebSocketOAuthStringInput covers ordinary, empty, and whitespace
+// input through provider compatibility. OAuth sends a list while API-key bodies
+// retain their shorthand, and caller-owned replay bytes remain unchanged.
+func TestResponsesWebSocketOAuthStringInput(t *testing.T) {
+	for _, input := range []string{`"hello"`, `"  hello  "`, `""`, `"   "`} {
+		body := []byte(`{"model":"gpt-5.4","input":` + input + `,"sequence":9007199254740993}`)
+		for _, credential := range []string{"oauth", "apikey"} {
+			provider := &providercore.Record{Platform: "openai", Type: credential}
+			original := string(body)
+			got, _, err := NormalizeOpenAIResponsesWebSocketCompatibilityBody(body, provider, false)
+			require.NoError(t, err)
+			require.Equal(t, original, string(body))
+			require.Equal(t, "9007199254740993", gjson.GetBytes(got, "sequence").Raw)
+			if credential == "oauth" {
+				require.True(t, gjson.GetBytes(got, "input").IsArray())
+				text := gjson.Parse(input).String()
+				if strings.TrimSpace(text) == "" {
+					require.Empty(t, gjson.GetBytes(got, "input").Array())
+				} else {
+					require.Equal(t, text, gjson.GetBytes(got, "input.0.content").String())
+					require.Equal(t, "user", gjson.GetBytes(got, "input.0.role").String())
+				}
+			} else {
+				require.Equal(t, input, gjson.GetBytes(got, "input").Raw)
+			}
+		}
+	}
 }

@@ -1,0 +1,14 @@
+data: {"id":"stream1","model":"test-model","choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_a","function":{"name":"exec_","arguments":"{\"x\":"}},{"id":"call_b","function":{"name":"get_","arguments":"{\"y\":"}}]}}]}
+
+data: {"id":"stream1","model":"test-model","choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_b","function":{"name":"weather","arguments":"2"}},{"id":"call_a","function":{"name":"command","arguments":"1"}}]}}]}
+
+data: {"id":"stream1","model":"test-model","choices":[{"index":0,"delta":{"tool_calls":[{"function":{"name":"get_weather","arguments":"}"}},{"function":{"name":"exec_command","arguments":"}"}}]}}]}
+
+data: {"id":"stream1","model":"test-model","choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_c","function":{"name":"empty_","arguments":""}}]}}]}
+
+data: {"id":"stream1","model":"test-model","choices":[{"index":0,"delta":{"tool_calls":[{"function":{"name":"args","arguments":""}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+

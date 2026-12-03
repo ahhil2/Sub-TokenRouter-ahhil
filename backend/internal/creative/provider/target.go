@@ -20,7 +20,8 @@ import (
 // OpenAIOptions binds credential, generation transport, and public image
 // download callbacks for one provider.
 type OpenAIOptions struct {
-	OAuth bool // selected OAuth image bridge
+	OAuth     bool   // selected OAuth image bridge
+	MainModel string // configured Responses carrier model
 	// BuildOAuth applies the same authenticated Responses request construction as
 	// the gateway, after creative execution has prepared the hosted image tool.
 	BuildOAuth func(context.Context, []byte, string) (*http.Request, error)

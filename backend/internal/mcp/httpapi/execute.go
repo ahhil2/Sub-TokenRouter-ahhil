@@ -66,7 +66,7 @@ func (h *Handler) call(ctx context.Context, req *mcp.CallToolRequest, readOnly b
 			return toolFailure(errors.New("supply body or file_id, not both"))
 		}
 		file, err := h.state.GetArtifact(ctx, input.FileID)
-		if err != nil || file.TokenID != token.ID || file.UserID != token.UserID || file.OperationID != op.ID || file.Download != nil {
+		if err != nil || file.Source != token.Source || file.TokenID != token.ID || file.UserID != token.UserID || file.OperationID != op.ID || file.Download != nil {
 			return toolFailure(errors.New("uploaded file is unavailable for this token and operation"))
 		}
 		input.Body = json.RawMessage(file.Data)
@@ -202,8 +202,8 @@ func callArguments(input control.Call) (map[string]any, error) {
 // original decimal representation, so adjacent integers beyond float64
 // precision cannot reuse one approval.
 //
-// Existing records must match the current owner, permission, token version,
-// and digest. Approved records also recheck any required TOTP grant;
+// Existing records must match the current authorization source, owner, permission,
+// token version, and digest. Approved records also recheck any required TOTP grant;
 // consumption remains with call after request construction and immediately
 // before dispatch.
 //
@@ -230,14 +230,14 @@ func (h *Handler) confirmation(ctx context.Context, token *identity.MCPToken, op
 	if input.ConfirmationID == "" {
 		preview := h.confirmationPreview(op.ID, arguments)
 		now := time.Now().UTC()
-		approval := &control.Approval{ID: uuid.NewString(), UserID: token.UserID, TokenID: token.ID, OperationID: op.ID, TokenVersion: version, Digest: digest, Preview: preview, StepUp: op.RequiresStepUp(arguments), State: "pending", CreatedAt: now, ExpiresAt: now.Add(confirmationTTL)}
+		approval := &control.Approval{ID: uuid.NewString(), UserID: token.UserID, TokenID: token.ID, Source: token.Source, OperationID: op.ID, TokenVersion: version, Digest: digest, Preview: preview, StepUp: op.RequiresStepUp(arguments), State: "pending", CreatedAt: now, ExpiresAt: now.Add(confirmationTTL)}
 		if err := h.state.CreateApproval(ctx, approval); err != nil {
 			return nil, errors.New("confirmation storage is unavailable")
 		}
 		return approval, nil
 	}
 	approval, err := h.state.GetApproval(ctx, input.ConfirmationID)
-	if err != nil || approval.TokenID != token.ID || approval.UserID != token.UserID || approval.OperationID != op.ID || approval.Digest != digest || approval.TokenVersion != version || !time.Now().Before(approval.ExpiresAt) {
+	if err != nil || approval.Source != token.Source || approval.TokenID != token.ID || approval.UserID != token.UserID || approval.OperationID != op.ID || approval.Digest != digest || approval.TokenVersion != version || !time.Now().Before(approval.ExpiresAt) {
 		return nil, errors.New("confirmation does not match this request or has expired")
 	}
 	if approval.State == "consumed" {
@@ -261,7 +261,8 @@ func (h *Handler) confirmation(ctx context.Context, token *identity.MCPToken, op
 // resolved target route separately for aliases. Administrator middleware
 // rechecks both the live grants and final method/path before admitting the
 // handler. Caller-controlled authentication headers are never copied into that
-// identity.
+// identity. OAuth grants and manual tokens can share a numeric identifier, so
+// the dispatch also carries the source and verified access credential.
 func (h *Handler) request(ctx context.Context, token *identity.MCPToken, operation, target *adminapi.Operation, input control.Call, approval *control.Approval) (*http.Request, error) {
 	segments := strings.Split(target.Path, "/")
 	for i, segment := range segments {
@@ -278,7 +279,7 @@ func (h *Handler) request(ctx context.Context, token *identity.MCPToken, operati
 	for name, value := range input.Query {
 		query.Set(name, value)
 	}
-	dispatch := authctx.MCPDispatch{TokenID: token.ID, OperationID: operation.ID, Method: target.Method, Route: target.Path}
+	dispatch := authctx.MCPDispatch{TokenID: token.ID, Source: token.Source, Credential: token.Credential, OperationID: operation.ID, Method: target.Method, Route: target.Path}
 	dispatch.ConfirmationSkipped = operation.Sensitive && token.SkipBrowserConfirmation && approval == nil
 	if dispatch.ConfirmationSkipped {
 		// Bind direct execution to the opt-in version just observed, so disabling
@@ -306,10 +307,10 @@ func (h *Handler) request(ctx context.Context, token *identity.MCPToken, operati
 }
 
 // newArtifact assigns a fresh identifier and ten-minute lifetime to one owned
-// file. Callers fill its bytes or streaming request and persist it
-// successfully before returning a download link.
+// file bound to its authorization source. Callers fill its bytes or streaming
+// request and persist it successfully before returning a download link.
 func (h *Handler) newArtifact(token *identity.MCPToken, operation string) *control.Artifact {
-	return &control.Artifact{ID: uuid.NewString(), UserID: token.UserID, TokenID: token.ID, OperationID: operation, ExpiresAt: time.Now().UTC().Add(artifactTTL)}
+	return &control.Artifact{ID: uuid.NewString(), UserID: token.UserID, TokenID: token.ID, Source: token.Source, OperationID: operation, ExpiresAt: time.Now().UTC().Add(artifactTTL)}
 }
 
 // artifactResult returns the browser delivery link for an already persisted

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
+	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
 // record.go calculates charges, applies settlement, and writes analysis records
@@ -17,6 +19,8 @@ import (
 // inclusive OpenAI input. They do not infer network success from the presence
 // of usage or repeat a provider attempt after a price failure.
 //
+// Preliminary funding selects captured or inferred subscription evidence before
+// balance overrides; protocol entrypoints then apply their own pricing instant.
 // Calculated user charges and provider statistics use distinct model and rate
 // choices. Financial Apply runs before WriteUsage: committed allocations replace
 // provisional funding metadata, while a settlement error retains measured counts
@@ -24,6 +28,23 @@ import (
 // is observed after that outcome and cannot cause a second funds application.
 // Direct protocol methods normalize their input result in place; Record provides
 // the ordinary snapshotting entrypoint.
+
+// preliminaryFunding holds subscription evidence and rates before time-dependent
+// pricing or transactional allocation changes the recorded funding outcome.
+type preliminaryFunding struct {
+	// subscription retains the selected captured or reader-provided evidence;
+	// final eligibility and allocation remain the responsibility of the funds transaction.
+	subscription *billing.UserSubscription
+	// baseMultiplier prices the provisional charge using the selected plan,
+	// balance override, group rate, or recorder default before peak scaling.
+	baseMultiplier float64
+	// subscriptionMultiplier and balanceMultiplier supply transaction defaults from
+	// the group or recorder. A balance override replaces balanceMultiplier only
+	// when preliminary selection produces no subscription; plan overrides affect
+	// baseMultiplier.
+	subscriptionMultiplier float64 // preliminary subscription allocation factor
+	balanceMultiplier      float64 // preliminary balance allocation factor
+}
 
 // RecordAnthropic records usage whose ordinary input and cache buckets are already
 // separate. Callers provide complete nonnil input, result, key, payer, provider,
@@ -49,7 +70,6 @@ func (s *Recorder) RecordAnthropic(ctx context.Context, input *Input, opts *Pric
 
 	// Sticky-switch billing reclassifies observed uncached input before pricing; add
 	// it to existing cache reads once and clear input so those tokens are not charged twice.
-
 	if input.ForceCacheBilling && result.Usage.InputTokens > 0 {
 		s.printf("service.gateway", "force_cache_billing: %d input_tokens → cache_read_input_tokens (provider=%d)",
 			result.Usage.InputTokens, provider.ID)
@@ -65,32 +85,17 @@ func (s *Recorder) RecordAnthropic(ctx context.Context, input *Input, opts *Pric
 		cacheTTLOverridden = (result.Usage.CacheCreation5mTokens + result.Usage.CacheCreation1hTokens) > 0
 	}
 
-	// Preliminary funding uses captured mode first: subscription rates come from
-	// the plan/group, while balance user overrides are resolved when no subscription is selected.
-	multiplier := s.defaultMultiplier
-	subscriptionMultiplier := multiplier
-	balanceMultiplier := multiplier
-	subscription = s.resolveSubscription(ctx, apiKey, subscription, user.ID, apiKey.GroupID)
-	if apiKey.GroupID != nil && apiKey.Group != nil {
-		groupDefault := apiKey.Group.RateMultiplier
-		subscriptionMultiplier = groupDefault
-		var rateErr error
-		balanceMultiplier, rateErr = s.resolveUserGroupRateMultiplier(ctx, user.ID, *apiKey.GroupID, groupDefault)
-		if rateErr != nil {
-			return rateErr
-		}
+	funding, fundingErr := s.resolvePreliminaryFunding(ctx, apiKey, subscription, user.ID)
+	if fundingErr != nil {
+		return fundingErr
 	}
-	if apiKey.GroupID != nil && apiKey.Group != nil && subscription == nil {
-		multiplier = balanceMultiplier
-	} else {
-		multiplier = ResolveUsageRateMultiplier(ctx, user.ID, apiKey.GroupID, apiKey.Group, multiplier, subscription, nil)
-	}
+	subscription = funding.subscription
 	// Prepare peak and media candidates before the final card mode is known;
 	// RatesForMode later supplies the applicable peak scale for transaction allocation.
 	// The stored user/group base remains reusable across different recording instants.
 	rateNow := s.now()
 	opts.PricingAt = rateNow
-	multiplier, imageMultiplier := ComputePeakAwareMultipliers(apiKey, multiplier, rateNow)
+	multiplier, imageMultiplier := ComputePeakAwareMultipliers(apiKey, funding.baseMultiplier, rateNow)
 
 	billingModel := ForwardResultBillingModel(result.Model, result.UpstreamModel)
 	if input.BillingModelSource == BillingModelSourceUpstream && result.UpstreamModel != "" {
@@ -135,18 +140,22 @@ func (s *Recorder) RecordAnthropic(ctx context.Context, input *Input, opts *Pric
 			// is ignored and every cache write is costed at the five-minute rate, even though
 			// the customer charge above already used the hourly split.
 			UsageTokens{
-				InputTokens:           result.Usage.InputTokens,
-				OutputTokens:          result.Usage.OutputTokens,
-				CacheCreationTokens:   result.Usage.CacheCreationInputTokens,
-				CacheReadTokens:       result.Usage.CacheReadInputTokens,
-				CacheCreation5mTokens: result.Usage.CacheCreation5mTokens,
-				CacheCreation1hTokens: result.Usage.CacheCreation1hTokens,
-				ImageOutputTokens:     result.Usage.ImageOutputTokens,
-			},
+				InputTokens:            result.Usage.InputTokens,
+				OutputTokens:           result.Usage.OutputTokens,
+				CacheCreationTokens:    result.Usage.CacheCreationInputTokens,
+				CacheCreation30mTokens: result.Usage.CacheCreation30mTokens,
+				CacheCreation12hTokens: result.Usage.CacheCreation12hTokens,
+				CacheCreation5mTokens:  result.Usage.CacheCreation5mTokens,
+				CacheCreation1hTokens:  result.Usage.CacheCreation1hTokens,
+				CacheReadTokens:        result.Usage.CacheReadInputTokens,
+				ImageOutputTokens:      result.Usage.ImageOutputTokens,
+			}, opts.PricingAt,
 		)
 	}
 
-	subscriptionMultiplier, balanceMultiplier, subscriptionMultiplierScale := RatesForMode(apiKey, cost, subscriptionMultiplier, balanceMultiplier, rateNow)
+	subscriptionMultiplier, balanceMultiplier, subscriptionMultiplierScale := RatesForMode(
+		apiKey, cost, funding.subscriptionMultiplier, funding.balanceMultiplier, rateNow,
+	)
 	// Commit or deduplicate the financial command before writing analysis, so a
 	// later log retry can reuse this row without submitting another funds operation.
 	_, billingErr := s.Apply(ctx, input.SettlementKey(), usageLog, &usageBillingParams{
@@ -211,6 +220,7 @@ func (s *Recorder) BuildRecordUsageLog(
 	requestID := input.RequestID
 	usageLog := &UsageLog{
 		Timings:               result.Timings.Clone(),
+		ProtocolConversion:    result.ProtocolConversion.Clone(),
 		UserID:                actorID(apiKey, user),
 		BillingUserID:         user.ID,
 		TeamID:                apiKey.TeamID,
@@ -235,10 +245,7 @@ func (s *Recorder) BuildRecordUsageLog(
 		UpstreamEndpoint:       OptionalTrimmedStringPtr(input.UpstreamEndpoint),
 		InputTokens:            result.Usage.InputTokens,
 		OutputTokens:           result.Usage.OutputTokens,
-		CacheCreationTokens:    result.Usage.CacheCreationInputTokens,
 		CacheReadTokens:        result.Usage.CacheReadInputTokens,
-		CacheCreation5mTokens:  result.Usage.CacheCreation5mTokens,
-		CacheCreation1hTokens:  result.Usage.CacheCreation1hTokens,
 		ImageOutputTokens:      result.Usage.ImageOutputTokens,
 		RateMultiplier:         multiplier,
 		ProviderRateMultiplier: &providerRateMultiplier,
@@ -264,6 +271,13 @@ func (s *Recorder) BuildRecordUsageLog(
 		SubscriptionID:     optionalSubscriptionID(subscription),
 		CreatedAt:          time.Now(),
 	}
+	applyCacheWriteSettlement(usageLog, UsageTokens{
+		CacheCreationTokens:    result.Usage.CacheCreationInputTokens,
+		CacheCreation5mTokens:  result.Usage.CacheCreation5mTokens,
+		CacheCreation1hTokens:  result.Usage.CacheCreation1hTokens,
+		CacheCreation30mTokens: result.Usage.CacheCreation30mTokens,
+		CacheCreation12hTokens: result.Usage.CacheCreation12hTokens,
+	}, cost, defaultCompletionCacheWriteFamily(provider, false))
 	if result.ImageCount > 0 && (cost == nil || cost.BillingMode != string(BillingModeToken)) {
 		usageLog.RateMultiplier = imageMultiplier
 	}
@@ -289,15 +303,14 @@ func (s *Recorder) BuildRecordUsageLog(
 // a nonnil eligible provider can have forbidden evidence reset before later validation.
 // Callers own the input result during normalization or use Record to snapshot it.
 //
-// Credential-parent evidence controls OAuth tier and free-Fast eligibility while
+// Credential-parent evidence identifies OAuth default-tier echoes while
 // attribution uses the executing provider. A nonzero PricingAt fixes this turn's
 // price instant; otherwise the recorder clock supplies it. Cache read and write
 // buckets are subtracted once from total input, with a zero floor for excess cache
 // counts. Missing-price errors retain a mode-tagged zero cost, whereas other price
 // errors stop before funds or analysis persistence.
 //
-// Free Fast recalculates the standard user base while retaining premium TotalCost
-// for provider statistics. Apply then resolves final funding before WriteUsage;
+// Apply allocates the effective service-tier charge before WriteUsage;
 // a settlement error writes measured work with ActualCost zero and is returned,
 // while log errors are observed after the financial result and do not resettle.
 func (s *Recorder) RecordOpenAI(ctx context.Context, input *Input) error {
@@ -308,7 +321,8 @@ func (s *Recorder) RecordOpenAI(ctx context.Context, input *Input) error {
 	if result == nil {
 		return errors.New("openai usage result is nil")
 	}
-	if s.health != nil && input.Provider != nil && (input.Provider.OpenAI || input.Provider.CNProvider) {
+	if s.health != nil && input.Provider != nil && (input.Provider.OpenAI ||
+		input.Provider.Platform == "kimi" || input.Provider.Platform == "zhipu" || input.Provider.Platform == "deepseek") {
 		s.health.ResetOpenAI403Counter(ctx, input.Provider.ID)
 	}
 	apiKey, user, provider, subscription := s.keyWithBillingSettings(ctx, input.APIKey), input.User, input.Provider, input.Subscription
@@ -326,39 +340,37 @@ func (s *Recorder) RecordOpenAI(ctx context.Context, input *Input) error {
 	s.normalizeResult(result, billingProvider, true, provider, input.RequestID)
 
 	// Cache reads and writes overlap inclusive OpenAI input; subtract both once,
-	// then floor excess cache observations at zero to prevent negative ordinary-input charges.
-	actualInputTokens := max(result.Usage.InputTokens-result.Usage.CacheReadInputTokens-result.Usage.CacheCreationInputTokens, 0)
+	// using EffectiveCacheWriteTotal when outer cache_write_tokens was omitted,
+	// then floor excess cache observations at zero to prevent negative charges.
+	effectiveCacheWrites := pricing.EffectiveCacheWriteTotal(UsageTokens{
+		CacheCreationTokens:    result.Usage.CacheCreationInputTokens,
+		CacheCreation5mTokens:  result.Usage.CacheCreation5mTokens,
+		CacheCreation1hTokens:  result.Usage.CacheCreation1hTokens,
+		CacheCreation30mTokens: result.Usage.CacheCreation30mTokens,
+		CacheCreation12hTokens: result.Usage.CacheCreation12hTokens,
+	})
+	actualInputTokens := max(result.Usage.InputTokens-result.Usage.CacheReadInputTokens-effectiveCacheWrites, 0)
 
 	tokens := UsageTokens{
-		InputTokens:          actualInputTokens,
-		ImageInputTokens:     result.Usage.ImageInputTokens,
-		ImageCacheReadTokens: result.Usage.ImageCacheReadTokens,
-		OutputTokens:         result.Usage.OutputTokens,
-		CacheCreationTokens:  result.Usage.CacheCreationInputTokens,
-		CacheReadTokens:      result.Usage.CacheReadInputTokens,
-		ImageOutputTokens:    result.Usage.ImageOutputTokens,
+		InputTokens:            actualInputTokens,
+		ImageInputTokens:       result.Usage.ImageInputTokens,
+		ImageCacheReadTokens:   result.Usage.ImageCacheReadTokens,
+		OutputTokens:           result.Usage.OutputTokens,
+		CacheCreationTokens:    result.Usage.CacheCreationInputTokens,
+		CacheCreation30mTokens: result.Usage.CacheCreation30mTokens,
+		CacheCreation12hTokens: result.Usage.CacheCreation12hTokens,
+		CacheReadTokens:        result.Usage.CacheReadInputTokens,
+		ImageOutputTokens:      result.Usage.ImageOutputTokens,
 	}
 
-	multiplier := s.defaultMultiplier
-	subscriptionMultiplier := multiplier
-	balanceMultiplier := multiplier
-	subscription = s.resolveSubscription(ctx, apiKey, subscription, user.ID, apiKey.GroupID)
-	if apiKey.GroupID != nil && apiKey.Group != nil {
-		subscriptionMultiplier = apiKey.Group.RateMultiplier
-		var rateErr error
-		balanceMultiplier, rateErr = s.resolveUserGroupRateMultiplier(ctx, user.ID, *apiKey.GroupID, apiKey.Group.RateMultiplier)
-		if rateErr != nil {
-			return rateErr
-		}
+	funding, fundingErr := s.resolvePreliminaryFunding(ctx, apiKey, subscription, user.ID)
+	if fundingErr != nil {
+		return fundingErr
 	}
-	if apiKey.GroupID != nil && apiKey.Group != nil && subscription == nil {
-		multiplier = balanceMultiplier
-	} else {
-		multiplier = ResolveUsageRateMultiplier(ctx, user.ID, apiKey.GroupID, apiKey.Group, multiplier, subscription, nil)
-	}
+	subscription = funding.subscription
 	// Keep media and tool factors at the captured base while preparing a peak
 	// candidate for token mode; the final card mode supplies transaction allocation scale.
-	baseMultiplier := multiplier
+	baseMultiplier := funding.baseMultiplier
 	rateNow := s.now()
 	if !input.PricingAt.IsZero() {
 		rateNow = input.PricingAt
@@ -370,7 +382,6 @@ func (s *Recorder) RecordOpenAI(ctx context.Context, input *Input) error {
 	var err error
 	billingModel := OpenAIUsageBillingModel(result, input.PricingUsageFields)
 	billingModels := s.models.Candidates(billingModel, result.BillingModel, input.GroupMappedModel, input.OriginalModel, result.UpstreamModel, result.Model)
-	billingModels = s.FilterCNProviderBillingModelCandidates(ctx, provider, apiKey, billingModels)
 	serviceTier := ""
 	if result.ServiceTier != nil {
 		serviceTier = strings.TrimSpace(*result.ServiceTier)
@@ -458,6 +469,7 @@ func (s *Recorder) RecordOpenAI(ctx context.Context, input *Input) error {
 
 	usageLog := &UsageLog{
 		Timings:               result.Timings.Clone(),
+		ProtocolConversion:    result.ProtocolConversion.Clone(),
 		UserID:                actorID(apiKey, user),
 		BillingUserID:         user.ID,
 		TeamID:                apiKey.TeamID,
@@ -482,7 +494,6 @@ func (s *Recorder) RecordOpenAI(ctx context.Context, input *Input) error {
 		UpstreamEndpoint:     OptionalTrimmedStringPtr(input.UpstreamEndpoint),
 		InputTokens:          actualInputTokens,
 		OutputTokens:         result.Usage.OutputTokens,
-		CacheCreationTokens:  result.Usage.CacheCreationInputTokens,
 		CacheReadTokens:      result.Usage.CacheReadInputTokens,
 		ImageInputTokens:     result.Usage.ImageInputTokens,
 		ImageCacheReadTokens: result.Usage.ImageCacheReadTokens,
@@ -495,6 +506,7 @@ func (s *Recorder) RecordOpenAI(ctx context.Context, input *Input) error {
 		ImageSizeSource:      OptionalTrimmedStringPtr(result.ImageSizeSource),
 		ImageSizeBreakdown:   result.ImageSizeBreakdown,
 	}
+	applyCacheWriteSettlement(usageLog, tokens, cost, pricing.CacheWriteFamilyOpenAI)
 	isVideoUsage := IsGrokVideoUsageResult(result, billingModels)
 	// Video identity remains in the analysis row even when a configured token card
 	// priced its measured usage; normalized duration and resolution describe the completed output.
@@ -521,6 +533,8 @@ func (s *Recorder) RecordOpenAI(ctx context.Context, input *Input) error {
 		usageLog.RateMultiplier = videoMultiplier
 	} else if result.ImageCount > 0 && (cost == nil || cost.BillingMode != string(BillingModeToken)) {
 		usageLog.RateMultiplier = imageMultiplier
+	} else if result.DeepSeekToolStandalone {
+		usageLog.RateMultiplier = baseMultiplier
 	} else {
 		usageLog.RateMultiplier = multiplier
 	}
@@ -577,10 +591,17 @@ func (s *Recorder) RecordOpenAI(ctx context.Context, input *Input) error {
 	if apiKey.GroupID != nil {
 		s.applyProviderStatsCost(ctx, usageLog,
 			provider.ID, *apiKey.GroupID, result.UpstreamModel, requestedModel, input.GroupMappedModel,
-			tokens)
+			tokens, rateNow)
+	}
+	// Standalone DeepSeek tool and Alpha Search requests have no token model card;
+	// fall back to catalog per-1K base cost when no custom provider-stats rule matched.
+	if result.DeepSeekToolStandalone && usageLog.ProviderStatsCost == nil && s.billingService != nil {
+		usageLog.ProviderStatsCost = s.billingService.DefaultDeepSeekToolBaseCost(result.DeepSeekSearchCalls, result.DeepSeekFetchCalls)
 	}
 
-	subscriptionMultiplier, balanceMultiplier, subscriptionMultiplierScale := RatesForMode(apiKey, cost, subscriptionMultiplier, balanceMultiplier, rateNow)
+	subscriptionMultiplier, balanceMultiplier, subscriptionMultiplierScale := RatesForMode(
+		apiKey, cost, funding.subscriptionMultiplier, funding.balanceMultiplier, rateNow,
+	)
 	// Financial application precedes the analysis write even for zero-cost or partial
 	// records; only an applied transaction can replace provisional allocation metadata.
 	billingErr := func() error {
@@ -613,6 +634,53 @@ func (s *Recorder) RecordOpenAI(ctx context.Context, input *Input) error {
 	return nil
 }
 
+// resolvePreliminaryFunding selects subscription evidence and the rates used
+// before peak pricing and settlement. Callers supply a nonnil captured key and
+// the payer identity after loading current billing settings.
+//
+// Funding mode first decides whether to retain, ignore, or infer a subscription.
+// A selected subscription uses its covered plan rate for the provisional charge.
+// Balance spill uses the payer identity rate, and lookup failures stop recording.
+// Allocation defaults retain group
+// rates because settlement reloads plan rates itself. Missing group evidence
+// leaves recorder defaults, and automatic eligibility errors permit balance pricing.
+func (s *Recorder) resolvePreliminaryFunding(
+	ctx context.Context,
+	key *KeySnapshot,
+	current *billing.UserSubscription,
+	userID int64,
+) (preliminaryFunding, error) {
+	defaultMultiplier := s.defaultMultiplier
+	funding := preliminaryFunding{
+		baseMultiplier:         defaultMultiplier,
+		subscriptionMultiplier: defaultMultiplier,
+		balanceMultiplier:      defaultMultiplier,
+	}
+	funding.subscription = s.resolveSubscription(ctx, key, current, userID, key.GroupID)
+	if key.GroupID != nil && key.Group != nil {
+		groupDefault := key.Group.RateMultiplier
+		funding.subscriptionMultiplier = groupDefault
+		funding.balanceMultiplier = groupDefault
+		// Subscription coverage can spill into balance, so resolve the payer's
+		// checked identity rate even when a subscription currently covers the request.
+		var err error
+		funding.balanceMultiplier, err = s.resolveUserGroupRateMultiplier(ctx, userID, *key.GroupID, groupDefault)
+		if err != nil {
+			return preliminaryFunding{}, err
+		}
+	}
+	if key.GroupID != nil && key.Group != nil && funding.subscription == nil {
+		funding.baseMultiplier = funding.balanceMultiplier
+	} else {
+		// Plan coverage can retain the recorder default when the captured group is
+		// excluded; pass no balance resolver because its eligible lookup already ran above.
+		funding.baseMultiplier = ResolveUsageRateMultiplier(
+			ctx, userID, key.GroupID, key.Group, funding.baseMultiplier, funding.subscription, nil,
+		)
+	}
+	return funding, nil
+}
+
 // RecordCyber snapshots eligible Cyber inputs and invokes ordinary completion
 // with CyberBlocked set. Missing required snapshots/result or a blank model skips
 // the call; zero measured usage can still produce a priced or zero-cost row.
@@ -635,4 +703,32 @@ func (s *Recorder) RecordCyber(ctx context.Context, in *Input) {
 	if err := s.Record(ctx, snapshot, true); err != nil {
 		s.printf("service.openai_gateway", "cyber usage record failed: request_id=%s err=%v", snapshot.RequestID, err)
 	}
+}
+
+// applyCacheWriteSettlement populates billed cache-creation buckets and
+// optional administrator anomaly metadata on usageLog. Token pricing supplies
+// its computed CacheWriteSettlement directly; unpriced or non-token paths run
+// SettleCacheWrite with zero rates so stored buckets stay partitioned.
+func applyCacheWriteSettlement(
+	usageLog *UsageLog,
+	rawTokens UsageTokens,
+	cost *CostBreakdown,
+	defaultFamily pricing.CacheWriteFamily,
+) {
+	settled := pricing.SettleCacheWrite(pricing.CacheWriteRates{}, rawTokens, defaultFamily, 0)
+	if cost != nil && cost.CacheWrite != nil {
+		settled = *cost.CacheWrite
+	}
+	usageLog.CacheCreationTokens = settled.BilledTotal
+	usageLog.CacheCreation5mTokens = settled.Billed5m
+	usageLog.CacheCreation1hTokens = settled.Billed1h
+	usageLog.CacheCreation30mTokens = nil
+	usageLog.CacheCreation12hTokens = nil
+	if settled.Billed30m != nil {
+		usageLog.CacheCreation30mTokens = new(*settled.Billed30m)
+	}
+	if settled.Billed12h != nil {
+		usageLog.CacheCreation12hTokens = new(*settled.Billed12h)
+	}
+	usageLog.CacheWriteAnomaly = usage.CloneCacheWriteAnomaly(settled.Anomaly)
 }

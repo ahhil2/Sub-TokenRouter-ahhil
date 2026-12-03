@@ -49,7 +49,7 @@ import (
 func provideCreativePrompt(public *creative.Public, settings *creative.RuntimeSettings, redisClient *redis.Client, funds *billing.Funds, settlement *billingpostgres.SettlementStore, users *identitypostgres.UserStore, keys *keypostgres.KeyStore, groups *routing.GroupAdmin, providers *providerpostgres.ProviderStore, tests *provider.TestService, generic *selection.Generic, compatible *selection.Compatible, gemini *selection.Gemini, concurrency *scheduler.ConcurrencyService, auth apikey.APIKeyAuthCacheInvalidator, cfg *config.Config, attributes *routing.ModelAttributeService) *creative.PromptExpander {
 	probe := selection.NewProbe(tests, generic, compatible, gemini)
 	probe.Attributes = attributes
-	managed := apikey.ManagedKeys{Store: creativeManagedKeys{store: keys}, Prefix: cfg.Default.APIKeyPrefix, ManagedBy: creative.CreativeManagedBy, NamePrefix: "creative-studio"}
+	managed := apikey.ManagedKeys{Store: creativeManagedKeys{store: keys}, Prefix: cfg.APIKey.Prefix, ManagedBy: creative.CreativeManagedBy, NamePrefix: "creative-studio"}
 	return &creative.PromptExpander{
 		Store: creativeredis.NewPromptStore(redisClient), Funds: funds, Config: settings.GetCreativePromptConfig,
 		Enabled: public.Enabled, MaxPromptChars: public.MaxPromptChars, HasSettlement: settlement.HasSettlement,

@@ -436,6 +436,7 @@ jobs:
     if: >-
       ${{
         !cancelled() &&
+        vars.DISCORD_RELEASE_NOTIFICATIONS == 'true' &&
         needs.update-version.result == 'success' &&
         needs.release.result == 'success' &&
         needs.sync-version-file.result == 'success'

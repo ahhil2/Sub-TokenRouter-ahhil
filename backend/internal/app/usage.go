@@ -3,6 +3,9 @@ package app
 import (
 	"context"
 	"database/sql"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -26,16 +29,18 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 	usagehttp "github.com/TokenFlux/TokenRouter/internal/usage/httpapi"
 	usagepg "github.com/TokenFlux/TokenRouter/internal/usage/postgres"
+	usageprovider "github.com/TokenFlux/TokenRouter/internal/usage/provider"
 	usageredis "github.com/TokenFlux/TokenRouter/internal/usage/rediscache"
 )
 
-// usage.go assembles usage queries, aggregation, cleanup, and dashboard
+// usage.go assembles usage queries, aggregation, cleanup, export, and dashboard
 // services with their storage dependencies.
-// Usage querying, dashboard aggregation, and cleanup share the same SQL-backed
-// store and calendar. Dashboard refresh tasks use application tracking,
-// aggregation receives singleton coordination and billing deduplication
-// archiving, while public usage reads copied Key context and separately
-// resolved billing/subscription data.
+// Usage querying, dashboard aggregation, cleanup, and keyset CSV exports share
+// the same SQL-backed store and calendar. Dashboard refresh tasks use
+// application tracking, aggregation receives singleton coordination and billing
+// deduplication archiving, export artifacts stay inside a confined local root
+// closed after worker and timer shutdown, and public usage reads copied Key
+// context with separately resolved billing/subscription data.
 
 // publicBalanceUnit adapts billing display-unit reads for the public usage
 // handler.
@@ -50,11 +55,11 @@ func (r publicBalanceUnit) GetBalanceUnitName(ctx context.Context) string {
 }
 
 // providePublicUsage binds public usage, live balance, and request funding
-// context. Its Key reader uses CopyAPIKey, while billing and subscription
-// callbacks retain the gateway context result; date handling uses the supplied
-// calendar.
-func providePublicUsage(u *usage.UsageService, k *keycore.APIKeyService, users *identity.UserService, store *settings.Store, calendar timezone.Calendar) *usagehttp.PublicUsageHandler {
-	return usagehttp.NewPublicUsageHandler(u, k, usagehttp.PublicBalanceQuery(func(ctx context.Context, id int64) (*usagehttp.PublicUserBalance, error) {
+// context. Its Key reader uses CopyAPIKey, spending windows read directly from
+// KeyUsageStore, and billing/subscription callbacks retain the gateway context
+// result; date handling uses the supplied calendar.
+func providePublicUsage(u *usage.UsageService, keyUsage *billingpg.KeyUsageStore, users *identity.UserService, store *settings.Store, calendar timezone.Calendar) *usagehttp.PublicUsageHandler {
+	return usagehttp.NewPublicUsageHandler(u, keyUsage, usagehttp.PublicBalanceQuery(func(ctx context.Context, id int64) (*usagehttp.PublicUserBalance, error) {
 		v, e := users.GetByID(ctx, id)
 		if e != nil {
 			return nil, e
@@ -76,8 +81,8 @@ func providePublicUsage(u *usage.UsageService, k *keycore.APIKeyService, users *
 
 // provideUsageOptions returns nil for missing configuration or copies usage
 // runtime inputs. It includes the supplied calendar and process logging,
-// forwarding aggregation, retention, cleanup, and dashboard values for each
-// service's interpretation.
+// forwarding aggregation, retention, cleanup, export, and dashboard values for
+// each service's interpretation.
 func provideUsageOptions(c *config.Config, calendar timezone.Calendar) *usage.Options {
 	if c == nil {
 		return nil
@@ -86,31 +91,41 @@ func provideUsageOptions(c *config.Config, calendar timezone.Calendar) *usage.Op
 		Calendar: calendar,
 		Logf:     logger.LegacyPrintf,
 		DashboardAgg: usage.DashboardAggregationConfig{
-			Enabled:         c.DashboardAgg.Enabled,
-			IntervalSeconds: c.DashboardAgg.IntervalSeconds,
-			LookbackSeconds: c.DashboardAgg.LookbackSeconds,
-			BackfillEnabled: c.DashboardAgg.BackfillEnabled,
-			BackfillMaxDays: c.DashboardAgg.BackfillMaxDays,
-			RecomputeDays:   c.DashboardAgg.RecomputeDays,
+			Enabled:         c.Usage.Aggregation.Enabled,
+			IntervalSeconds: c.Usage.Aggregation.IntervalSeconds,
+			LookbackSeconds: c.Usage.Aggregation.LookbackSeconds,
+			BackfillEnabled: c.Usage.Aggregation.BackfillEnabled,
+			BackfillMaxDays: c.Usage.Aggregation.BackfillMaxDays,
+			RecomputeDays:   c.Usage.Aggregation.RecomputeDays,
 			Retention: usage.DashboardAggregationRetentionConfig{
-				UsageLogsDays:         c.DashboardAgg.Retention.UsageLogsDays,
-				UsageBillingDedupDays: c.DashboardAgg.Retention.UsageBillingDedupDays,
-				HourlyDays:            c.DashboardAgg.Retention.HourlyDays,
-				DailyDays:             c.DashboardAgg.Retention.DailyDays,
+				UsageLogsDays:         c.Usage.Retention.LogsDays,
+				UsageBillingDedupDays: c.Usage.Retention.BillingDedupDays,
+				HourlyDays:            c.Usage.Aggregation.HourlyRetentionDays,
+				DailyDays:             c.Usage.Aggregation.DailyRetentionDays,
 			},
 		},
 		UsageCleanup: usage.UsageCleanupConfig{
-			Enabled:               c.UsageCleanup.Enabled,
-			MaxRangeDays:          c.UsageCleanup.MaxRangeDays,
-			BatchSize:             c.UsageCleanup.BatchSize,
-			WorkerIntervalSeconds: c.UsageCleanup.WorkerIntervalSeconds,
-			TaskTimeoutSeconds:    c.UsageCleanup.TaskTimeoutSeconds,
+			Enabled:               c.Usage.CleanupTasks.Enabled,
+			MaxRangeDays:          c.Usage.CleanupTasks.MaxRangeDays,
+			BatchSize:             c.Usage.CleanupTasks.BatchSize,
+			WorkerIntervalSeconds: c.Usage.CleanupTasks.WorkerIntervalSeconds,
+			TaskTimeoutSeconds:    c.Usage.CleanupTasks.TaskTimeoutSeconds,
+		},
+		UsageExport: usage.UsageExportConfig{
+			Enabled:               c.Usage.ExportTasks.Enabled,
+			RetentionHours:        c.Usage.ExportTasks.RetentionHours,
+			MaxActivePerUser:      c.Usage.ExportTasks.MaxActivePerUser,
+			MaxActivePerAdmin:     c.Usage.ExportTasks.MaxActivePerAdmin,
+			BatchSize:             c.Usage.ExportTasks.BatchSize,
+			WorkerConcurrency:     c.Usage.ExportTasks.WorkerConcurrency,
+			WorkerIntervalSeconds: c.Usage.ExportTasks.WorkerIntervalSeconds,
+			TaskTimeoutSeconds:    c.Usage.ExportTasks.TaskTimeoutSeconds,
 		},
 		Dashboard: usage.DashboardConfig{
-			Enabled:                    c.Dashboard.Enabled,
-			StatsFreshTTLSeconds:       c.Dashboard.StatsFreshTTLSeconds,
-			StatsTTLSeconds:            c.Dashboard.StatsTTLSeconds,
-			StatsRefreshTimeoutSeconds: c.Dashboard.StatsRefreshTimeoutSeconds,
+			Enabled:                    c.Usage.DashboardCache.Enabled,
+			StatsFreshTTLSeconds:       c.Usage.DashboardCache.StatsFreshTTLSeconds,
+			StatsTTLSeconds:            c.Usage.DashboardCache.StatsTTLSeconds,
+			StatsRefreshTimeoutSeconds: c.Usage.DashboardCache.StatsRefreshTimeoutSeconds,
 		},
 	}
 }
@@ -151,11 +166,66 @@ func provideUsageCleanupRepository(client *dbent.Client, db *sql.DB) usage.Usage
 	return usagepg.NewUsageCleanupRepository(client, db)
 }
 
+// provideUsageExportRepository constructs usage-export task persistence over
+// shared Ent and SQL. Missing database dependencies return a nil interface so
+// route-inventory and unconfigured fixtures observe an absent repository.
+func provideUsageExportRepository(client *dbent.Client, db *sql.DB) usage.UsageExportRepository {
+	if client == nil && db == nil {
+		return nil
+	}
+	return usagepg.NewUsageExportRepository(client, db)
+}
+
+// provideUsageExportArtifactStore opens the confined local usage-export
+// artifact directory when export tasks are enabled. Disabled or nil
+// configurations return nil without touching disk, while enabled stores
+// register descriptor closure after timing-wheel shutdown.
+func provideUsageExportArtifactStore(cfg *config.Config, manager *lifecycle.Manager) (usage.UsageExportArtifactStore, error) {
+	if cfg == nil || !cfg.Usage.ExportTasks.Enabled {
+		return nil, nil
+	}
+	store, err := usageprovider.NewLocalExportStore(resolveUsageExportDir(cfg))
+	if err != nil {
+		return nil, err
+	}
+	if manager != nil {
+		// Close the confined os.Root descriptor only after HTTP downloads, export
+		// workers, and recurring timing-wheel sweeps have stopped using it.
+		manager.Register(lifecycle.Hook{
+			Name:       "UsageExportArtifactStore",
+			StartOrder: 175,
+			StopOrder:  shutdownStageTimingWheel + 5,
+			Stop: func(context.Context) error {
+				return store.Close()
+			},
+		})
+	}
+	return store, nil
+}
+
+// resolveUsageExportDir returns the configured usage-export directory or
+// derives <DATA_DIR or storage.dir or ./data>/exports/usage when omitted.
+func resolveUsageExportDir(cfg *config.Config) string {
+	if cfg != nil {
+		if dir := strings.TrimSpace(cfg.Usage.ExportTasks.Dir); dir != "" {
+			return dir
+		}
+	}
+	base := strings.TrimSpace(os.Getenv("DATA_DIR"))
+	if base == "" && cfg != nil {
+		base = strings.TrimSpace(cfg.Storage.Dir)
+	}
+	if base == "" {
+		base = "./data"
+	}
+	return filepath.Join(base, "exports", "usage")
+}
+
 // provideUsageAggregation constructs aggregation with shared time-wheel and
 // settings dependencies. It installs singleton acquisition using Redis and
 // optional database advisory locks; the aggregation service owns recurring
 // execution and the returned release callbacks.
-func provideUsageAggregation(repo usage.DashboardAggregationRepository, wheel *timingwheel.Wheel, cache provider.CNMonitorLeader, db *sql.DB, options *usage.Options, settings *preaggregation.PreAggregationSettingsService) *usage.DashboardAggregationService {
+func provideUsageAggregation(repo usage.DashboardAggregationRepository, wheel *timingwheel.Wheel, cache provider.LeaderLocker, db *sql.DB, options *usage.Options, settings *preaggregation.PreAggregationSettingsService) *usage.DashboardAggregationService {
 	s := usage.NewDashboardAggregationService(repo, wheel, options)
 	s.SetSingletonLocker(func(ctx context.Context, key, owner string, ttl time.Duration) (func(), bool) {
 		return provider.AcquireSingletonLease(ctx, cache, databaseAdvisoryLease(db), key, owner, ttl)
@@ -168,6 +238,22 @@ func provideUsageAggregation(repo usage.DashboardAggregationRepository, wheel *t
 // aggregation coordination.
 func provideUsageCleanup(repo usage.UsageCleanupRepository, wheel *timingwheel.Wheel, agg *usage.DashboardAggregationService, options *usage.Options) *usage.UsageCleanupService {
 	return usage.NewUsageCleanupService(repo, wheel, agg, options)
+}
+
+// provideUsageExport constructs background usage CSV export workers with shared
+// task persistence, keyset log scanning, confined local storage, balance-unit
+// display settings, and timing-wheel sweeps. Nil store or wheel pointers stay
+// untyped nil interfaces so unconfigured fixtures do not receive typed-nil dependencies.
+func provideUsageExport(repo usage.UsageExportRepository, store *usagepg.Store, artifacts usage.UsageExportArtifactStore, settingsStore *settings.Store, wheel *timingwheel.Wheel, options *usage.Options) *usage.UsageExportService {
+	var rowReader usage.UsageExportRowReader
+	if store != nil {
+		rowReader = store
+	}
+	var tw usage.TimingWheel
+	if wheel != nil {
+		tw = wheel
+	}
+	return usage.NewUsageExportService(repo, rowReader, artifacts, publicBalanceUnit{settingsStore}, tw, options)
 }
 
 // provideUsageDashboard binds dashboard reads and cached refresh work to shared
@@ -186,7 +272,7 @@ func provideUsageDashboard(store *usagepg.Store, agg usage.DashboardAggregationR
 func provideUsageDashboardCache(r *redis.Client, cfg *config.Config) usage.DashboardStatsCache {
 	prefix := "tokenrouter:"
 	if cfg != nil {
-		prefix = cfg.Dashboard.KeyPrefix
+		prefix = cfg.Usage.DashboardCache.KeyPrefix
 	}
 	return usageredis.NewDashboardCache(r, prefix)
 }

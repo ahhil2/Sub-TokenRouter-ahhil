@@ -43,8 +43,8 @@ func TestExtractSSEUsagePatchSharedFieldRules(t *testing.T) {
 				require.True(t, patch.HasInputTokens)
 				require.True(t, patch.HasCacheCreationInput)
 				require.True(t, patch.HasCacheReadInput)
-				require.False(t, patch.HasOutputTokens)
-				require.Zero(t, patch.OutputTokens)
+				require.True(t, patch.HasOutputTokens)
+				require.Equal(t, 9, patch.OutputTokens)
 			} else {
 				require.False(t, patch.HasInputTokens)
 				require.False(t, patch.HasCacheCreationInput)
@@ -201,4 +201,24 @@ func BenchmarkGatewayService_ParseSSEUsage_MessageDelta(b *testing.B) {
 		usage := &protocol.TokenUsage{}
 		ParseSSEUsage(data, usage)
 	}
+}
+
+// TestParseSSEUsageRetainsInitialOutput follows an initial output observation
+// through sparse, zero, and increasing deltas. Interrupted streams retain the
+// start count, while a later positive cumulative count replaces it.
+func TestParseSSEUsageRetainsInitialOutput(t *testing.T) {
+	var usage protocol.TokenUsage
+	ParseSSEUsage(`{"type":"message_start","message":{"usage":{"input_tokens":11,"output_tokens":7}}}`, &usage)
+	require.Equal(t, 7, usage.OutputTokens)
+	for _, delta := range []string{
+		`{"type":"message_delta","usage":{"input_tokens":13}}`,
+		`{"type":"message_delta","usage":{"output_tokens":0}}`,
+		`{"type":"message_stop"}`,
+	} {
+		ParseSSEUsage(delta, &usage)
+		require.Equal(t, 7, usage.OutputTokens)
+	}
+	ParseSSEUsage(`{"type":"message_delta","usage":{"output_tokens":19}}`, &usage)
+	require.Equal(t, 19, usage.OutputTokens)
+	require.Equal(t, 13, usage.InputTokens)
 }

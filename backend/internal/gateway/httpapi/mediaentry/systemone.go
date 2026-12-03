@@ -21,6 +21,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/moderation"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/openai"
+	wire "github.com/TokenFlux/TokenRouter/internal/protocol/systemone"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/server/clientip"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
@@ -84,11 +85,11 @@ func (p mediaHTTPAdapter) ModerateSystemOne(c *gin.Context, log *zap.Logger, mod
 	return true
 }
 
-// Select captures a Jev execution candidate under the current Key group and
+// Select captures a SystemOne execution candidate under the current Key group and
 // exclusions. An absent selection/provider yields a zero snapshot with its
 // error; a valid candidate updates request Ops identity before returning.
 func (p *systemOneRun) Select(ctx context.Context, excluded map[int64]struct{}) (provider.ProviderSnapshot, error) {
-	selection, _, err := p.h.bindings.Common.Selection.SelectProviderWithSchedulerForCapability(ctx, p.key.GroupID, "", "", p.input.Model, excluded, egress.OpenAIUpstreamTransportHTTPSSE, "", false, false, provider.PlatformJev)
+	selection, _, err := p.h.bindings.Common.Selection.SelectProviderWithSchedulerForCapability(ctx, p.key.GroupID, "", "", p.input.Model, excluded, egress.OpenAIUpstreamTransportHTTPSSE, "", false, false, "")
 	p.selection = selection
 	if selection == nil || selection.Provider == nil {
 		return provider.ProviderSnapshot{}, err
@@ -121,7 +122,16 @@ func (p *systemOneRun) Forward(ctx context.Context) systemone.Outcome {
 	}
 	body := p.input.Body
 	if p.input.Mapping.Mapped {
-		body = p.h.bindings.Common.Forward.ReplaceModelInBody(body, p.input.Mapping.MappedModel)
+		var err error
+		var contentType string
+		body, contentType, err = wire.ReplaceRequestModel(body, p.c.GetHeader("Content-Type"), p.input.Mapping.MappedModel)
+		if err != nil {
+			gatewayhttp.WriteSystemOneError(p.c, http.StatusBadRequest, "invalid_request_error", "", "", err.Error())
+			return systemone.Outcome{Err: err}
+		}
+		// The protocol rewriter preserves multipart boundaries. Publish its paired
+		// content type so the attempt parser interprets the rewritten envelope correctly.
+		p.c.Request.Header.Set("Content-Type", contentType)
 	}
 	result, err := p.h.bindings.Platform.SystemOne(ctx, p.c, p.selection.Provider, body)
 	outcome := systemone.Outcome{Result: result, Err: err}
@@ -202,7 +212,7 @@ func (p *systemOneRun) MissingUsage(_ context.Context, result upstream.AttemptRe
 	value := p.selection.Provider.Record
 	p.log.Warn("systemone.usage_invalid", zap.Int64("provider_id", value.ID), zap.String("upstream_request_id", result.RequestID))
 	gatewayhttp.AppendOpsUpstreamError(p.c, ops.OpsUpstreamErrorEvent{
-		Platform:           provider.PlatformJev,
+		Platform:           value.Platform,
 		ProviderID:         value.ID,
 		ProviderName:       value.Name,
 		UpstreamStatusCode: http.StatusOK,
@@ -219,11 +229,18 @@ func (p *systemOneRun) Switch() {
 }
 
 // End presents a final error only while the request is active and response
-// unwritten. Typed failover uses Jev exhausted-error rules; selection business
-// errors have precedence, and missing selection receives a local
+// unwritten. Client disconnections mark 499 via FailoverClientGone without
+// writing a body; typed failover uses Jev exhausted-error rules, selection
+// business errors have precedence, and missing selection receives a local
 // provider-unavailable response.
 func (p *systemOneRun) End(err error) {
-	if err == nil || p.c.Writer.Written() || p.c.Request.Context().Err() != nil {
+	if err == nil || p.c.Writer.Written() {
+		return
+	}
+	// Mark canceled unwritten requests with 499 so access logs and Ops capture
+	// observe client disconnect consistently across protocols.
+	if gatewayhttp.FailoverClientGone(p.c) {
+		p.log.Info("systemone.client_disconnected", zap.Error(err))
 		return
 	}
 	if failure, ok := errors.AsType[*forward.UpstreamFailoverError](err); ok {

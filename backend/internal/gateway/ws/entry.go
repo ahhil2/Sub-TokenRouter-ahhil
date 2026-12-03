@@ -14,11 +14,14 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/modeltrace"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	"github.com/TokenFlux/TokenRouter/internal/moderation"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/requestcontext"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
@@ -29,12 +32,14 @@ import (
 // classified retry of the same logical request and is released after that
 // request finishes.
 //
-// RunEntry performs first-frame prompt, model, moderation, funding, and
-// isolation checks before selecting a provider. Execution hooks reacquire
-// later-turn resources, reauthenticate after user admission, preserve risk
-// evidence by turn, and capture completion before background submission. A lost
-// Key lease triggers an internal session abort that also reaches HTTP bridge
-// work detached from ordinary client cancellation. Provider replacement retains
+// RunEntry performs first-frame prompt, model, moderation, funding, session
+// isolation, and continuation ownership checks before selecting a provider.
+// Execution hooks reacquire later-turn resources, reauthenticate after user
+// admission, validate external continuation references while admitting
+// response IDs completed on the current connection, preserve risk evidence by
+// turn, and capture completion before background submission. A lost Key lease
+// triggers an internal session abort that also reaches HTTP bridge work
+// detached from ordinary client cancellation. Provider replacement retains
 // request-record identity and requires a safe current-turn payload after a
 // later failure; local policy and preemption exits keep their distinct close
 // and health-reporting behavior.
@@ -45,10 +50,13 @@ import (
 // authenticating and reading the first client frame.
 //
 // Initial checks precede provider execution. The first turn owns user, Key, and
-// provider reservations; later turns reauthenticate after user acquisition and
-// reacquire their own slots. Classified provider retries retain the Key
-// reservation and logical child request identity, release the old provider
-// slot, and obey switch and OAuth-429 budgets. AfterTurn releases resources and
+// provider reservations, and verifies same-group response ownership for any
+// supplied previous_response_id; later turns reauthenticate after user
+// acquisition, reacquire their own slots, and verify ownership when a supplied
+// previous_response_id was not produced on this connection. Classified provider
+// retries retain the Key reservation and logical child request identity,
+// release the old provider slot, and obey switch and OAuth-429 budgets.
+// AfterTurn records completed connection response IDs, releases resources, and
 // captures accounting or risk outcomes, skipping normal submission for local
 // warmup. Later-turn failover requires a self-contained retry payload so
 // replacement cannot repeat the initial request.
@@ -62,10 +70,19 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 	apiKey, subject, reqLog := in.Key, in.Subject, p.Logger()
 	clientLifecycleCtx, firstTurnStartedAt := in.ClientLifecycleContext, in.FirstTurnStartedAt
 	var err error
+	if err = wirejson.ValidateRequestObject(firstMessage); err != nil {
+		p.Close(1008, "invalid JSON payload")
+		return
+	}
 	// Apply user replacements before model parsing and moderation, then rewrite
 	// additional tool models with Key rules so session hashing sees the same
 	// accepted first request.
 	firstMessage = p.Prompt(ctx, firstMessage)
+	if in.Codex {
+		// Repair official Codex orphan context while leaving actor-controlled
+		// notification records to the configured notification converter.
+		firstMessage, _ = requeststate.NormalizeCodexStandaloneOutputs(firstMessage)
+	}
 	firstMessage, err = modeltrace.RewriteAPIKeyAdditionalModels(firstMessage, apiKey.ModelMapping)
 	if err != nil {
 		p.Close(1008, "invalid websocket tool model")
@@ -148,6 +165,25 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 		return
 	}
 
+	// Preview the admitted group's OpenAI reasoning effort policy before planning
+	// without mutating firstMessage so initial provider selection sees downgraded
+	// or mapped efforts while downstream normalization still preserves requested
+	// effort capture and over-limit close behavior.
+	effortPreview := firstMessage
+	if apiKey.Group != nil && (apiKey.Group.MaxReasoningEffort != "" || len(apiKey.Group.ReasoningEffortMappings) > 0) {
+		if updated, changed, policyErr := requeststate.ApplyOpenAIReasoningEffortPolicyForModel(
+			firstMessage,
+			apiKey.Group.MaxReasoningEffort,
+			apiKey.Group.ReasoningEffortMappings,
+			apiKey.Group.MaxReasoningEffortOverLimit,
+			reqModel,
+		); policyErr == nil && changed {
+			effortPreview = updated
+		}
+	}
+	// Capture first-turn reasoning effort before planning so provider
+	// effort_model_mapping rules participate in initial selection and routing.
+	ctx = requeststate.WithRoutingReasoningEffort(ctx, requeststate.ExtractRoutingReasoningEffort(effortPreview, protocol.ProtocolResponsesWebSocket))
 	// Save the group mapping before detecting image intent, so group-level model
 	// eligibility decides the permission check rather than a later provider alias.
 	ctx, groupMappingWS := p.Plan(ctx, reqModel)
@@ -273,6 +309,31 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 		EntryFallbackSeed(subject.UserID, apiKey.ID, apiKey.GroupID),
 	)
 	var cyberBlockedThisConn atomic.Bool
+	// Dedicated passthrough relays read client frames while upstream turn
+	// completion callbacks record finished response IDs. Synchronize the
+	// connection-owned response set so later turns on the same authenticated
+	// socket can continue their own warmups and completions without racing.
+	var connOwnedResponsesMu sync.RWMutex
+	connOwnedResponses := make(map[string]struct{}, 4)
+	recordConnOwnedResponse := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		connOwnedResponsesMu.Lock()
+		connOwnedResponses[id] = struct{}{}
+		connOwnedResponsesMu.Unlock()
+	}
+	isConnOwnedResponse := func(id string) bool {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return false
+		}
+		connOwnedResponsesMu.RLock()
+		_, ok := connOwnedResponses[id]
+		connOwnedResponsesMu.RUnlock()
+		return ok
+	}
 	explicitSessionHash := p.ExplicitHash(firstMessage)
 	if explicitSessionHash != "" {
 		if err := p.Isolate(ctx, "openai", explicitSessionHash); err != nil {
@@ -286,6 +347,15 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 		if err := p.Isolate(ctx, "openai_previous_response", previousResponseHash); err != nil {
 			p.IsolationError(ctx, err)
 			p.Close(1008, p.IsolationReason(err))
+			return
+		}
+		owned, ownershipErr := p.ValidateOwner(ctx, previousResponseID)
+		if ownershipErr != nil {
+			reqLog.Warn("openai.websocket_previous_response_owner_lookup_failed", EntryError(ownershipErr))
+		}
+		if !owned {
+			reqLog.Warn("openai.websocket_request_validation_failed", EntryString("reason", "previous_response_owner_mismatch"))
+			p.Close(1008, "previous_response_id is not available for this user")
 			return
 		}
 	}
@@ -495,6 +565,7 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 					requestedModel = clientReqModel
 				}
 				turnCtx, redirectedModel := p.Redirect(attemptRecords.context(ctx, turn), requestedModel)
+				turnCtx = requeststate.WithRoutingReasoningEffort(turnCtx, requeststate.ExtractRoutingReasoningEffort(payload, protocol.ProtocolResponsesWebSocket))
 				// Build this turn's route plan after Key redirection, so image intent and
 				// selected-provider eligibility use the current group model while the
 				// client identifier remains separate.
@@ -530,8 +601,8 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 				if turn == 1 {
 					return payload, nil
 				}
-				if !gjson.ValidBytes(payload) {
-					return payload, p.CloseError(1008, "invalid websocket request payload", errors.New("invalid json"))
+				if err := wirejson.ValidateRequestObject(payload); err != nil {
+					return payload, p.CloseError(1008, "invalid websocket request payload", err)
 				}
 				rewrittenPayload, rewriteErr := modeltrace.RewriteAPIKeyAdditionalModels(payload, apiKey.ModelMapping)
 				if rewriteErr != nil {
@@ -554,10 +625,25 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 					return payload, p.CloseError(1008, decision.Message, nil)
 				}
 				if payloadPreviousResponseID != "" {
+					if p.ClassifyPrevious(payloadPreviousResponseID) == "message_id" {
+						return payload, p.CloseError(1008, "previous_response_id must be a response.id (resp_*), not a message id", nil)
+					}
 					previousResponseHash := entrySeedHash(payloadPreviousResponseID)
 					if err := p.Isolate(ctx, "openai_previous_response", previousResponseHash); err != nil {
 						p.IsolationError(ctx, err)
 						return payload, p.CloseError(1008, p.IsolationReason(err), err)
+					}
+					// Responses produced earlier on this socket already belong to its
+					// authenticated user; check shared group ownership for any external ID.
+					if !isConnOwnedResponse(payloadPreviousResponseID) {
+						owned, ownershipErr := p.ValidateOwner(ctx, payloadPreviousResponseID)
+						if ownershipErr != nil {
+							reqLog.Warn("openai.websocket_previous_response_owner_lookup_failed", EntryError(ownershipErr))
+						}
+						if !owned {
+							reqLog.Warn("openai.websocket_request_validation_failed", EntryString("reason", "previous_response_owner_mismatch"))
+							return payload, p.CloseError(1008, "previous_response_id is not available for this user", nil)
+						}
 					}
 				}
 				if explicitHash := p.ExplicitHash(payload); explicitHash != "" {
@@ -633,6 +719,9 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 				turn := capture.Turn
 				result := capture.Result
 				turnErr := capture.Err
+				if turnErr == nil && result != nil {
+					recordConnOwnedResponse(result.RequestID)
+				}
 				// Record retry classification before releasing the Key reservation: a
 				// failed attempt that can select another provider retains the same logical
 				// turn identity and allowance.
@@ -646,6 +735,7 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 					turnClientModel = clientReqModel
 				}
 				turnCtx, turnModel := p.Redirect(requestCtx, turnClientModel)
+				turnCtx = requeststate.WithRoutingReasoningEffort(turnCtx, requeststate.ExtractRoutingReasoningEffort(capture.RequestBody, protocol.ProtocolResponsesWebSocket))
 				// Resolve completion from this turn's client model and request context, so
 				// its group billing source and redirect trace do not borrow another turn's
 				// mapped identity.

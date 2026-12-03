@@ -3,8 +3,11 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/png"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +20,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/audit"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/bstats"
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	"github.com/TokenFlux/TokenRouter/internal/creative"
 	creativehttp "github.com/TokenFlux/TokenRouter/internal/creative/httpapi"
@@ -40,8 +44,9 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/site"
 )
 
-// Combined settings HTTP must distinguish omitted fields, explicit clearing,
-// validation rejection, write failure, and committed data whose later
+// settings_composite_runtime_test.go verifies combined settings HTTP updates
+// with omitted fields, explicit clearing, validation rejection, write failure,
+// and committed data whose later
 // application fails. These scenarios inspect stored strings, response values,
 // reader order, notification timing, and security transitions across
 // module-owned settings with controlled failure fixtures.
@@ -148,7 +153,7 @@ func TestSettingsResponseFieldsAndPaymentErrors(t *testing.T) {
 			for _, method := range []string{http.MethodGet, http.MethodPut} {
 				t.Run(method, func(t *testing.T) {
 					repo := &settingHandlerRepoStub{values: map[string]string{}}
-					options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
+					options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
 					base, ok := options.Settings.(*composite.Runtime)
 					require.True(t, ok)
 					authDefaults, err := base.GetAuthSourceDefaultSettings(context.Background())
@@ -404,15 +409,15 @@ func (s *settingsResponseMonitoring) SetMonitoringEnabled(bool) {}
 func newCompositeSettingsHTTPFixture(repo settingscore.Repository, cfg *config.Config) (settingshttp.HandlerOptions, *settingscore.Store) {
 	store := settingscore.New(repo)
 	oauth := provideOAuthSettings(store, cfg)
-	grants := identity.NewGrantSettings(store, identity.GrantSettingsOptions{DefaultBalance: cfg.Default.UserBalance, DefaultConcurrency: cfg.Default.UserConcurrency})
+	grants := identity.NewGrantSettings(store, identity.GrantSettingsOptions{DefaultBalance: cfg.UserDefaults.Balance, DefaultConcurrency: cfg.UserDefaults.Concurrency})
 	gatewayRuntime := provideGatewaySettings(store)
 	rules := provideGatewayAdminRules()
 	defaults := provideSchedulerAdminDefaults(cfg)
 	forwarded := provideForwardedSettings(store, cfg)
 	read := composite.ReadOptions{
 		OAuth: oauth, Gateway: *rules, Scheduler: *defaults,
-		DefaultBalance:     func() float64 { return cfg.Default.UserBalance },
-		DefaultConcurrency: func() int { return cfg.Default.UserConcurrency },
+		DefaultBalance:     func() float64 { return cfg.UserDefaults.Balance },
+		DefaultConcurrency: func() int { return cfg.UserDefaults.Concurrency },
 		Forwarded: func() runtimeconfig.ForwardedInput {
 			value := cfg.ForwardedClientIPSettings()
 			return runtimeconfig.ForwardedInput{APIKeyACLTrustForwardedIP: value.TrustForwardedIP, ForwardedClientIPHeaders: value.Headers}
@@ -429,8 +434,8 @@ func newCompositeSettingsHTTPFixture(repo settingscore.Repository, cfg *config.C
 		}},
 		{Module: "site", Apply: func(context.Context, *composite.Snapshot) error { store.NotifyUpdated(); return nil }},
 	}
-	source := composite.NewRuntime(store, read, prepare, grants, gatewayRuntime, cfg.Totp.EncryptionKeyConfigured, applications)
-	participants := staticSettingsParticipants(&paymentcore.Runtime{}, grants, defaults, rules)
+	source := composite.NewRuntime(store, read, prepare, grants, gatewayRuntime, cfg.Security.SecretEncryptionKeyConfigured, applications)
+	participants := staticSettingsParticipants(&paymentcore.Runtime{}, grants, nil, defaults, rules)
 	// Retain payment field preparation while disabling provider refresh for the
 	// fixture, so combined persistence and response tests do not need configured payment-channel instances.
 	participants[len(participants)-1] = paymentcore.SettingsParticipant(nil)
@@ -439,11 +444,11 @@ func newCompositeSettingsHTTPFixture(repo settingscore.Repository, cfg *config.C
 }
 
 // TestSettingsFieldOwnership enumerates static participants and the flattened
-// update request type. It checks unique ownership, all 287 request fields are
+// update request type. It checks unique ownership, all 292 request fields are
 // represented, and no participant declares an extra field outside that request.
 func TestSettingsFieldOwnership(t *testing.T) {
 	defaults := scheduler.DefaultAdminSettingsDefaults()
-	participants := staticSettingsParticipants(&paymentcore.Runtime{}, nil, &defaults, provideGatewayAdminRules())
+	participants := staticSettingsParticipants(&paymentcore.Runtime{}, nil, nil, &defaults, provideGatewayAdminRules())
 	_, err := settingscore.NewRegistry(participants...)
 	require.NoError(t, err)
 	owners := map[string]string{}
@@ -472,7 +477,7 @@ func TestSettingsFieldOwnership(t *testing.T) {
 		delete(owners, name)
 		count++
 	}
-	require.Equal(t, 287, count, "HTTP 字段变化需要同步字段登记")
+	require.Equal(t, 292, count, "HTTP 字段变化需要同步字段登记")
 	require.Empty(t, owners, "参与者不应声明不存在的输入字段")
 }
 
@@ -512,7 +517,7 @@ func (r *settingAtomicRepo) GetAll(ctx context.Context) (map[string]string, erro
 // write, and all three stored values from that accepted update.
 func TestSettingsCombinedUpdateCommitsOnce(t *testing.T) {
 	repo := &settingAtomicRepo{settingHandlerRepoStub: &settingHandlerRepoStub{values: map[string]string{site.SettingKeySiteName: "before"}}}
-	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
+	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
 	payment := paymentcore.NewConfigService(nil, repo, nil, nil, paymentcore.ConfigurationRuntime{})
 	options.Payment = payment
 	h := settingshttp.NewHandler(options)
@@ -532,7 +537,7 @@ func TestSettingsCombinedWriteAndApplyErrors(t *testing.T) {
 	for _, scenario := range []string{"write", "apply"} {
 		t.Run(scenario, func(t *testing.T) {
 			repo := &settingAtomicRepo{settingHandlerRepoStub: &settingHandlerRepoStub{values: map[string]string{site.SettingKeySiteName: "before"}}, failWrite: scenario == "write", failApply: scenario == "apply"}
-			options, store := newCompositeSettingsHTTPFixture(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
+			options, store := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
 			h := settingshttp.NewHandler(options)
 			notified := false
 			store.Subscribe(func() { notified = true })
@@ -619,7 +624,7 @@ func TestSettingHandler_GetSettings_InjectsAuthSourceDefaults(t *testing.T) {
 			identity.SettingKeyForceEmailOnThirdPartySignup:        "true",
 		},
 	}
-	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
+	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
 	handler := settingshttp.NewHandler(options)
 
 	rec := httptest.NewRecorder()
@@ -659,7 +664,7 @@ func TestSettingHandler_UpdateSettings_PreservesOmittedAuthSourceDefaults(t *tes
 			identity.SettingKeyForceEmailOnThirdPartySignup:           "true",
 		},
 	}
-	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
+	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
 	handler := settingshttp.NewHandler(options)
 
 	body := map[string]any{
@@ -707,7 +712,7 @@ func TestSettingHandler_UpdateSettings_AcceptsMarkdownCustomMenuURL(t *testing.T
 	} {
 		t.Run(test.id, func(t *testing.T) {
 			repo := &settingHandlerRepoStub{values: map[string]string{promotion.SettingKeyPromoCodeEnabled: "true"}}
-			options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
+			options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
 			handler := settingshttp.NewHandler(options)
 			body := map[string]any{
 				"promo_code_enabled": true,
@@ -744,7 +749,7 @@ func TestSettingHandler_UpdateSettings_RejectsEmptyMarkdownCustomMenuSlug(t *tes
 			promotion.SettingKeyPromoCodeEnabled: "true",
 		},
 	}
-	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
+	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
 	handler := settingshttp.NewHandler(options)
 
 	body := map[string]any{
@@ -785,7 +790,7 @@ func TestSettingHandler_UpdateSettings_PersistsPaymentVisibleMethodsAndAdvancedS
 			ops.SettingKeyOpsAdvancedSettings:    `{"data_retention":{"cleanup_enabled":true,"cleanup_schedule":"0 4 * * *","error_log_retention_days":12,"minute_metrics_retention_days":8,"hourly_metrics_retention_days":30},"aggregation":{"aggregation_enabled":true},"openai_provider_quota_auto_pause":{"default_threshold_5h":0.6,"default_threshold_7d":0.7},"ignore_count_tokens_errors":true,"ignore_context_canceled":true,"ignore_no_available_providers":false,"ignore_invalid_api_key_errors":false,"ignore_insufficient_balance_errors":true,"display_openai_token_stats":false,"display_alert_events":true,"auto_refresh_enabled":false,"auto_refresh_interval_seconds":30}`,
 		},
 	}
-	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
+	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
 	paymentConfigService := paymentcore.NewConfigService(nil, repo, nil, nil, paymentcore.ConfigurationRuntime{})
 	options.Payment = paymentConfigService
 	handler := settingshttp.NewHandler(options)
@@ -854,7 +859,7 @@ func TestSettingHandler_UpdateSettings_PreservesLegacyBlankPaymentVisibleMethodS
 			paymentcore.SettingPaymentVisibleMethodWxpaySource:   "",
 		},
 	}
-	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
+	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
 	handler := settingshttp.NewHandler(options)
 
 	body := map[string]any{
@@ -902,7 +907,7 @@ func TestSettingHandler_UpdateSettings_PersistsExplicitFalseOIDCCompatibilityFla
 			identity.SettingKeyOIDCConnectClockSkewSeconds:    "120",
 		},
 	}
-	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
+	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
 	handler := settingshttp.NewHandler(options)
 
 	body := map[string]any{
@@ -964,8 +969,8 @@ func TestSettingHandler_UpdateSettings_DoesNotSolidifyImplicitOIDCSecurityDefaul
 		},
 	}
 	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{
-		Default: config.DefaultConfig{UserConcurrency: 5},
-		OIDC: config.OIDCConnectConfig{
+		UserDefaults: config.UserDefaultsConfig{Concurrency: 5},
+		Auth: config.AuthConfig{OAuth: config.OAuthProvidersConfig{OIDC: config.OIDCConnectConfig{
 			Enabled:             true,
 			ProviderName:        "OIDC",
 			ClientID:            "oidc-client",
@@ -983,7 +988,7 @@ func TestSettingHandler_UpdateSettings_DoesNotSolidifyImplicitOIDCSecurityDefaul
 			ValidateIDToken:     true,
 			AllowedSigningAlgs:  "RS256",
 			ClockSkewSeconds:    120,
-		},
+		}}},
 	})
 	handler := settingshttp.NewHandler(options)
 
@@ -1016,7 +1021,7 @@ func TestSettingHandler_UpdateSettings_RejectsInvalidPaymentVisibleMethodSource(
 			promotion.SettingKeyPromoCodeEnabled: "true",
 		},
 	}
-	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
+	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
 	handler := settingshttp.NewHandler(options)
 
 	body := map[string]any{
@@ -1052,7 +1057,7 @@ func TestSettingHandler_UpdateSettings_DoesNotPersistPartialSystemSettingsWhenAu
 		},
 		err: errors.New("write auth source defaults failed"),
 	}
-	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
+	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
 	handler := settingshttp.NewHandler(options)
 
 	body := map[string]any{
@@ -1118,7 +1123,7 @@ func TestDiffSettings_IncludesAuthSourceDefaultsAndForceEmail(t *testing.T) {
 // settings and fixture defaults.
 func newDingTalkSettingsHandler() (*settingshttp.Handler, *settingHandlerRepoStub) {
 	repo := &settingHandlerRepoStub{values: map[string]string{}}
-	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
+	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
 	handler := settingshttp.NewHandler(options)
 	return handler, repo
 }
@@ -1648,7 +1653,7 @@ func TestUpdateSettingsRejectsInvalidCreativeWorkerCount(t *testing.T) {
 // fixture operation.
 func TestUpdateSettingsNormalizesGeminiInpaintBeforeSave(t *testing.T) {
 	repo := &settingHandlerRepoStub{values: map[string]string{}}
-	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
+	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
 	options.Creative = &creativeModelCandidateReaderStub{sanitizeGemini: true}
 	h := settingshttp.NewHandler(options)
 
@@ -1904,7 +1909,7 @@ func newStepUpSwitchTestHandler(t *testing.T, stored map[string]string) (*settin
 	t.Helper()
 
 	repo := &settingHandlerRepoStub{values: stored}
-	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
+	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
 	return settingshttp.NewHandler(options), repo
 }
 
@@ -2143,7 +2148,7 @@ func TestUpdateSettingsForwardedClientIPHeadersOmittedPreservesAndEmptyClears(t 
 // unrelated setting. It checks trust stays false and both storage and published
 // configuration are normalized to disabled trust with an empty list.
 func TestUpdateSettingsMalformedForwardedClientIPHeadersRemainFailClosedWhenOmitted(t *testing.T) {
-	cfg := &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}}
+	cfg := &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}}
 	repo := &settingHandlerRepoStub{values: map[string]string{
 		runtimeconfig.SettingKeyAPIKeyACLTrustForwardedIP: "true",
 		runtimeconfig.SettingKeyForwardedClientIPHeaders:  `{"not":"an array"}`,
@@ -2266,4 +2271,67 @@ func TestUpdateSettingsRegistrationInterval(t *testing.T) {
 			require.JSONEq(t, tc.hours, string(response.Data[identity.SettingKeyRegistrationIPIntervalHours]))
 		})
 	}
+}
+
+// TestSettingsBStatsDefaultsAndPartialUpdates exercises legacy settings without
+// metrics keys and later explicit opt-out changes. Readback preserves omitted
+// controls, and attempts to supply an internal UUID cannot overwrite its storage.
+func TestSettingsBStatsDefaultsAndPartialUpdates(t *testing.T) {
+	id := "fe5233bb-2ed6-4a60-99da-45b42c6c29ec"
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{bstats.SettingKeyServerUUID: id})
+	rec := doUpdateSettings(t, h, map[string]any{}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"bstats_enabled":true`)
+	require.Contains(t, rec.Body.String(), `"bstats_log_errors":false`)
+	require.Contains(t, rec.Body.String(), `"bstats_log_sent_data":false`)
+	require.Contains(t, rec.Body.String(), `"bstats_log_response_status_text":false`)
+	require.NotContains(t, rec.Body.String(), id)
+	require.NotContains(t, rec.Body.String(), bstats.SettingKeyServerUUID)
+	rec = doUpdateSettings(t, h, map[string]any{
+		"bstats_enabled":                  false,
+		"bstats_log_errors":               true,
+		"bstats_log_sent_data":            true,
+		"bstats_log_response_status_text": true,
+		"bstats_server_uuid":              "forged",
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, id, repo.values[bstats.SettingKeyServerUUID])
+	rec = doUpdateSettings(t, h, map[string]any{"bstats_log_errors": false}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "false", repo.values[bstats.SettingKeyEnabled])
+	require.Equal(t, "false", repo.values[bstats.SettingKeyLogErrors])
+	require.Equal(t, "true", repo.values[bstats.SettingKeyLogSentData])
+	require.Equal(t, "true", repo.values[bstats.SettingKeyLogResponseStatusText])
+}
+
+// TestSettingsCoverAtomicSave publishes an uploaded cover through the real combined handler.
+// Failed persistence preserves the previous bytes and descriptor; omission keeps them, while clearing removes both in one committed update.
+func TestSettingsCoverAtomicSave(t *testing.T) {
+	var imageBytes bytes.Buffer
+	require.NoError(t, png.Encode(&imageBytes, image.NewRGBA(image.Rect(0, 0, 2, 3))))
+	upload := "data:image/png;base64," + base64.StdEncoding.EncodeToString(imageBytes.Bytes())
+	repo := &settingAtomicRepo{settingHandlerRepoStub: &settingHandlerRepoStub{values: map[string]string{}}}
+	options, store := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
+	handler := settingshttp.NewHandler(options)
+	response := doUpdateSettings(t, handler, map[string]any{"site_share_image": upload}, nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Equal(t, upload, repo.values[site.SettingKeySiteShareImage])
+	require.Equal(t, 2, site.ReadShareImageMetadata(repo.values[site.SettingKeySiteShareImageMeta]).Width)
+	metadata := repo.values[site.SettingKeySiteShareImageMeta]
+	notified := false
+	store.Subscribe(func() { notified = true })
+	repo.failWrite = true
+	response = doUpdateSettings(t, handler, map[string]any{"site_share_image": ""}, nil)
+	require.Equal(t, http.StatusInternalServerError, response.Code)
+	require.False(t, notified)
+	require.Equal(t, upload, repo.values[site.SettingKeySiteShareImage])
+	require.Equal(t, metadata, repo.values[site.SettingKeySiteShareImageMeta])
+	repo.failWrite = false
+	response = doUpdateSettings(t, handler, map[string]any{"site_name": "Another name"}, nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Equal(t, upload, repo.values[site.SettingKeySiteShareImage])
+	response = doUpdateSettings(t, handler, map[string]any{"site_share_image": ""}, nil)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Empty(t, repo.values[site.SettingKeySiteShareImage])
+	require.Empty(t, site.ReadShareImageMetadata(repo.values[site.SettingKeySiteShareImageMeta]).Hash)
 }

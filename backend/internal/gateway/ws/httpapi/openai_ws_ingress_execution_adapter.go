@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
@@ -16,6 +17,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	gatewayws "github.com/TokenFlux/TokenRouter/internal/gateway/ws"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
@@ -167,7 +169,7 @@ func (s *OpenAIWebSocketExecutor) executeWSIngressAdapter(
 	state := &gatewayws.IngressState{TurnState: strings.TrimSpace(c.GetHeader(openAIWSTurnStateHeader))}
 
 	normalizer := &gatewayws.RequestNormalizer{State: state, Options: gatewayws.NormalizeOptions{
-		ProviderID: provider.Record.ID, OAuth: provider.View().IsOpenAIOAuth(), ForceHTTPBridge: forceHTTPBridge,
+		ProviderID: provider.Record.ID, OAuth: provider.View().IsOpenAIOAuth(), Codex: isCodexCLI, ForceHTTPBridge: forceHTTPBridge,
 		NormalizeClientNotifications: func(body []byte) ([]byte, error) {
 			return s.NormalizeClientNotifications(c, body, ResolveOpenAIWSClientReadLimitBytes(s.Options))
 		},
@@ -179,10 +181,26 @@ func (s *OpenAIWebSocketExecutor) executeWSIngressAdapter(
 		return normalizer.Normalize(ctx, raw, replace, turn)
 	}
 
+	var boundResponsesMu sync.Mutex
+	boundResponses := make(map[string]struct{}, 4)
 	writeClientMessage := func(message []byte) error {
 		writeCtx, cancel := newOpenAIWSDownstreamWriteContext(ctx, hooks, s.openAIWSWriteTimeout())
 		defer cancel()
 		message = gatewayhttp.RestoreCodexToolNamesFromContext(c, message)
+		// Publish provider affinity and user ownership before the client receives a
+		// response.id event, preventing an immediate follow-up HTTP or WS continuation
+		// from racing post-turn bookkeeping.
+		if _, respID, _ := protocolopenai.ParseWSEventEnvelope(message); respID != "" {
+			boundResponsesMu.Lock()
+			_, alreadyBound := boundResponses[respID]
+			if !alreadyBound {
+				boundResponses[respID] = struct{}{}
+			}
+			boundResponsesMu.Unlock()
+			if !alreadyBound {
+				s.bindOpenAIWSResponseIdentity(ctx, c, provider, respID)
+			}
+		}
 		return clientConn.Write(writeCtx, coderws.MessageText, message)
 	}
 
@@ -293,13 +311,11 @@ func (s *OpenAIWebSocketExecutor) executeWSIngressAdapter(
 		return nil
 	}
 
-	acquireTurnLease := func(options gatewayws.IngressAcquireOptions) (*openaiws.WSConnLease, error) {
-		turn := options.Turn
-		forcePreferredConn := options.ForcePreferredConn
+	acquireTurnLease := func(turn int, preferred string, forcePreferredConn bool, forceNewConn bool, allowRecovery bool) (*openaiws.WSConnLease, error) {
 		req := openaiws.CloneWSAcquireRequest(baseAcquireReq)
-		req.PreferredConnID = strings.TrimSpace(options.PreferredConnID)
+		req.PreferredConnID = strings.TrimSpace(preferred)
 		req.ForcePreferredConn = forcePreferredConn
-		req.ForceNewConn = options.ForceNewConn
+		req.ForceNewConn = forceNewConn && !forcePreferredConn
 		// Freeze one deadline across reuse, queue wakeups and dialing for this lease;
 		// later turns can take a newer Options snapshot before starting another acquire.
 		acquireTimeout := s.openAIWSAcquireTimeout()
@@ -309,11 +325,11 @@ func (s *OpenAIWebSocketExecutor) executeWSIngressAdapter(
 		var dialErr *openai.WSDialError
 		// Return a distinct task-invalid marker before ordinary dial policy so the
 		// core can use its single identity repair and retry this acquisition.
-		if acquireErr != nil && s.Requests.Identity.UsesAgentIdentity(ctx, provider) && errors.As(acquireErr, &dialErr) && openai.IsAgentTaskInvalidWSDialError(dialErr) && options.AllowRecovery {
+		if acquireErr != nil && s.Requests.Identity.UsesAgentIdentity(ctx, provider) && errors.As(acquireErr, &dialErr) && openai.IsAgentTaskInvalidWSDialError(dialErr) && allowRecovery {
 			return nil, &gatewayws.AcquireRecoveryError{Err: acquireErr}
 		}
 		if acquireErr != nil {
-			canonicalModel := gatewayprovider.ExecutionModelPolicy(provider).CanonicalSchedulingModel(state.OriginalModel)
+			canonicalModel := gatewayprovider.ExecutionModelPolicy(provider).WithContext(ctx).CanonicalSchedulingModel(state.OriginalModel)
 			errorDecision := s.handleOpenAIWSDialTransientFailure(ctx, provider, canonicalModel, acquireErr)
 			dialStatus, dialClass, dialCloseStatus, dialCloseReason, dialRespServer, dialRespVia, dialRespCFRay, dialRespReqID := gatewayprovider.SummarizeOpenAIWSDialError(acquireErr)
 			gatewayprovider.LogOpenAIWSModeInfo(
@@ -324,7 +340,7 @@ func (s *OpenAIWebSocketExecutor) executeWSIngressAdapter(
 				dialCloseStatus, gatewayprovider.TruncateOpenAIWSLogValue(dialCloseReason, gatewayprovider.OpenAIWSHeaderValueMaxLen), dialRespServer,
 				dialRespVia,
 				dialRespCFRay,
-				dialRespReqID, gatewayprovider.TruncateOpenAIWSLogValue(acquireErr.Error(), gatewayprovider.OpenAIWSLogValueMaxLen), gatewayprovider.TruncateOpenAIWSLogValue(options.PreferredConnID, gatewayprovider.OpenAIWSIDValueMaxLen), forcePreferredConn,
+				dialRespReqID, gatewayprovider.TruncateOpenAIWSLogValue(acquireErr.Error(), gatewayprovider.OpenAIWSLogValueMaxLen), gatewayprovider.TruncateOpenAIWSLogValue(preferred, gatewayprovider.OpenAIWSIDValueMaxLen), forcePreferredConn,
 				wsHost,
 				wsPath,
 				provider.Record.ProxyID != nil && provider.Record.Proxy != nil,
@@ -385,7 +401,7 @@ func (s *OpenAIWebSocketExecutor) executeWSIngressAdapter(
 			provider.Record.ID,
 			turn, gatewayprovider.TruncateOpenAIWSLogValue(connID, gatewayprovider.OpenAIWSIDValueMaxLen), lease.Reused(),
 			lease.ConnPickDuration().Milliseconds(),
-			lease.QueueWaitDuration().Milliseconds(), gatewayprovider.TruncateOpenAIWSLogValue(options.PreferredConnID, gatewayprovider.OpenAIWSIDValueMaxLen),
+			lease.QueueWaitDuration().Milliseconds(), gatewayprovider.TruncateOpenAIWSLogValue(preferred, gatewayprovider.OpenAIWSIDValueMaxLen),
 		)
 		return lease, nil
 	}
@@ -409,7 +425,21 @@ func (s *OpenAIWebSocketExecutor) executeWSIngressAdapter(
 			if hooks != nil && hooks.ContextForTurn != nil {
 				ctx = hooks.ContextForTurn(turn)
 			}
-			result, err := s.proxyOpenAIWSHTTPBridgeTurn(ctx, c, provider, token, body, len(body), input.OriginalModel, input.RoutingModel, input.ImageBillingModel, input.ImageSizeTier, input.ImageInputSize, identity, turn, writeClientMessage, tlsRouterMatch)
+			result, err := s.proxyOpenAIWSHTTPBridgeTurn(ctx, c, wsHTTPBridgeTurnInput{
+				Provider:          provider,
+				Token:             token,
+				Payload:           body,
+				PayloadBytes:      len(body),
+				OriginalModel:     input.OriginalModel,
+				RoutingModel:      input.RoutingModel,
+				ImageBillingModel: input.ImageBillingModel,
+				ImageSizeTier:     input.ImageSizeTier,
+				ImageInputSize:    input.ImageInputSize,
+				GrokCacheIdentity: identity,
+				Turn:              turn,
+				WriteClient:       writeClientMessage,
+				RouterMatch:       []egress.TLSFingerprintRouterMatchResult{tlsRouterMatch},
+			})
 			return gatewayprovider.ProjectWSResult(result), err
 		},
 		SetStateFn: func(turnState, sessionHash string) {
@@ -424,15 +454,27 @@ func (s *OpenAIWebSocketExecutor) executeWSIngressAdapter(
 		RecoverAcquireFn: func(ctx context.Context) error {
 			return s.Requests.Identity.Recover(ctx, provider, provider.View().GetCredential("task_id"))
 		},
-		AcquireFn: func(options gatewayws.IngressAcquireOptions) (gatewayws.ConnLease, error) {
-			lease, err := acquireTurnLease(options)
+		AcquireFn: func(turn int, preferred string, force bool, forceNew bool, allowRecovery bool) (gatewayws.ConnLease, error) {
+			lease, err := acquireTurnLease(turn, preferred, force, forceNew, allowRecovery)
 			if err != nil || lease == nil {
 				return nil, err
 			}
 			return &wsIngressLease{lease}, nil
 		},
 		RelayFn: func(turn int, lease gatewayws.ConnLease, input gatewayws.ClientPayload) (*gatewayws.ForwardResult, error) {
-			streamPort := &wsStreamAdapter{wsPassthroughAdapter: &wsPassthroughAdapter{service: s, request: c, provider: provider, hooks: hooks}, state: state, groupID: groupID, writeClient: writeClientMessage}
+			turnCtx := ctx
+			if hooks != nil && hooks.ContextForTurn != nil {
+				if resolved := hooks.ContextForTurn(turn); resolved != nil {
+					turnCtx = resolved
+				}
+			}
+			streamPort := &wsStreamAdapter{
+				wsPassthroughAdapter: &wsPassthroughAdapter{service: s, request: c, provider: provider, hooks: hooks},
+				state:                state,
+				groupID:              groupID,
+				turnEffort:           requeststate.ExtractRoutingReasoningEffort(input.PayloadRaw, protocol.ProtocolResponsesWebSocket),
+				writeClient:          writeClientMessage,
+			}
 			var streamHooks *gatewayws.StreamHooks
 			if hooks != nil {
 				streamHooks = &gatewayws.StreamHooks{OnUpstreamError: hooks.OnUpstreamError}
@@ -443,7 +485,7 @@ func (s *OpenAIWebSocketExecutor) executeWSIngressAdapter(
 			if !ok {
 				panic("unexpected websocket ingress lease type")
 			}
-			return gatewayws.RelayTurn(ctx, streamPort, typedLease, input, turn, gatewayws.StreamOptions{ProviderID: provider.Record.ID, WriteTimeout: s.openAIWSWriteTimeout(), ReadTimeout: s.openAIWSReadTimeout(), PreviousRecovery: s.openAIWSIngressPreviousResponseRecoveryEnabled(), Debug: debugEnabled}, streamHooks)
+			return gatewayws.RelayTurn(turnCtx, streamPort, typedLease, input, turn, gatewayws.StreamOptions{ProviderID: provider.Record.ID, WriteTimeout: s.openAIWSWriteTimeout(), ReadTimeout: s.openAIWSReadTimeout(), PreviousRecovery: s.openAIWSIngressPreviousResponseRecoveryEnabled(), Debug: debugEnabled}, streamHooks)
 		},
 
 		PinFn:       func(id int64, conn string) bool { return pool.PinConn(id, conn) },

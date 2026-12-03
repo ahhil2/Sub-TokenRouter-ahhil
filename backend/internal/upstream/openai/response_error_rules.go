@@ -153,7 +153,7 @@ func OpenAIStreamAddedEventStartsClientOutput(payload []byte, eventType string) 
 // initiate a retry itself.
 func OpenAIStreamDataStartsClientOutput(data, eventType string) bool {
 	trimmed := strings.TrimSpace(data)
-	if trimmed == "" {
+	if upstream.IsSSEHeartbeatEvent(eventType, trimmed) {
 		return false
 	}
 	switch strings.TrimSpace(eventType) {
@@ -735,6 +735,31 @@ func ExtractOpenAISSEErrorMessage(payload []byte) string {
 	return logredact.SanitizeUpstreamQueries(strings.TrimSpace(upstream.ExtractErrorMessage(payload)))
 }
 
+// StripOpenAISafetyReviewForClient removes private safety-review details from
+// error objects before client delivery. Callers observe the original payload for
+// internal policy decisions first, then publish this copy. Malformed JSON passes
+// through for the caller's protocol error handling, and ordinary error codes and
+// messages retain their values. Parsed paths also match escaped member names.
+func StripOpenAISafetyReviewForClient(payload []byte) ([]byte, bool) {
+	if !gjson.ValidBytes(payload) {
+		return payload, false
+	}
+	updated := payload
+	for _, path := range []string{"response.error.misalignment", "error.misalignment"} {
+		if !gjson.GetBytes(updated, path).Exists() {
+			continue
+		}
+		next, err := sjson.DeleteBytes(updated, path)
+		if err != nil {
+			// A failed deletion must not publish the private review body. The
+			// generic error keeps the client failure visible without that content.
+			return []byte(`{"type":"error","error":{"code":"upstream_error","message":"Upstream response failed"}}`), true
+		}
+		updated = next
+	}
+	return updated, !bytes.Equal(updated, payload)
+}
+
 // SanitizeOpenAIResponseFailedEventForClient prepares a valid failed or
 // bare-error payload for delivery after upstream evidence has been observed.
 // Other types and invalid JSON return unchanged. Capacity codes are rewritten
@@ -752,7 +777,7 @@ func SanitizeOpenAIResponseFailedEventForClient(payload []byte, eventType string
 	if (!isFailedEvent && eventType != "error") || len(payload) == 0 || !gjson.ValidBytes(payload) {
 		return payload, false
 	}
-	updated := payload
+	updated, _ := StripOpenAISafetyReviewForClient(payload)
 	// Apply capacity-code delivery policy to both error representations before
 	// trimming failed-response echoes, since upstream can send both frames for the same failure.
 	if rewritten, changed := SanitizeOpenAICapacityShedErrorCodeForClient(updated); changed {

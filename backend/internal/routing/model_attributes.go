@@ -12,6 +12,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
+	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
@@ -39,16 +40,20 @@ var (
 	ErrAttributeConfigConflict = apperror.Conflict("ATTRIBUTE_CONFIG_CONFLICT", "configuration name or group association already exists")
 )
 
-// ModelAttributeRule supplies overrides for final upstream models and matching
-// route selectors.
+// ModelAttributeRule supplies overrides or references for final upstream models
+// and matching route selectors.
 type ModelAttributeRule struct {
+	// ReferenceModel borrows the target's effective attributes in this profile.
+	// Empty retains field overrides; populated references require empty Attributes.
+	ReferenceModel string `json:"reference_model,omitempty"`
+
 	// ID connects display-name localization to the same rule during edits.
 	// EnsureModelRuleIDs fills missing IDs; Save retains submitted IDs and rejects
 	// duplicates within a profile.
 	ID string `json:"id"`
 	// Models matches final upstream identities, including expanded resource
 	// spellings. Exact matches precede wildcard rules; same-kind selection follows
-	// the match method's candidate and saved rule order.
+	// matchRule's candidate and saved rule order.
 	Models []string `json:"models"`
 	// administrator attribute override values
 	Attributes modelcatalog.Attributes `json:"attributes"`
@@ -127,11 +132,11 @@ type ModelAttributeCatalog struct {
 	Index func() (modelcatalog.Index, ModelAttributeSnapshot)
 	// View supplies a retained catalogue publication for resolution. NewSession
 	// invokes it once so provider retries use the same metadata version.
-	View     func() modelcatalog.View
+	View     func() modelrules.View
 	Snapshot func() ModelAttributeSnapshot // administrative entry snapshot reader
 	// Lookup supplies attribute values when View is absent during resolution.
-	// Production uses View to retain publication consistency and apply platform
-	// and adapter rules.
+	// Both readers feed the same resolution path. Production pins a complete
+	// publication through View so retries retain identical catalog metadata.
 	Lookup func(string) modelcatalog.Attributes
 	Update func() error // administrative catalogue refresh operation
 	// Candidates returns the function that expands equivalent model identities
@@ -194,6 +199,9 @@ type ModelAttributeService struct {
 // covers both previous and new group memberships; a failed save leaves
 // invalidation unperformed.
 func (s *ModelAttributeService) Save(ctx context.Context, config *ModelAttributeConfig) error {
+	if err := config.ValidateReferences(); err != nil {
+		return err
+	}
 	config.Name = strings.TrimSpace(config.Name)
 	// Bound profile names by Unicode characters before persisting administrator
 	// text.
@@ -403,10 +411,10 @@ func (s *ModelAttributeService) ResolveGroups(ctx context.Context, groups map[in
 // Localization is resolved per route before modelcatalog.Common combines known
 // limits and shared capabilities. The result records route differences and
 // searchable translated text under each client request identity.
-func (s *ModelAttributeService) resolveModels(view modelcatalog.View, config *ModelAttributeConfig, models []RequestableModel, language string) map[string]EffectiveModelAttributes {
+func (s *ModelAttributeService) resolveModels(view modelrules.View, config *ModelAttributeConfig, models []RequestableModel, language string) map[string]EffectiveModelAttributes {
 	candidates := s.identityCandidates()
 	result := map[string]EffectiveModelAttributes{}
-	resolvedTargets := make(map[modelcatalog.TargetKey]modelcatalog.Attributes)
+	resolvedTargets := make(map[modelrules.TargetKey]modelcatalog.Attributes)
 	for _, model := range models {
 		resolved := s.resolveModelRoutes(view, config, model, language, candidates, resolvedTargets)
 		attrs, different := modelcatalog.Common(resolved.values)
@@ -424,7 +432,7 @@ func (s *ModelAttributeService) resolveModels(view modelcatalog.View, config *Mo
 // from upstream names or the request ID. Protocol buckets reference these same
 // localized values so their summaries cannot observe a different metadata version
 // or apply a different administrator override from the overall model summary.
-func (s *ModelAttributeService) resolveModelRoutes(view modelcatalog.View, config *ModelAttributeConfig, model RequestableModel, language string, candidates func(string) []string, resolvedTargets map[modelcatalog.TargetKey]modelcatalog.Attributes) resolvedModelAttributes {
+func (s *ModelAttributeService) resolveModelRoutes(view modelrules.View, config *ModelAttributeConfig, model RequestableModel, language string, candidates func(string) []string, resolvedTargets map[modelrules.TargetKey]modelcatalog.Attributes) resolvedModelAttributes {
 	routes := model.AttributeTargets
 	// Older callers can supply model names without route metadata. Derive
 	// name-only targets so those display queries still resolve their configured
@@ -438,13 +446,13 @@ func (s *ModelAttributeService) resolveModelRoutes(view modelcatalog.View, confi
 			names = []string{model.ID}
 		}
 		for _, name := range names {
-			routes = append(routes, modelcatalog.Target{Model: name})
+			routes = append(routes, modelrules.Target{Model: name})
 		}
 	}
 	resolved := resolvedModelAttributes{byProtocol: map[capability.ProtocolID][]modelcatalog.Attributes{}}
 	var searchTerms []string
 	var resolution *locale.Resolution
-	seen := make(map[modelcatalog.TargetKey]bool)
+	seen := make(map[modelrules.TargetKey]bool)
 	for _, target := range routes {
 		key := target.Key()
 		if seen[key] {
@@ -480,18 +488,17 @@ func (s *ModelAttributeService) resolveModelRoutes(view modelcatalog.View, confi
 	return resolved
 }
 
-// match returns the first applicable rule's attributes for a model and optional
-// first target. It checks the normalized model and supplied identity candidates
-// for exact matches before considering configured trailing-star rules.
+// matchRule selects the first applicable rule for a model and optional route.
+// It checks the normalized model and expanded resource identities for exact
+// matches before considering configured trailing-star rules. The complete rule
+// retains both field overrides and its optional reference target.
 //
-// Exact matching traverses candidate names before configuration order, so the
-// supplied full identity can win over an expanded identity. Wildcard matching
-// instead traverses rules in saved order and accepts the first matching prefix
-// across the candidate names. Route selectors apply in both phases, and
-// unmatched input returns empty attributes for inheritance. Returned rule
-// values can share the profile's pointers.
-func (c *ModelAttributeConfig) match(model string, expand func(string) []string, targets ...modelcatalog.Target) modelcatalog.Attributes {
-	var target modelcatalog.Target
+// Exact matching traverses candidate names before configuration order, allowing
+// the supplied full identity to win over an expanded identity. Wildcard matching
+// traverses rules in saved order and accepts the first matching prefix across
+// candidate names. Route selectors apply in both phases; unmatched models return nil.
+func (c *ModelAttributeConfig) matchRule(model string, expand func(string) []string, targets ...modelrules.Target) *ModelAttributeRule {
+	var target modelrules.Target
 	if len(targets) > 0 {
 		target = targets[0]
 	}
@@ -506,7 +513,7 @@ func (c *ModelAttributeConfig) match(model string, expand func(string) []string,
 			}
 			for _, pattern := range rule.Models {
 				if strings.EqualFold(pattern, name) {
-					return rule.Attributes
+					return &rule
 				}
 			}
 		}
@@ -521,12 +528,12 @@ func (c *ModelAttributeConfig) match(model string, expand func(string) []string,
 			}
 			for _, name := range names {
 				if strings.HasPrefix(strings.ToLower(name), strings.ToLower(strings.TrimSuffix(pattern, "*"))) {
-					return rule.Attributes
+					return &rule
 				}
 			}
 		}
 	}
-	return modelcatalog.Attributes{}
+	return nil
 }
 
 // EnsureModelRuleIDs fills absent rule identifiers from model patterns and

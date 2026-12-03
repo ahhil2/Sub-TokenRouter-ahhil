@@ -1486,7 +1486,7 @@ func TestNormalizeOpenAIResponsesImageOnlyModel_BuildsImageToolRequest(t *testin
 		"output_format": "png",
 	}
 
-	modified := openai.NormalizeOpenAIResponsesImageOnlyModel(reqBody, true)
+	modified := openai.NormalizeOpenAIResponsesImageOnlyModel(reqBody, true, openai.ImagesResponsesMainModel)
 	require.True(t, modified)
 	require.Equal(t, openai.ImagesResponsesMainModel, reqBody["model"])
 	require.Equal(t, "draw a cat", reqBody["input"])
@@ -1527,7 +1527,7 @@ func TestNormalizeOpenAIResponsesImageOnlyModel_PreservesExistingImageTool(t *te
 		"tool_choice": "auto",
 	}
 
-	modified := openai.NormalizeOpenAIResponsesImageOnlyModel(reqBody, true)
+	modified := openai.NormalizeOpenAIResponsesImageOnlyModel(reqBody, true, openai.ImagesResponsesMainModel)
 	require.True(t, modified)
 	require.Equal(t, openai.ImagesResponsesMainModel, reqBody["model"])
 	require.Equal(t, "auto", reqBody["tool_choice"])
@@ -2367,4 +2367,30 @@ func TestApplyCodexClientMetadata(t *testing.T) {
 	cm3, _ := body3["client_metadata"].(map[string]any)
 	require.Equal(t, "t", cm3["x-codex-turn-metadata"])
 	require.Equal(t, "dev-xyz", cm3["x-codex-installation-id"])
+}
+
+// TestAppendOpenAICompatClaudeCodeTodoGuardBytes_LosslessAndIdempotent injects
+// the Claude Code todo guard into raw Responses JSON bytes carrying unknown
+// fields and 64-bit integer values. Injection places the guard after leading
+// developer messages without losing extensions and skips duplicate insertion.
+func TestAppendOpenAICompatClaudeCodeTodoGuardBytes_LosslessAndIdempotent(t *testing.T) {
+	raw := []byte(`{` +
+		`"model":"gpt-5.4",` +
+		`"custom_ext":{"seq":9007199254740993},` +
+		`"input":[` +
+		`{"type":"message","role":"developer","content":"initial instructions","item_ext":9007199254740993},` +
+		`{"type":"message","role":"user","content":"track tasks"}` +
+		`]` +
+		`}`)
+
+	injected, changed := AppendOpenAICompatClaudeCodeTodoGuardBytes(raw)
+	require.True(t, changed)
+	require.Contains(t, string(injected), OpenAICompatClaudeCodeTodoGuardMarker)
+	require.Contains(t, string(injected), `"custom_ext":{"seq":9007199254740993}`)
+	require.Contains(t, string(injected), `"item_ext":9007199254740993`)
+	require.True(t, IsOpenAICompatMessagesBridgeBody(injected))
+
+	second, secondChanged := AppendOpenAICompatClaudeCodeTodoGuardBytes(injected)
+	require.False(t, secondChanged)
+	require.Equal(t, injected, second)
 }

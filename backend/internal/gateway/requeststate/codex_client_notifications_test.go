@@ -39,6 +39,9 @@ func TestNormalizeCodexClientNotifications_CompleteEvent(t *testing.T) {
 		{"IDE context", "agent", "ide_context", "Open file: /workspace/example.go\nSelected text: \"你好\""},
 		{"LaTeX document", "agent", "latex_document", "\\documentclass{article}\n\\begin{document}\n中文 \"quoted\" $E=mc^2$\n\\end{document}"},
 		{"unicode and escapes", "agent", "goal_objective", "第一行\r\n🎲\t\"quoted\"\\data\n<xml>&tail</xml>"},
+		{"opaque codex_apps_open_page_extra", "agent", "codex_apps_open_page_extra", "Client event payload"},
+		{"opaque codex_apps_selected_page_part_1_of_2", "agent", "codex_apps_selected_page_part_1_of_2", "Client event payload"},
+		{"opaque codex_apps_selected_page_part_0_of_1", "agent", "codex_apps_selected_page_part_0_of_1", "Client event payload"},
 		{"empty text", "codex_app", "automation_update", ""},
 		{"blank text", "agent", "goal_objective", " \r\n\t"},
 	} {
@@ -256,7 +259,6 @@ func TestNormalizeCodexClientNotifications_UnsupportedItems(t *testing.T) {
 		fields  map[string]any // replacement and additional members
 	}{
 		{name: "missing type", missing: "type"},
-		{name: "missing id", missing: "id"},
 		{name: "missing namespace", missing: "namespace"},
 		{name: "missing name", missing: "name"},
 		{name: "missing output", missing: "output"},
@@ -287,7 +289,6 @@ func TestNormalizeCodexClientNotifications_UnsupportedItems(t *testing.T) {
 		{name: "unknown namespace", fields: map[string]any{"namespace": "codex_tui"}},
 		{name: "padded namespace", fields: map[string]any{"namespace": " codex_app "}},
 		{name: "nonstring namespace", fields: map[string]any{"namespace": []any{"codex_app"}}},
-		{name: "wrong namespace pair", fields: map[string]any{"namespace": "agent"}},
 		{name: "unknown name", fields: map[string]any{"name": "tool_result"}},
 		{name: "padded name", fields: map[string]any{"name": "automation_update "}},
 		{name: "nonstring name", fields: map[string]any{"name": true}},
@@ -296,23 +297,17 @@ func TestNormalizeCodexClientNotifications_UnsupportedItems(t *testing.T) {
 		{name: "selected page under wrong namespace", fields: map[string]any{"name": "codex_apps_selected_page_part_1_of_1"}},
 		{name: "browser tabs under wrong namespace", fields: map[string]any{"name": "browser_tabs"}},
 		{name: "IDE context under wrong namespace", fields: map[string]any{"name": "ide_context"}},
-		{name: "unknown browser event", fields: map[string]any{"namespace": "agent", "name": "browser_tabs_extra"}},
-		{name: "unknown IDE event", fields: map[string]any{"namespace": "agent", "name": "ide_context_extra"}},
 		{name: "browser tabs with extra field", fields: map[string]any{"namespace": "agent", "name": "browser_tabs", "retain": true}},
 		{name: "IDE context with extra field", fields: map[string]any{"namespace": "agent", "name": "ide_context", "retain": true}},
 		{name: "browser tabs with object output", fields: map[string]any{"namespace": "agent", "name": "browser_tabs", "output": map[string]any{"tabs": []any{}}}},
 		{name: "IDE context with object output", fields: map[string]any{"namespace": "agent", "name": "ide_context", "output": map[string]any{"files": []any{}}}},
 		{name: "LaTeX document under wrong namespace", fields: map[string]any{"name": "latex_document"}},
-		{name: "unknown LaTeX event", fields: map[string]any{"namespace": "agent", "name": "latex_document_extra"}},
 		{name: "LaTeX document with extra field", fields: map[string]any{"namespace": "agent", "name": "latex_document", "retain": true}},
 		{name: "LaTeX document with object output", fields: map[string]any{"namespace": "agent", "name": "latex_document", "output": map[string]any{"text": "document"}}},
 		{name: "LaTeX document with invalid id", fields: map[string]any{"namespace": "agent", "name": "latex_document", "id": "fco_invalid"}},
 		{name: "LaTeX document with null call id", fields: map[string]any{"namespace": "agent", "name": "latex_document", "call_id": nil}},
 		{name: "LaTeX document with empty call id", fields: map[string]any{"namespace": "agent", "name": "latex_document", "call_id": ""}},
 		{name: "LaTeX document with associated call", fields: map[string]any{"namespace": "agent", "name": "latex_document", "call_id": "call_document"}},
-		{name: "unrecognized page event", fields: map[string]any{"namespace": "agent", "name": "codex_apps_open_page_extra"}},
-		{name: "unverified multipart selection", fields: map[string]any{"namespace": "agent", "name": "codex_apps_selected_page_part_1_of_2"}},
-		{name: "invalid selection index", fields: map[string]any{"namespace": "agent", "name": "codex_apps_selected_page_part_0_of_1"}},
 		{name: "null output", fields: map[string]any{"output": nil}},
 		{name: "numeric output", fields: map[string]any{"output": 7}},
 		{name: "boolean output", fields: map[string]any{"output": false}},
@@ -554,5 +549,23 @@ func assertCodexClientNotificationsUnchanged(t *testing.T, body []byte) {
 	require.Equal(t, body, got)
 	if len(body) != 0 {
 		require.Same(t, &body[0], &got[0])
+	}
+}
+
+// TestNormalizeCodexClientNotificationsEvolvingAgentContext accepts agent context
+// records with omitted item IDs and newly introduced names. The entire event
+// remains quoted client data, and a supplied call_id keeps ordinary validation.
+func TestNormalizeCodexClientNotificationsEvolvingAgentContext(t *testing.T) {
+	for _, name := range []string{"browser_tabs", "future_agent_context"} {
+		for _, id := range []string{"", `,"id":"fco_00000000000000000000000000000000"`} {
+			item := `{"type":"function_call_output","namespace":"agent","name":"` + name + `","output":"context"` + id + `}`
+			body := []byte(`{"input":[` + item + `]}`)
+			got, count, err := NormalizeCodexClientNotifications(body, 0)
+			require.NoError(t, err)
+			require.Equal(t, 1, count)
+			require.Equal(t, item, string(decodedCodexClientNotification(t, got, 0)))
+			invalid := strings.TrimSuffix(item, "}") + `,"call_id":null}`
+			assertCodexClientNotificationsUnchanged(t, []byte(`{"input":[`+invalid+`]}`))
+		}
 	}
 }

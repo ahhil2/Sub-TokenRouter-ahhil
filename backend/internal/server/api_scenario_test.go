@@ -52,9 +52,9 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/usage/httpapi/ports"
 )
 
-// api_scenario_test.go verifies public and administrator API response fields.
-// Public responses expose user fields while administrator responses carry
-// management details and configured-state flags. These cases
+// api_scenario_test.go verifies public panel and administrator response contracts.
+// Public responses expose selected user fields while administrator responses
+// carry management details and configured-state flags. These cases
 // cross identity/httpapi/session_handler.go, apikey/httpapi/key_handler.go,
 // usage/httpapi/usage_handler.go, billing/httpapi/subscription_handler.go,
 // billing/httpapi/admin_subscription_handler.go,
@@ -432,14 +432,14 @@ func TestAPIContracts(t *testing.T) {
 			}`,
 		},
 		{
-			name: "POST /api/v1/keys",
+			name: "POST /api/v1/keys with Ultrafast policy",
 			setup: func(t *testing.T, deps *contractDeps) {
 				t.Helper()
 				deps.groupRepo.SetActive([]routing.Group{{ID: 10, Status: "active"}})
 			},
 			method: http.MethodPost,
 			path:   "/api/v1/keys",
-			body:   `{"name":"Key One","custom_key":"sk_custom_1234567890","group_id":10}`,
+			body:   `{"name":"Key One","custom_key":"sk_custom_1234567890","group_id":10,"fast_mode_policy":"force_ultrafast"}`,
 			headers: map[string]string{
 				"Content-Type": "application/json",
 			},
@@ -459,7 +459,7 @@ func TestAPIContracts(t *testing.T) {
 					"is_composite": false,
 					"composite_groups": [],
 					"status": "active",
-					"fast_mode_policy": "follow_request",
+					"fast_mode_policy": "force_ultrafast",
 					"force_claude_1h_cache": false,
 					"billing_mode": "auto",
 					"preferred_subscription_id": null,
@@ -1051,7 +1051,7 @@ func TestAPIContracts(t *testing.T) {
 							"output_tokens": 20,
 							"cache_creation_tokens": 1,
 							"cache_read_tokens": 2,
-							"cache_creation_5m_tokens": 0,
+							"cache_creation_5m_tokens": 1,
 							"cache_creation_1h_tokens": 0,
 							"input_cost": 0,
 							"output_cost": 0,
@@ -1095,7 +1095,14 @@ func TestAPIContracts(t *testing.T) {
 			name: "GET /api/v1/admin/settings",
 			setup: func(t *testing.T, deps *contractDeps) {
 				t.Helper()
+				// Seed an explicit reporting opt-out and enabled diagnostics alongside
+				// a private identity. Exact response comparison must expose only the four controls.
 				deps.settingRepo.SetAll(map[string]string{
+					"bstats_enabled":                                    "false",
+					"bstats_log_errors":                                 "true",
+					"bstats_log_sent_data":                              "true",
+					"bstats_log_response_status_text":                   "true",
+					"bstats_server_uuid":                                "fe5233bb-2ed6-4a60-99da-45b42c6c29ec",
 					identity.SettingKeyRegistrationEnabled:              "true",
 					identity.SettingKeyEmailVerifyEnabled:               "false",
 					identity.SettingKeyRegistrationEmailNormalization:   "false",
@@ -1260,10 +1267,11 @@ func TestAPIContracts(t *testing.T) {
 						"ops_realtime_monitoring_enabled": true,
 						"ops_metrics_interval_seconds": 60,
 						"default_locale": "en",
- "site_texts": {"site_name": {"source_locale": null, "source": "TokenRouter", "translations": {}, "revision": 0, "source_revision": 0}, "site_title": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "site_subtitle": {"source_locale": null, "source": "Subtitle", "translations": {}, "revision": 0, "source_revision": 0}, "contact_info": {"source_locale": null, "source": "support", "translations": {}, "revision": 0, "source_revision": 0}, "doc_url": {"source_locale": null, "source": "https://docs.example.com", "translations": {}, "revision": 0, "source_revision": 0}, "home_content": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "purchase_subscription_url": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "footer_text": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}},
+ "site_texts": {"site_share_title": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "site_share_description": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "site_name": {"source_locale": null, "source": "TokenRouter", "translations": {}, "revision": 0, "source_revision": 0}, "site_title": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "site_subtitle": {"source_locale": null, "source": "Subtitle", "translations": {}, "revision": 0, "source_revision": 0}, "contact_info": {"source_locale": null, "source": "support", "translations": {}, "revision": 0, "source_revision": 0}, "doc_url": {"source_locale": null, "source": "https://docs.example.com", "translations": {}, "revision": 0, "source_revision": 0}, "home_content": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "purchase_subscription_url": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "footer_text": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}},
  "localized_settings": {"balance_unit_name": {"source_locale": null, "source": "USD", "translations": {}, "revision": 0, "source_revision": 0}, "balance_low_notify_recharge_url": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "oidc_connect_provider_name": {"source_locale": null, "source": "OIDC", "translations": {}, "revision": 0, "source_revision": 0}, "payment_help_text": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "payment_help_image_url": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "payment_product_name_prefix": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "payment_product_name_suffix": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "smtp_from_name": {"source_locale": null, "source": "TokenRouter", "translations": {}, "revision": 0, "source_revision": 0}},
 "site_name": "TokenRouter",
 						"site_logo": "",
+ "site_share_image": "",
 						"site_subtitle": "Subtitle",
 						"api_base_url": "https://api.example.com",
 						"api_key_acl_trust_forwarded_ip": false,
@@ -1472,6 +1480,8 @@ func TestAPIContracts(t *testing.T) {
 					"payment_max_pending_orders": 0,
 					"payment_balance_disabled": false,
 					"payment_balance_recharge_multiplier": 0,
+
+
 					"payment_subscription_usd_to_cny_rate": 0,
 					"payment_recharge_fee_rate": 0,
 					"payment_method_fees": {},
@@ -1492,6 +1502,10 @@ func TestAPIContracts(t *testing.T) {
 					"provider_quota_notify_enabled": false,
 					"provider_scheduling_thresholds": {"anthropic":100,"grok":100,"openai":100},
 					"subscription_expiry_notify_enabled": true,
+					"bstats_enabled": false,
+					"bstats_log_errors": true,
+					"bstats_log_sent_data": true,
+					"bstats_log_response_status_text": true,
 					"team_enabled": true,
 					"risk_control_enabled": false,
 					"balance_unit_name": "USD",
@@ -1524,7 +1538,7 @@ func TestAPIContracts(t *testing.T) {
 			name: "GET /api/v1/admin/settings falls back to config oauth defaults",
 			setup: func(t *testing.T, deps *contractDeps) {
 				t.Helper()
-				deps.cfg.OIDC = config.OIDCConnectConfig{
+				deps.cfg.Auth.OAuth.OIDC = config.OIDCConnectConfig{
 					Enabled:             true,
 					ProviderName:        "ConfigOIDC",
 					ClientID:            "oidc-config-client",
@@ -1539,7 +1553,7 @@ func TestAPIContracts(t *testing.T) {
 					AllowedSigningAlgs:  "RS256,ES256,PS256",
 					ClockSkewSeconds:    120,
 				}
-				deps.cfg.WeChat = config.WeChatConnectConfig{
+				deps.cfg.Auth.OAuth.WeChat = config.WeChatOAuthConfig{
 					Enabled:             true,
 					OpenEnabled:         true,
 					OpenAppID:           "wx-open-config",
@@ -1663,10 +1677,11 @@ func TestAPIContracts(t *testing.T) {
 						"google_oauth_redirect_url": "",
 						"google_oauth_frontend_redirect_url": "/auth/oauth/callback",
 						"default_locale": "en",
- "site_texts": {"site_name": {"source_locale": null, "source": "TokenRouter", "translations": {}, "revision": 0, "source_revision": 0}, "site_title": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "site_subtitle": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "contact_info": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "doc_url": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "home_content": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "purchase_subscription_url": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "footer_text": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}},
+ "site_texts": {"site_share_title": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "site_share_description": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "site_name": {"source_locale": null, "source": "TokenRouter", "translations": {}, "revision": 0, "source_revision": 0}, "site_title": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "site_subtitle": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "contact_info": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "doc_url": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "home_content": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "purchase_subscription_url": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "footer_text": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}},
  "localized_settings": {"balance_unit_name": {"source_locale": null, "source": "USD", "translations": {}, "revision": 0, "source_revision": 0}, "balance_low_notify_recharge_url": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "oidc_connect_provider_name": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "payment_help_text": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "payment_help_image_url": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "payment_product_name_prefix": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "payment_product_name_suffix": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}, "smtp_from_name": {"source_locale": null, "source": "", "translations": {}, "revision": 0, "source_revision": 0}},
 "site_name": "TokenRouter",
 						"site_logo": "",
+ "site_share_image": "",
 						"site_subtitle": "Subscription to API Conversion Platform",
 					"api_base_url": "",
 					"api_key_acl_trust_forwarded_ip": false,
@@ -1842,6 +1857,8 @@ func TestAPIContracts(t *testing.T) {
 					"payment_enabled_types": null,
 					"payment_balance_disabled": false,
 					"payment_balance_recharge_multiplier": 0,
+
+
 					"payment_subscription_usd_to_cny_rate": 0,
 					"payment_recharge_fee_rate": 0,
 					"payment_method_fees": {},
@@ -1861,6 +1878,10 @@ func TestAPIContracts(t *testing.T) {
 					"provider_quota_notify_enabled": false,
 					"provider_scheduling_thresholds": {"anthropic":100,"grok":100,"openai":100},
 					"subscription_expiry_notify_enabled": true,
+					"bstats_enabled": true,
+					"bstats_log_errors": false,
+					"bstats_log_sent_data": false,
+					"bstats_log_response_status_text": false,
 					"team_enabled": true,
 					"risk_control_enabled": false,
 					"balance_unit_name": "USD",
@@ -2004,11 +2025,7 @@ func newContractDeps(t *testing.T, setup func(*testing.T, *contractDeps)) *contr
 	providerRepo := stubProviderRepo{}
 	redeemRepo := &stubRedeemCodeRepo{}
 
-	cfg := &config.Config{
-		Default: config.DefaultConfig{
-			APIKeyPrefix: "sk-",
-		},
-	}
+	cfg := &config.Config{APIKey: config.APIKeyConfig{Prefix: "sk-"}}
 
 	usageRepo := newStubUsageLogRepo()
 	settingRepo := newStubSettingRepo()
@@ -3564,12 +3581,6 @@ func (r *stubApiKeyRepo) ListKeysByGroupID(ctx context.Context, groupID int64) (
 	return nil, errors.New("not implemented")
 }
 
-// IncrementQuotaUsed rejects key quota writes with the fixture's
-// unimplemented-operation error.
-func (r *stubApiKeyRepo) IncrementQuotaUsed(ctx context.Context, id int64, amount float64) (float64, error) {
-	return 0, errors.New("not implemented")
-}
-
 // UpdateLastUsed records usedAt as LastUsedAt and UpdatedAt for an existing ID,
 // then republishes an outer key copy in its current lookup views. Missing IDs
 // return ErrAPIKeyNotFound; nested key references remain shared and callers
@@ -3589,25 +3600,6 @@ func (r *stubApiKeyRepo) UpdateLastUsed(ctx context.Context, id int64, usedAt ti
 	r.byID[id] = &clone
 	r.byKey[clone.Key] = &clone
 	return nil
-}
-
-// IncrementRateLimitUsage accepts spending updates and leaves seeded key
-// counters unchanged.
-func (r *stubApiKeyRepo) IncrementRateLimitUsage(ctx context.Context, id int64, cost float64) error {
-	return nil
-}
-
-// ResetRateLimitWindows accepts window resets and leaves seeded key counters
-// unchanged.
-func (r *stubApiKeyRepo) ResetRateLimitWindows(ctx context.Context, id int64) error {
-	return nil
-}
-
-// GetRateLimitData reports successful absence of repository rate observations
-// for every key ID. This response fixture stores no separate rate data, so
-// callers receive nil rather than synthesized counters.
-func (r *stubApiKeyRepo) GetRateLimitData(ctx context.Context, id int64) (*apikey.APIKeyRateLimitData, error) {
-	return nil, nil
 }
 
 // newStubUsageLogRepo initializes an empty user-indexed usage map for one

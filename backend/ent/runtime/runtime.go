@@ -43,6 +43,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/ent/tlsfingerprintprofile"
 	"github.com/TokenFlux/TokenRouter/ent/tlsfingerprintrouter"
 	"github.com/TokenFlux/TokenRouter/ent/usagecleanuptask"
+	"github.com/TokenFlux/TokenRouter/ent/usageexporttask"
 	"github.com/TokenFlux/TokenRouter/ent/usagelog"
 	"github.com/TokenFlux/TokenRouter/ent/user"
 	"github.com/TokenFlux/TokenRouter/ent/userallowedgroup"
@@ -1775,6 +1776,24 @@ func init() {
 	redeemcodeDescCreatedAt := redeemcodeFields[11].Descriptor()
 	// redeemcode.DefaultCreatedAt holds the default value on creation for the created_at field.
 	redeemcode.DefaultCreatedAt = redeemcodeDescCreatedAt.Default.(func() time.Time)
+	// redeemcodeDescValidityDays is the schema descriptor for validity_days field.
+	redeemcodeDescValidityDays := redeemcodeFields[13].Descriptor()
+	// redeemcode.ValidityDaysValidator is a validator for the "validity_days" field. It is called by the builders before save.
+	redeemcode.ValidityDaysValidator = func() func(int) error {
+		validators := redeemcodeDescValidityDays.Validators
+		fns := [...]func(int) error{
+			validators[0].(func(int) error),
+			validators[1].(func(int) error),
+		}
+		return func(validity_days int) error {
+			for _, fn := range fns {
+				if err := fn(validity_days); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
 	redeemcodeusageFields := schema.RedeemCodeUsage{}.Fields()
 	_ = redeemcodeusageFields
 	// redeemcodeusageDescUsedAt is the schema descriptor for used_at field.
@@ -2323,6 +2342,69 @@ func init() {
 	usagecleanuptaskDescDeletedRows := usagecleanuptaskFields[3].Descriptor()
 	// usagecleanuptask.DefaultDeletedRows holds the default value on creation for the deleted_rows field.
 	usagecleanuptask.DefaultDeletedRows = usagecleanuptaskDescDeletedRows.Default.(int64)
+	usageexporttaskMixin := schema.UsageExportTask{}.Mixin()
+	usageexporttaskMixinFields0 := usageexporttaskMixin[0].Fields()
+	_ = usageexporttaskMixinFields0
+	usageexporttaskFields := schema.UsageExportTask{}.Fields()
+	_ = usageexporttaskFields
+	// usageexporttaskDescCreatedAt is the schema descriptor for created_at field.
+	usageexporttaskDescCreatedAt := usageexporttaskMixinFields0[0].Descriptor()
+	// usageexporttask.DefaultCreatedAt holds the default value on creation for the created_at field.
+	usageexporttask.DefaultCreatedAt = usageexporttaskDescCreatedAt.Default.(func() time.Time)
+	// usageexporttaskDescUpdatedAt is the schema descriptor for updated_at field.
+	usageexporttaskDescUpdatedAt := usageexporttaskMixinFields0[1].Descriptor()
+	// usageexporttask.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	usageexporttask.DefaultUpdatedAt = usageexporttaskDescUpdatedAt.Default.(func() time.Time)
+	// usageexporttask.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	usageexporttask.UpdateDefaultUpdatedAt = usageexporttaskDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// usageexporttaskDescScope is the schema descriptor for scope field.
+	usageexporttaskDescScope := usageexporttaskFields[0].Descriptor()
+	// usageexporttask.ScopeValidator is a validator for the "scope" field. It is called by the builders before save.
+	usageexporttask.ScopeValidator = func() func(string) error {
+		validators := usageexporttaskDescScope.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(scope string) error {
+			for _, fn := range fns {
+				if err := fn(scope); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// usageexporttaskDescStatus is the schema descriptor for status field.
+	usageexporttaskDescStatus := usageexporttaskFields[1].Descriptor()
+	// usageexporttask.StatusValidator is a validator for the "status" field. It is called by the builders before save.
+	usageexporttask.StatusValidator = func() func(string) error {
+		validators := usageexporttaskDescStatus.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(status string) error {
+			for _, fn := range fns {
+				if err := fn(status); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// usageexporttaskDescTotalRows is the schema descriptor for total_rows field.
+	usageexporttaskDescTotalRows := usageexporttaskFields[4].Descriptor()
+	// usageexporttask.DefaultTotalRows holds the default value on creation for the total_rows field.
+	usageexporttask.DefaultTotalRows = usageexporttaskDescTotalRows.Default.(int64)
+	// usageexporttaskDescExportedRows is the schema descriptor for exported_rows field.
+	usageexporttaskDescExportedRows := usageexporttaskFields[5].Descriptor()
+	// usageexporttask.DefaultExportedRows holds the default value on creation for the exported_rows field.
+	usageexporttask.DefaultExportedRows = usageexporttaskDescExportedRows.Default.(int64)
+	// usageexporttaskDescFileSizeBytes is the schema descriptor for file_size_bytes field.
+	usageexporttaskDescFileSizeBytes := usageexporttaskFields[8].Descriptor()
+	// usageexporttask.DefaultFileSizeBytes holds the default value on creation for the file_size_bytes field.
+	usageexporttask.DefaultFileSizeBytes = usageexporttaskDescFileSizeBytes.Default.(int64)
 	usagelogFields := schema.UsageLog{}.Fields()
 	_ = usagelogFields
 	// usagelogDescImageFrameCount is the schema descriptor for image_frame_count field.
@@ -2333,18 +2415,24 @@ func init() {
 	usagelogDescImageCacheReadTokens := usagelogFields[1].Descriptor()
 	// usagelog.DefaultImageCacheReadTokens holds the default value on creation for the image_cache_read_tokens field.
 	usagelog.DefaultImageCacheReadTokens = usagelogDescImageCacheReadTokens.Default.(int)
+	// usagelogDescRequestSource is the schema descriptor for request_source field.
+	usagelogDescRequestSource := usagelogFields[2].Descriptor()
+	// usagelog.DefaultRequestSource holds the default value on creation for the request_source field.
+	usagelog.DefaultRequestSource = usagelogDescRequestSource.Default.(string)
+	// usagelog.RequestSourceValidator is a validator for the "request_source" field. It is called by the builders before save.
+	usagelog.RequestSourceValidator = usagelogDescRequestSource.Validators[0].(func(string) error)
 	// usagelogDescPlatform is the schema descriptor for platform field.
-	usagelogDescPlatform := usagelogFields[7].Descriptor()
+	usagelogDescPlatform := usagelogFields[9].Descriptor()
 	// usagelog.DefaultPlatform holds the default value on creation for the platform field.
 	usagelog.DefaultPlatform = usagelogDescPlatform.Default.(string)
 	// usagelog.PlatformValidator is a validator for the "platform" field. It is called by the builders before save.
 	usagelog.PlatformValidator = usagelogDescPlatform.Validators[0].(func(string) error)
 	// usagelogDescBillingKey is the schema descriptor for billing_key field.
-	usagelogDescBillingKey := usagelogFields[8].Descriptor()
+	usagelogDescBillingKey := usagelogFields[10].Descriptor()
 	// usagelog.BillingKeyValidator is a validator for the "billing_key" field. It is called by the builders before save.
 	usagelog.BillingKeyValidator = usagelogDescBillingKey.Validators[0].(func(string) error)
 	// usagelogDescRequestID is the schema descriptor for request_id field.
-	usagelogDescRequestID := usagelogFields[9].Descriptor()
+	usagelogDescRequestID := usagelogFields[11].Descriptor()
 	// usagelog.RequestIDValidator is a validator for the "request_id" field. It is called by the builders before save.
 	usagelog.RequestIDValidator = func() func(string) error {
 		validators := usagelogDescRequestID.Validators
@@ -2362,7 +2450,7 @@ func init() {
 		}
 	}()
 	// usagelogDescModel is the schema descriptor for model field.
-	usagelogDescModel := usagelogFields[10].Descriptor()
+	usagelogDescModel := usagelogFields[12].Descriptor()
 	// usagelog.ModelValidator is a validator for the "model" field. It is called by the builders before save.
 	usagelog.ModelValidator = func() func(string) error {
 		validators := usagelogDescModel.Validators
@@ -2380,143 +2468,143 @@ func init() {
 		}
 	}()
 	// usagelogDescRequestedModel is the schema descriptor for requested_model field.
-	usagelogDescRequestedModel := usagelogFields[11].Descriptor()
+	usagelogDescRequestedModel := usagelogFields[13].Descriptor()
 	// usagelog.RequestedModelValidator is a validator for the "requested_model" field. It is called by the builders before save.
 	usagelog.RequestedModelValidator = usagelogDescRequestedModel.Validators[0].(func(string) error)
 	// usagelogDescUpstreamModel is the schema descriptor for upstream_model field.
-	usagelogDescUpstreamModel := usagelogFields[12].Descriptor()
+	usagelogDescUpstreamModel := usagelogFields[14].Descriptor()
 	// usagelog.UpstreamModelValidator is a validator for the "upstream_model" field. It is called by the builders before save.
 	usagelog.UpstreamModelValidator = usagelogDescUpstreamModel.Validators[0].(func(string) error)
 	// usagelogDescUpstreamResponseModel is the schema descriptor for upstream_response_model field.
-	usagelogDescUpstreamResponseModel := usagelogFields[13].Descriptor()
+	usagelogDescUpstreamResponseModel := usagelogFields[15].Descriptor()
 	// usagelog.UpstreamResponseModelValidator is a validator for the "upstream_response_model" field. It is called by the builders before save.
 	usagelog.UpstreamResponseModelValidator = usagelogDescUpstreamResponseModel.Validators[0].(func(string) error)
 	// usagelogDescModelMappingChain is the schema descriptor for model_mapping_chain field.
-	usagelogDescModelMappingChain := usagelogFields[16].Descriptor()
+	usagelogDescModelMappingChain := usagelogFields[18].Descriptor()
 	// usagelog.ModelMappingChainValidator is a validator for the "model_mapping_chain" field. It is called by the builders before save.
 	usagelog.ModelMappingChainValidator = usagelogDescModelMappingChain.Validators[0].(func(string) error)
 	// usagelogDescBillingTier is the schema descriptor for billing_tier field.
-	usagelogDescBillingTier := usagelogFields[17].Descriptor()
+	usagelogDescBillingTier := usagelogFields[19].Descriptor()
 	// usagelog.BillingTierValidator is a validator for the "billing_tier" field. It is called by the builders before save.
 	usagelog.BillingTierValidator = usagelogDescBillingTier.Validators[0].(func(string) error)
 	// usagelogDescBillingMode is the schema descriptor for billing_mode field.
-	usagelogDescBillingMode := usagelogFields[18].Descriptor()
+	usagelogDescBillingMode := usagelogFields[20].Descriptor()
 	// usagelog.BillingModeValidator is a validator for the "billing_mode" field. It is called by the builders before save.
 	usagelog.BillingModeValidator = usagelogDescBillingMode.Validators[0].(func(string) error)
 	// usagelogDescInputTokens is the schema descriptor for input_tokens field.
-	usagelogDescInputTokens := usagelogFields[21].Descriptor()
+	usagelogDescInputTokens := usagelogFields[23].Descriptor()
 	// usagelog.DefaultInputTokens holds the default value on creation for the input_tokens field.
 	usagelog.DefaultInputTokens = usagelogDescInputTokens.Default.(int)
 	// usagelogDescOutputTokens is the schema descriptor for output_tokens field.
-	usagelogDescOutputTokens := usagelogFields[22].Descriptor()
+	usagelogDescOutputTokens := usagelogFields[24].Descriptor()
 	// usagelog.DefaultOutputTokens holds the default value on creation for the output_tokens field.
 	usagelog.DefaultOutputTokens = usagelogDescOutputTokens.Default.(int)
 	// usagelogDescCacheCreationTokens is the schema descriptor for cache_creation_tokens field.
-	usagelogDescCacheCreationTokens := usagelogFields[23].Descriptor()
+	usagelogDescCacheCreationTokens := usagelogFields[25].Descriptor()
 	// usagelog.DefaultCacheCreationTokens holds the default value on creation for the cache_creation_tokens field.
 	usagelog.DefaultCacheCreationTokens = usagelogDescCacheCreationTokens.Default.(int)
 	// usagelogDescCacheReadTokens is the schema descriptor for cache_read_tokens field.
-	usagelogDescCacheReadTokens := usagelogFields[24].Descriptor()
+	usagelogDescCacheReadTokens := usagelogFields[26].Descriptor()
 	// usagelog.DefaultCacheReadTokens holds the default value on creation for the cache_read_tokens field.
 	usagelog.DefaultCacheReadTokens = usagelogDescCacheReadTokens.Default.(int)
 	// usagelogDescCacheCreation5mTokens is the schema descriptor for cache_creation_5m_tokens field.
-	usagelogDescCacheCreation5mTokens := usagelogFields[25].Descriptor()
+	usagelogDescCacheCreation5mTokens := usagelogFields[27].Descriptor()
 	// usagelog.DefaultCacheCreation5mTokens holds the default value on creation for the cache_creation_5m_tokens field.
 	usagelog.DefaultCacheCreation5mTokens = usagelogDescCacheCreation5mTokens.Default.(int)
 	// usagelogDescCacheCreation1hTokens is the schema descriptor for cache_creation_1h_tokens field.
-	usagelogDescCacheCreation1hTokens := usagelogFields[26].Descriptor()
+	usagelogDescCacheCreation1hTokens := usagelogFields[28].Descriptor()
 	// usagelog.DefaultCacheCreation1hTokens holds the default value on creation for the cache_creation_1h_tokens field.
 	usagelog.DefaultCacheCreation1hTokens = usagelogDescCacheCreation1hTokens.Default.(int)
 	// usagelogDescInputCost is the schema descriptor for input_cost field.
-	usagelogDescInputCost := usagelogFields[27].Descriptor()
+	usagelogDescInputCost := usagelogFields[33].Descriptor()
 	// usagelog.DefaultInputCost holds the default value on creation for the input_cost field.
 	usagelog.DefaultInputCost = usagelogDescInputCost.Default.(float64)
 	// usagelogDescOutputCost is the schema descriptor for output_cost field.
-	usagelogDescOutputCost := usagelogFields[28].Descriptor()
+	usagelogDescOutputCost := usagelogFields[34].Descriptor()
 	// usagelog.DefaultOutputCost holds the default value on creation for the output_cost field.
 	usagelog.DefaultOutputCost = usagelogDescOutputCost.Default.(float64)
 	// usagelogDescCacheCreationCost is the schema descriptor for cache_creation_cost field.
-	usagelogDescCacheCreationCost := usagelogFields[29].Descriptor()
+	usagelogDescCacheCreationCost := usagelogFields[35].Descriptor()
 	// usagelog.DefaultCacheCreationCost holds the default value on creation for the cache_creation_cost field.
 	usagelog.DefaultCacheCreationCost = usagelogDescCacheCreationCost.Default.(float64)
 	// usagelogDescCacheReadCost is the schema descriptor for cache_read_cost field.
-	usagelogDescCacheReadCost := usagelogFields[30].Descriptor()
+	usagelogDescCacheReadCost := usagelogFields[36].Descriptor()
 	// usagelog.DefaultCacheReadCost holds the default value on creation for the cache_read_cost field.
 	usagelog.DefaultCacheReadCost = usagelogDescCacheReadCost.Default.(float64)
 	// usagelogDescTotalCost is the schema descriptor for total_cost field.
-	usagelogDescTotalCost := usagelogFields[31].Descriptor()
+	usagelogDescTotalCost := usagelogFields[37].Descriptor()
 	// usagelog.DefaultTotalCost holds the default value on creation for the total_cost field.
 	usagelog.DefaultTotalCost = usagelogDescTotalCost.Default.(float64)
 	// usagelogDescActualCost is the schema descriptor for actual_cost field.
-	usagelogDescActualCost := usagelogFields[32].Descriptor()
+	usagelogDescActualCost := usagelogFields[38].Descriptor()
 	// usagelog.DefaultActualCost holds the default value on creation for the actual_cost field.
 	usagelog.DefaultActualCost = usagelogDescActualCost.Default.(float64)
 	// usagelogDescSubscriptionAmountUsd is the schema descriptor for subscription_amount_usd field.
-	usagelogDescSubscriptionAmountUsd := usagelogFields[33].Descriptor()
+	usagelogDescSubscriptionAmountUsd := usagelogFields[39].Descriptor()
 	// usagelog.DefaultSubscriptionAmountUsd holds the default value on creation for the subscription_amount_usd field.
 	usagelog.DefaultSubscriptionAmountUsd = usagelogDescSubscriptionAmountUsd.Default.(float64)
 	// usagelogDescBalanceAmountUsd is the schema descriptor for balance_amount_usd field.
-	usagelogDescBalanceAmountUsd := usagelogFields[34].Descriptor()
+	usagelogDescBalanceAmountUsd := usagelogFields[40].Descriptor()
 	// usagelog.DefaultBalanceAmountUsd holds the default value on creation for the balance_amount_usd field.
 	usagelog.DefaultBalanceAmountUsd = usagelogDescBalanceAmountUsd.Default.(float64)
 	// usagelogDescRateMultiplier is the schema descriptor for rate_multiplier field.
-	usagelogDescRateMultiplier := usagelogFields[36].Descriptor()
+	usagelogDescRateMultiplier := usagelogFields[42].Descriptor()
 	// usagelog.DefaultRateMultiplier holds the default value on creation for the rate_multiplier field.
 	usagelog.DefaultRateMultiplier = usagelogDescRateMultiplier.Default.(float64)
 	// usagelogDescLongContextBillingApplied is the schema descriptor for long_context_billing_applied field.
-	usagelogDescLongContextBillingApplied := usagelogFields[37].Descriptor()
+	usagelogDescLongContextBillingApplied := usagelogFields[43].Descriptor()
 	// usagelog.DefaultLongContextBillingApplied holds the default value on creation for the long_context_billing_applied field.
 	usagelog.DefaultLongContextBillingApplied = usagelogDescLongContextBillingApplied.Default.(bool)
 	// usagelogDescBillingType is the schema descriptor for billing_type field.
-	usagelogDescBillingType := usagelogFields[39].Descriptor()
+	usagelogDescBillingType := usagelogFields[45].Descriptor()
 	// usagelog.DefaultBillingType holds the default value on creation for the billing_type field.
 	usagelog.DefaultBillingType = usagelogDescBillingType.Default.(int8)
 	// usagelogDescStream is the schema descriptor for stream field.
-	usagelogDescStream := usagelogFields[40].Descriptor()
+	usagelogDescStream := usagelogFields[46].Descriptor()
 	// usagelog.DefaultStream holds the default value on creation for the stream field.
 	usagelog.DefaultStream = usagelogDescStream.Default.(bool)
 	// usagelogDescUserAgent is the schema descriptor for user_agent field.
-	usagelogDescUserAgent := usagelogFields[43].Descriptor()
+	usagelogDescUserAgent := usagelogFields[49].Descriptor()
 	// usagelog.UserAgentValidator is a validator for the "user_agent" field. It is called by the builders before save.
 	usagelog.UserAgentValidator = usagelogDescUserAgent.Validators[0].(func(string) error)
 	// usagelogDescIPAddress is the schema descriptor for ip_address field.
-	usagelogDescIPAddress := usagelogFields[44].Descriptor()
+	usagelogDescIPAddress := usagelogFields[50].Descriptor()
 	// usagelog.IPAddressValidator is a validator for the "ip_address" field. It is called by the builders before save.
 	usagelog.IPAddressValidator = usagelogDescIPAddress.Validators[0].(func(string) error)
 	// usagelogDescImageCount is the schema descriptor for image_count field.
-	usagelogDescImageCount := usagelogFields[45].Descriptor()
+	usagelogDescImageCount := usagelogFields[51].Descriptor()
 	// usagelog.DefaultImageCount holds the default value on creation for the image_count field.
 	usagelog.DefaultImageCount = usagelogDescImageCount.Default.(int)
 	// usagelogDescImageSize is the schema descriptor for image_size field.
-	usagelogDescImageSize := usagelogFields[46].Descriptor()
+	usagelogDescImageSize := usagelogFields[52].Descriptor()
 	// usagelog.ImageSizeValidator is a validator for the "image_size" field. It is called by the builders before save.
 	usagelog.ImageSizeValidator = usagelogDescImageSize.Validators[0].(func(string) error)
 	// usagelogDescImageInputSize is the schema descriptor for image_input_size field.
-	usagelogDescImageInputSize := usagelogFields[47].Descriptor()
+	usagelogDescImageInputSize := usagelogFields[53].Descriptor()
 	// usagelog.ImageInputSizeValidator is a validator for the "image_input_size" field. It is called by the builders before save.
 	usagelog.ImageInputSizeValidator = usagelogDescImageInputSize.Validators[0].(func(string) error)
 	// usagelogDescImageOutputSize is the schema descriptor for image_output_size field.
-	usagelogDescImageOutputSize := usagelogFields[48].Descriptor()
+	usagelogDescImageOutputSize := usagelogFields[54].Descriptor()
 	// usagelog.ImageOutputSizeValidator is a validator for the "image_output_size" field. It is called by the builders before save.
 	usagelog.ImageOutputSizeValidator = usagelogDescImageOutputSize.Validators[0].(func(string) error)
 	// usagelogDescImageSizeSource is the schema descriptor for image_size_source field.
-	usagelogDescImageSizeSource := usagelogFields[49].Descriptor()
+	usagelogDescImageSizeSource := usagelogFields[55].Descriptor()
 	// usagelog.ImageSizeSourceValidator is a validator for the "image_size_source" field. It is called by the builders before save.
 	usagelog.ImageSizeSourceValidator = usagelogDescImageSizeSource.Validators[0].(func(string) error)
 	// usagelogDescVideoCount is the schema descriptor for video_count field.
-	usagelogDescVideoCount := usagelogFields[51].Descriptor()
+	usagelogDescVideoCount := usagelogFields[57].Descriptor()
 	// usagelog.DefaultVideoCount holds the default value on creation for the video_count field.
 	usagelog.DefaultVideoCount = usagelogDescVideoCount.Default.(int)
 	// usagelogDescVideoResolution is the schema descriptor for video_resolution field.
-	usagelogDescVideoResolution := usagelogFields[52].Descriptor()
+	usagelogDescVideoResolution := usagelogFields[58].Descriptor()
 	// usagelog.VideoResolutionValidator is a validator for the "video_resolution" field. It is called by the builders before save.
 	usagelog.VideoResolutionValidator = usagelogDescVideoResolution.Validators[0].(func(string) error)
 	// usagelogDescCacheTTLOverridden is the schema descriptor for cache_ttl_overridden field.
-	usagelogDescCacheTTLOverridden := usagelogFields[54].Descriptor()
+	usagelogDescCacheTTLOverridden := usagelogFields[60].Descriptor()
 	// usagelog.DefaultCacheTTLOverridden holds the default value on creation for the cache_ttl_overridden field.
 	usagelog.DefaultCacheTTLOverridden = usagelogDescCacheTTLOverridden.Default.(bool)
 	// usagelogDescCreatedAt is the schema descriptor for created_at field.
-	usagelogDescCreatedAt := usagelogFields[55].Descriptor()
+	usagelogDescCreatedAt := usagelogFields[61].Descriptor()
 	// usagelog.DefaultCreatedAt holds the default value on creation for the created_at field.
 	usagelog.DefaultCreatedAt = usagelogDescCreatedAt.Default.(func() time.Time)
 	userMixin := schema.User{}.Mixin()

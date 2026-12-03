@@ -13,6 +13,7 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
+	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
@@ -268,16 +269,19 @@ func normalizeClaudeCodeLongContextModel(model string) string {
 // values are cleared, then model and stream type checks can return with
 // partially refreshed scalars. Anthropic model normalization replaces bytes
 // before range capture; max_tokens uses finite integral float64 values compared
-// against converted int bounds. A successful parse does not require a top-level
-// object, and caller-owned identity fields remain attached to this request.
+// against converted int bounds. Strict validation rejects non-object roots and ambiguous member names before
+// policy fields are read. Caller-owned identity fields remain attached.
 func parseGatewayRequestCurrentBody(parsed *ParsedRequest, protocol string) error {
 	if parsed == nil || parsed.Body == nil {
 		return fmt.Errorf("empty request body")
 	}
 
 	bodyBytes := parsed.Body.Bytes()
-	if !gjson.ValidBytes(bodyBytes) {
-		return DescribeInvalidJSON(bodyBytes)
+	if err := wirejson.ValidateRequestObject(bodyBytes); err != nil {
+		if !gjson.ValidBytes(bodyBytes) {
+			return DescribeInvalidJSON(bodyBytes)
+		}
+		return err
 	}
 
 	// gjson offsets refer to this retained byte storage. Keep it unchanged during

@@ -85,6 +85,7 @@ type Bindings struct {
 	Blocks          *session.CyberBlocks                                                                                                                        // shared blocked Cyber sessions
 	PlanRoute       func(context.Context, *apikey.APIKey, string) routing.RoutePlan                                                                             // Key and group route planner
 	Isolate         func(context.Context, *apikey.APIKey, int64, string, string) error                                                                          // session group ownership checker
+	ResponseOwner   func() session.HTTPResponseOwnerReader                                                                                                      // grouped response ownership reader
 	ReportSelection func(*gatewayprovider.SelectionResult, int64, string, bool, *int)                                                                           // selected provider outcome reporter
 	Stop429         func(*gatewayprovider.ExecutionProvider, int, int, *failover.OAuth429State) bool                                                            // OAuth 429 switch stopping policy
 	Credential      func(context.Context, *gin.Context, *gatewayprovider.ExecutionProvider) (string, string, error)                                             // provider request credential resolver
@@ -497,6 +498,28 @@ func (p *openAIWSEntryAdapter) IsolationReason(err error) string {
 	return gatewayhttp.ResponsesWSIsolationCloseReason(err)
 }
 
+// ValidateOwner checks grouped continuation ownership for the connection Key
+// and authenticated subject. Missing Key returns false; group absence uses zero
+// and user identity falls back to Key owner fields before delegating comparison
+// to session.ValidateHTTPResponseOwner.
+func (p *openAIWSEntryAdapter) ValidateOwner(ctx context.Context, id string) (bool, error) {
+	if p.key == nil {
+		return false, nil
+	}
+	var group int64
+	if p.key.GroupID != nil {
+		group = *p.key.GroupID
+	}
+	userID := p.subject.UserID
+	if userID <= 0 {
+		userID = p.key.UserID
+	}
+	if userID <= 0 && p.key.User != nil {
+		userID = p.key.User.ID
+	}
+	return session.ValidateHTTPResponseOwner(ctx, p.bindings.ResponseOwner, group, id, userID, p.key.ID)
+}
+
 // Guardian adds the shared HTTP Guardian parent-affinity hint to the request
 // context.
 func (p *openAIWSEntryAdapter) Guardian(ctx context.Context, body []byte, model string) context.Context {
@@ -678,10 +701,14 @@ func (p *openAIWSEntryAdapter) SubmitCompletion(source context.Context, result *
 	p.bindings.Common.Support.Submission.SubmitImages(source, images, task)
 }
 
-// MappedModel resolves the selected provider's mapped model for entry
-// feedback.
+// MappedModel resolves the selected provider's effort-aware mapped model for
+// entry feedback.
 func (t *openAIWSEntryTarget) MappedModel(model string) string {
-	return gatewayprovider.ExecutionModelPolicy(t.provider).Mapped(model)
+	policy := gatewayprovider.ExecutionModelPolicy(t.provider)
+	if t.root != nil && t.root.c != nil && t.root.c.Request != nil {
+		policy = policy.WithContext(t.root.c.Request.Context())
+	}
+	return policy.Mapped(model)
 }
 
 // Report submits the selected provider outcome and optional TTFT

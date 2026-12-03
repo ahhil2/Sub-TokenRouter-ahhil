@@ -16,7 +16,6 @@ import (
 	textflow "github.com/TokenFlux/TokenRouter/internal/gateway/text"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/bridge"
 	protocolgemini "github.com/TokenFlux/TokenRouter/internal/protocol/gemini"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
@@ -92,7 +91,7 @@ func (b *nativeGeminiAttemptBridge) Select(excluded map[int64]struct{}) (textflo
 		} else {
 			b.reqLog.Info("gemini.sticky_session_provider_switched", zap.Int64("from_provider_id", change.PreviousProviderID), zap.Int64("to_provider_id", b.provider.Record.ID), zap.Bool("clean_thought_signature", true))
 		}
-		b.body = protocolgemini.CleanNativeThoughtSignatures(b.body, bridge.DummyThoughtSignature)
+		b.body = protocolgemini.CleanNativeThoughtSignatures(b.body, protocolgemini.DummyThoughtSignature)
 	}
 	return gatewaycapture.CaptureTextSelection(b.provider), nil
 }
@@ -119,7 +118,8 @@ func (b *nativeGeminiAttemptBridge) FirstSelectionFailure(err error, _ bool) {
 // Acquire adopts Gemini provider ownership or registers waiting before bounded
 // slot acquisition. Missing plans and denied queue admission write Google
 // errors. The returned ownership is wrapped for request cancellation and later
-// forwarding cleanup.
+// forwarding cleanup. Acceptance freezes initial HTTP admission before sticky
+// persistence; retries preserve that first endpoint and isolate later waiting.
 //
 // Only allowed wait registrations are released, and WaitResult itself decides
 // whether a counter was confirmed. Successful waiting removes queue occupancy
@@ -132,7 +132,9 @@ func (b *nativeGeminiAttemptBridge) Acquire() bool {
 	// waiting replaces the release callback only after its provider slot is
 	// actually obtained.
 	b.providerReleaseFunc = b.selection.ReleaseFunc
-	if !b.selection.Acquired {
+	if b.selection.Acquired {
+		gatewayhttp.MarkOpsProviderSlotAcquired(b.c)
+	} else {
 		if b.selection.WaitPlan == nil {
 			gatewayhttp.MarkOpsRoutingCapacityLimited(b.c)
 			gatewayhttp.WriteGoogleError(b.c, http.StatusServiceUnavailable, "No available Gemini providers")
@@ -186,6 +188,7 @@ func (b *nativeGeminiAttemptBridge) Acquire() bool {
 			waitEntry.Release()
 			providerWaitCounted = false
 		}
+		gatewayhttp.MarkOpsProviderSlotAcquired(b.c)
 		// Sticky persistence failure leaves the acquired slot available
 		// to this attempt; keep the warning while returning ownership
 		// with its cancellation-safe release.
@@ -240,6 +243,9 @@ func (b *nativeGeminiAttemptBridge) Forward(state textflow.AttemptState) textflo
 			return textflow.Outcome{Err: err, Stop: true}
 		}
 	}
+	// Capture after admission and pricing so queue heartbeats cannot become real
+	// output attributed to this forwarding attempt when deciding whether to retry.
+	before := gatewayhttp.HeartbeatAdjustedWrittenSize(b.c)
 	var err error
 	sessionGroupID := derefGroupID(b.apiKey.GroupID)
 	if b.provider.Record.Platform == capability.PlatformAntigravity {
@@ -257,9 +263,16 @@ func (b *nativeGeminiAttemptBridge) Forward(state textflow.AttemptState) textflo
 	} else {
 		b.result, err = b.binding().forwardGeminiNative(requestCtx, b.c, b.provider, b.modelName, b.action, b.stream, b.body)
 	}
-	b.binding().reportSchedule(b.selection, b.provider.Record.ID, err == nil, b.result)
-	out := textflow.Outcome{Attempt: messageObservedAttempt(b.result, err), Err: err, HasResult: b.result != nil}
+	// Skip scheduler failure feedback when the client disconnected so short
+	// client timeouts do not penalize healthy Gemini providers while completed
+	// forwards still report success.
+	clientDisconnected := (b.result != nil && b.result.ClientDisconnect) || (err != nil && b.c != nil && b.c.Request != nil && b.c.Request.Context().Err() != nil)
+	if !clientDisconnected {
+		b.binding().reportSchedule(b.selection, b.provider.Record.ID, err == nil, b.result)
+	}
+	out := textflow.Outcome{Attempt: messageObservedAttempt(b.result, err), Err: err, HasResult: b.result != nil, OutputChanged: gatewayhttp.HeartbeatAdjustedWrittenSize(b.c) != before}
 	out.Attempt.HTTPCommitted = b.c.Writer.Written()
+	out.Attempt.RetryCommitted = out.OutputChanged
 	if retry, ok := errors.AsType[*forwardcore.UpstreamFailoverError](err); ok {
 		out.Failure = &textflow.AttemptFailure{Cause: err, Policy: retry.RetryFailure()}
 	}
@@ -267,10 +280,16 @@ func (b *nativeGeminiAttemptBridge) Forward(state textflow.AttemptState) textflo
 }
 
 // OtherFailure logs the native platform error after forwarding has supplied
-// client presentation. It uses the current provider identity and retained
-// request logger; the shared loop selects this path for an ordinary forwarding
-// failure.
+// client presentation. Client disconnections retain committed headers or select
+// 499 via FailoverClientGone and log at info level instead of emitting an error
+// log.
 func (b *nativeGeminiAttemptBridge) OtherFailure(err error) {
+	// Record client disconnects at info level and select 499 when unwritten so
+	// access logs do not emit status 0 or error-level forward failures.
+	if gatewayhttp.MarkClientDisconnect(b.c, b.result != nil && b.result.ClientDisconnect) {
+		b.reqLog.Info("gemini.client_disconnected", zap.Int64("provider_id", b.provider.Record.ID), zap.Error(err))
+		return
+	}
 	// The platform forwarder owns the client error response.
 	b.reqLog.Error("gemini.forward_failed", zap.Int64("provider_id", b.provider.Record.ID), zap.Error(err))
 }

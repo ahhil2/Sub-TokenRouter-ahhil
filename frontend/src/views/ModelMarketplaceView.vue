@@ -15,20 +15,28 @@
           />
         </div>
 
-        <FilterDropdown
-          :active-count="activeFilterCount"
-          :columns="3"
-          keep-mounted
-          @reset="resetPanelFilters"
-        >
-          <FilterField :label="t('marketplace.filterBrand')">
-            <Select v-model="selectedBrand" :options="brandSelectOptions" />
+        <FilterDropdown :active-count="activeFilterCount" keep-mounted @reset="resetPanelFilters">
+          <FilterField :label="t('marketplace.filterBrand')" icon="tag">
+            <FilterOptions v-model="selectedBrand" :options="brandSelectOptions">
+              <template #icon="{ value }">
+                <ProviderIcon :brand="String(value)" size="16px" hide-fallback />
+              </template>
+            </FilterOptions>
           </FilterField>
-          <FilterField :label="t('marketplace.filterPricingMode')">
-            <Select v-model="selectedPricingMode" :options="pricingSelectOptions" />
+          <FilterField :label="t('marketplace.filterPricingMode')" icon="dollar">
+            <FilterOptions v-model="selectedPricingMode" :options="pricingSelectOptions" />
           </FilterField>
-          <FilterField :label="t('marketplace.filterGroup')">
-            <Select v-model="selectedGroupId" :options="groupSelectOptions" searchable />
+          <FilterField :label="t('marketplace.filterGroup')" icon="folder">
+            <FilterOptions v-model="selectedGroupId" :options="groupSelectOptions" searchable>
+              <template #icon="{ option }">
+                <ProviderIcon
+                  v-if="option?.brand"
+                  :brand="String(option.brand)"
+                  size="16px"
+                  hide-fallback
+                />
+              </template>
+            </FilterOptions>
           </FilterField>
         </FilterDropdown>
       </div>
@@ -48,14 +56,16 @@
             }}</span>
           </router-link>
 
-          <div class="flex items-center gap-2 sm:gap-3">
+          <!--
+            The global search entry leads the right-hand controls, matching the shared
+            header; the group may shrink so a narrow header narrows the search entry.
+          -->
+          <div class="flex min-w-0 items-center gap-2 sm:gap-3">
+            <GlobalSearchTrigger />
             <div
               class="hidden items-center gap-5 text-sm font-medium text-gray-600 dark:text-dark-300 md:flex"
             >
-              <router-link
-                to="/models"
-                class="transition hover:text-gray-950 dark:hover:text-white"
-              >
+              <router-link to="/models" class="text-link">
                 {{ t('home.nav.models') }}
               </router-link>
               <a
@@ -63,7 +73,7 @@
                 :href="docUrl"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="transition hover:text-gray-950 dark:hover:text-white"
+                class="text-link"
               >
                 {{ t('home.docs') }}
               </a>
@@ -93,7 +103,7 @@
     </template>
 
     <section
-      v-content-reveal="!isAuthenticated && motionRoute?.path"
+      v-content-reveal="!isAuthenticated && route?.path"
       :class="isAuthenticated ? 'space-y-4' : 'relative z-10 px-4 pb-12 pt-6 sm:px-6 lg:px-8'"
     >
       <div :class="isAuthenticated ? 'space-y-4' : 'relative mx-auto max-w-[1400px] space-y-5'">
@@ -110,20 +120,28 @@
             />
           </div>
 
-          <FilterDropdown
-            :active-count="activeFilterCount"
-            :columns="3"
-            keep-mounted
-            @reset="resetPanelFilters"
-          >
-            <FilterField :label="t('marketplace.filterBrand')">
-              <Select v-model="selectedBrand" :options="brandSelectOptions" />
+          <FilterDropdown :active-count="activeFilterCount" keep-mounted @reset="resetPanelFilters">
+            <FilterField :label="t('marketplace.filterBrand')" icon="tag">
+              <FilterOptions v-model="selectedBrand" :options="brandSelectOptions">
+                <template #icon="{ value }">
+                  <ProviderIcon :brand="String(value)" size="16px" hide-fallback />
+                </template>
+              </FilterOptions>
             </FilterField>
-            <FilterField :label="t('marketplace.filterPricingMode')">
-              <Select v-model="selectedPricingMode" :options="pricingSelectOptions" />
+            <FilterField :label="t('marketplace.filterPricingMode')" icon="dollar">
+              <FilterOptions v-model="selectedPricingMode" :options="pricingSelectOptions" />
             </FilterField>
-            <FilterField :label="t('marketplace.filterGroup')">
-              <Select v-model="selectedGroupId" :options="groupSelectOptions" searchable />
+            <FilterField :label="t('marketplace.filterGroup')" icon="folder">
+              <FilterOptions v-model="selectedGroupId" :options="groupSelectOptions" searchable>
+                <template #icon="{ option }">
+                  <ProviderIcon
+                    v-if="option?.brand"
+                    :brand="String(option.brand)"
+                    size="16px"
+                    hide-fallback
+                  />
+                </template>
+              </FilterOptions>
             </FilterField>
           </FilterDropdown>
         </div>
@@ -162,7 +180,7 @@
             :active-count="activeFilterCount + (normalizedSearch ? 1 : 0)"
             @reset="resetFilters"
           />
-          <div class="min-w-0 space-y-4">
+          <div ref="groupListRef" class="min-w-0 space-y-4">
             <p
               class="text-sm text-gray-500 dark:text-dark-400"
               role="status"
@@ -199,8 +217,8 @@
 
             <div v-else class="space-y-4">
               <section
-                v-for="group in pagedGroups"
-                :key="group.id"
+                v-for="entry in pagedGroups"
+                :key="entry.group.id"
                 class="card overflow-hidden"
                 data-testid="marketplace-group-section"
               >
@@ -210,23 +228,23 @@
                   <div class="min-w-0 flex-1 space-y-3">
                     <div class="flex flex-wrap items-center gap-2">
                       <span
-                        v-if="group.is_exclusive"
+                        v-if="entry.group.is_exclusive"
                         data-testid="group-exclusive-tag"
                         class="marketplace-exclusive-tag inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-semibold"
                       >
                         <Icon name="crown" size="sm" :animate-on-hover="false" />
                         {{ t('marketplace.exclusive') }}
                       </span>
-                      <span :class="brandBadgeClass(group)">
-                        <ProviderIcon :brand="groupBrandSource(group)" size="14px" />
-                        {{ groupBrandLabel(group) }}
+                      <span :class="entry.badgeClass">
+                        <ProviderIcon :brand="entry.brandSource" size="14px" />
+                        {{ entry.brandLabel }}
                       </span>
                       <!-- The group discount badge requires a valid official-price comparison and opens its explanation on click or hover. -->
                       <HelpTooltip
                         v-if="
-                          !group.hide_max_discount &&
-                          group.models.some((model) => !model.pricing.independent_pricing) &&
-                          formatMaxDiscountOff(group.official_price_ratio)
+                          !entry.group.hide_max_discount &&
+                          entry.group.models.some((model) => !model.pricing.independent_pricing) &&
+                          entry.maxDiscountLabel
                         "
                         trigger="both"
                         width-class="w-72"
@@ -238,12 +256,12 @@
                             data-testid="group-max-discount-tag"
                             class="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200"
                           >
-                            {{ formatMaxDiscountOff(group.official_price_ratio) }}
+                            {{ entry.maxDiscountLabel }}
                           </span>
                         </template>
                       </HelpTooltip>
                       <HelpTooltip
-                        v-if="!group.hide_rate_multiplier"
+                        v-if="!entry.group.hide_rate_multiplier"
                         trigger="both"
                         width-class="w-72"
                         :closable="false"
@@ -255,7 +273,7 @@
                             data-testid="group-rate-multiplier-tag"
                             class="rounded-full border border-gray-200/80 bg-gray-50 px-3 py-1 text-xs font-semibold text-gray-600 dark:border-dark-600 dark:bg-dark-700/60 dark:text-dark-200"
                           >
-                            {{ formatRateMultiplierLabel(group.rate_multiplier) }}
+                            {{ formatRateMultiplierLabel(entry.group.rate_multiplier) }}
                           </span>
                         </template>
                       </HelpTooltip>
@@ -265,28 +283,31 @@
                       <span
                         class="mt-0.5 flex h-12 w-12 shrink-0 items-center justify-center rounded-surface border border-gray-200 bg-white shadow-sm dark:border-dark-700 dark:bg-dark-950"
                       >
-                        <ProviderIcon :brand="groupBrandSource(group)" size="28px" />
+                        <ProviderIcon :brand="entry.brandSource" size="28px" />
                       </span>
                       <div class="min-w-0">
                         <h2 class="text-lg font-semibold text-gray-950 dark:text-white">{{
-                          group.name
+                          entry.group.name
                         }}</h2>
                         <p
-                          v-if="group.description"
+                          v-if="entry.group.description"
                           class="mt-1 text-sm leading-6 text-gray-600 dark:text-dark-300"
                         >
-                          {{ group.description }}
+                          {{ entry.group.description }}
                         </p>
                       </div>
                     </div>
                   </div>
                   <div
-                    v-if="group.availability"
+                    v-if="entry.group.availability"
                     class="w-full min-w-0 2xl:w-1/2 2xl:max-w-[28rem] 2xl:shrink-0"
                     data-testid="marketplace-group-availability"
                   >
                     <!-- The availability bar occupies the right-hand portion of the group header on wide screens. -->
-                    <GroupAvailabilityBar :availability="group.availability" class="min-w-0" />
+                    <GroupAvailabilityBar
+                      :availability="entry.group.availability"
+                      class="min-w-0"
+                    />
                   </div>
                 </div>
 
@@ -294,43 +315,45 @@
                   class="grid min-w-0 grid-cols-1 items-start gap-4 p-4 md:grid-cols-2 2xl:grid-cols-3 md:p-5"
                 >
                   <article
-                    v-for="model in group.models"
-                    :key="`${group.id}-${model.id}`"
+                    v-for="card in entry.cards"
+                    :key="`${entry.group.id}-${card.model.id}`"
+                    :data-model-id="card.model.id"
                     class="group min-w-0 max-w-full rounded-surface border border-gray-100 bg-gray-50/80 p-4 transition hover:-translate-y-0.5 hover:border-black/20 hover:shadow-sm dark:border-dark-700 dark:bg-dark-950/80 dark:hover:border-primary-500/50"
                   >
                     <div class="flex min-w-0 flex-wrap items-start justify-between gap-2">
                       <div class="flex min-w-0 flex-1 basis-32 items-center">
                         <h3
                           class="min-w-0 truncate text-base font-semibold text-gray-950 dark:text-white"
-                          >{{ model.display_name }}</h3
+                          >{{ card.model.display_name }}</h3
                         >
                         <!-- Attribute and protocol details open beside the title without expanding the model card. -->
                         <ModelAttributeDetails
                           v-if="
-                            model.attributes || marketplaceProtocols(model.protocols).length > 0
+                            card.model.attributes ||
+                            marketplaceProtocols(card.model.protocols).length > 0
                           "
-                          :model="model"
+                          :model="card.model"
                           class="shrink-0"
                         />
                       </div>
-                      <ModelCapabilityTags :model="model" />
+                      <ModelCapabilityTags :model="card.model" />
                     </div>
                     <!-- The model identifier occupies its own row beneath the title and capability icons. -->
-                    <ModelIdLabel :model-id="model.id" class="mt-1" />
+                    <ModelIdLabel :model-id="card.model.id" class="mt-1" />
 
                     <!-- Price previews use a borderless list. -->
                     <div class="mt-4">
                       <p
-                        v-if="model.pricing.independent_pricing"
+                        v-if="card.model.pricing.independent_pricing"
                         class="mb-2 text-xs font-medium text-primary-600 dark:text-primary-300"
                         data-testid="independent-pricing-badge"
                       >
                         {{ t('marketplace.independentPricing') }}
                       </p>
-                      <template v-if="compactPricingRows(model.pricing).length > 0">
+                      <template v-if="card.compactRows.length > 0">
                         <dl class="space-y-2">
                           <div
-                            v-for="row in compactPricingRows(model.pricing)"
+                            v-for="row in card.compactRows"
                             :key="row.key"
                             class="flex items-baseline justify-between gap-3 text-sm"
                           >
@@ -349,7 +372,7 @@
                       </p>
 
                       <!-- The pricing panel owns drawer expansion, tier selection, and Fast-mode switching. -->
-                      <ModelPricingPanel :model="model" />
+                      <ModelPricingPanel :model="card.model" />
                     </div>
                   </article>
                 </div>
@@ -376,9 +399,9 @@
 <script setup lang="ts">
 import { useLocaleRefresh } from '@/composables/useLocaleRefresh'
 import { vContentReveal } from '@/directives/contentReveal'
-import { useRoute as useMotionRoute } from 'vue-router'
+import { useRoute } from 'vue-router'
 
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -394,10 +417,11 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
-import Select from '@/components/common/Select.vue'
 import FilterDropdown from '@/components/common/FilterDropdown.vue'
 import FilterField from '@/components/common/FilterField.vue'
+import FilterOptions from '@/components/common/FilterOptions.vue'
 import ModelIdLabel from '@/components/common/ModelIdLabel.vue'
+import GlobalSearchTrigger from '@/components/layout/search/GlobalSearchTrigger.vue'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import { initTheme, useTheme } from '@/composables/useTheme'
 import { getAvailableMarketplaceModels, getMarketplaceModels } from '@/api/marketplace'
@@ -407,7 +431,14 @@ import {
   resolveProviderBrand,
 } from '@/utils/providerBrand'
 import { formatCompactTokenRange } from '@/utils/formatters'
-import { formatPriceNumber, pricingKind, videoPricingEntries } from '@/utils/marketplacePricing'
+import {
+  defaultNumberLocale,
+  formatPriceNumber,
+  getCachedNumberFormat,
+  pricingKind,
+  videoPricingEntries,
+} from '@/utils/marketplacePricing'
+import { compareMarketplaceGroups, groupBrandSource } from '@/utils/marketplaceCatalog'
 import { marketplaceProtocols } from '@/utils/marketplaceProtocols'
 import { sanitizeUrl } from '@/utils/url'
 import type {
@@ -420,9 +451,9 @@ import { useAppStore, useAuthStore } from '@/stores'
 
 // ModelMarketplaceView.vue displays authorized model groups with searchable pricing
 // and capability details. Authenticated visitors use the application layout,
-// while guests receive the public header and theme controls. Filtering copies
-// matching groups and models for display without modifying the loaded response.
-// Child panels own protocol selection and expanded quote controls.
+// while guests receive the public header and theme controls. Filtering selects
+// matching group headers and visible card rows without mutating or cloning the
+// loaded response. Child panels own protocol selection and expanded quote controls.
 //
 // Compact summaries distinguish token context intervals, image resolutions, and
 // named video prices using the server's group-scaled quote. Initialization restores
@@ -433,11 +464,10 @@ import { useAppStore, useAuthStore } from '@/stores'
 // and unmounting invalidates outstanding requests. Exclusive groups appear first
 // with an inline exclusive tag; all filters operate on that same authorized response.
 
-// motionRoute supplies the route identity used by the public page's reveal directive.
-const motionRoute = useMotionRoute()
+// route supplies the path for the public page's reveal directive and the `q` query that
+// opens the marketplace filtered to one search term.
+const route = useRoute()
 
-// VisibleMarketplaceGroup retains the authorized group shape after client-side model filtering.
-type VisibleMarketplaceGroup = MarketplaceGroup
 // PricingFilter selects the public quote category shown in marketplace results.
 type PricingFilter = 'all' | 'token' | 'per_request' | 'image' | 'video' | 'unpriced'
 
@@ -448,18 +478,70 @@ interface PricingRow {
   value: string // Formatted amount and units.
 }
 
+// IndexedMarketplaceModel pairs an authorized model record with precomputed
+// lowercase search terms, quote kind, and attribute-panel availability so
+// keystroke filtering avoids repeated string normalization and protocol parsing.
+interface IndexedMarketplaceModel {
+  model: MarketplaceGroup['models'][number] // Authorized model record.
+  pricingMode: ReturnType<typeof pricingKind> // Classified billing unit kind.
+  searchTerms: readonly string[] // Lowercased model identifiers and aliases.
+  hasAttributeDetails: boolean // Attribute or protocol disclosure visibility.
+}
+
+// IndexedMarketplaceGroup pairs a sorted group record with resolved brand
+// presentation, lowercased group search terms, and indexed models so keystroke
+// filtering scans normalized strings directly.
+interface IndexedMarketplaceGroup {
+  group: MarketplaceGroup // Sorted authorized group record.
+  brandSource: string // Brand identifier for icons and palette lookup.
+  brandLabel: string // Resolved display brand name.
+  normalizedBrandKey: string // Normalized brand filter key.
+  badgeClass: string // Combined brand badge utility classes.
+  maxDiscountLabel: string | null // Formatted group discount badge text or null.
+  searchTerms: readonly string[] // Lowercased group names, brand, and aliases.
+  models: readonly IndexedMarketplaceModel[] // Indexed models in group order.
+}
+
+// MarketplaceCardItem pairs a visible model with its memoized compact summary
+// rows so each card renders its summary without duplicate row computation.
+interface MarketplaceCardItem {
+  model: MarketplaceGroup['models'][number] // Visible model record.
+  hasAttributeDetails: boolean // Attribute or protocol disclosure visibility.
+  compactRows: readonly PricingRow[] // Memoized compact quote summary rows.
+}
+
+// VisibleMarketplaceGroup combines a group's header record and precomputed
+// presentation with the card items rendered inside its grid.
+interface VisibleMarketplaceGroup {
+  group: MarketplaceGroup // Authorized group record for header metadata.
+  brandSource: string // Brand identifier for group icons.
+  brandLabel: string // Resolved display brand label.
+  badgeClass: string // Combined brand badge utility classes.
+  maxDiscountLabel: string | null // Formatted group discount badge text or null.
+  cards: readonly MarketplaceCardItem[] // Visible model cards and summary rows.
+}
+
+// CompactPricingMemo pairs a serialized locale and balance-unit key with per-quote
+// cached rows so compact summaries invalidate when UI locale, balance unit, or
+// default number locale changes while remaining reusable across search keystrokes.
+interface CompactPricingMemo {
+  key: string // JSON tuple of UI locale, balance unit, and default number locale.
+  rowsByPricing: WeakMap<MarketplaceModelPricing, readonly PricingRow[]> // Per-quote row cache.
+}
+
 // Display services provide translations, balance units, cached branding, account
 // state, and theme actions for the authenticated and public page variants.
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const { balanceUnitName } = useBalanceDisplay()
 
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const { isDark, toggleTheme } = useTheme()
 
-// Loaded catalog state is separate from local search and select filters, allowing
-// filter resets to reuse the response without making another API request.
-const groups = ref<MarketplaceGroup[]>([])
+// Loaded catalog state uses shallow reactivity because fetched group and model
+// records are replaced whole rather than mutated in place, while filter refs hold
+// the active search query and select criteria.
+const groups = shallowRef<readonly MarketplaceGroup[]>([])
 const loading = ref(true)
 const errorMessage = ref('')
 const search = ref('')
@@ -501,39 +583,68 @@ const activeFilterCount = computed(
     ].filter(Boolean).length,
 )
 
-// Exclusive groups precede public groups, then use server order and ID ties.
-// Brand choices deduplicate normalized labels while retaining that group order.
-const sortedGroups = computed(() =>
-  [...groups.value].sort((left, right) => {
-    const exclusiveDiff = Number(Boolean(right.is_exclusive)) - Number(Boolean(left.is_exclusive))
-    if (exclusiveDiff !== 0) {
-      return exclusiveDiff
-    }
-    const sortDiff = (left.sort_order ?? 0) - (right.sort_order ?? 0)
-    if (sortDiff !== 0) {
-      return sortDiff
-    }
-    return left.id - right.id
-  }),
-)
+// sortedGroups orders exclusive groups ahead of public groups using server order and ID ties.
+const sortedGroups = computed(() => [...groups.value].sort(compareMarketplaceGroups))
 
+// indexedGroups prebuilds lowercase search terms, brand metadata, and model quote
+// kinds once per catalog or locale update so keystrokes scan normalized strings.
+const indexedGroups = computed<IndexedMarketplaceGroup[]>(() => {
+  void locale.value
+  void defaultNumberLocale.value
+  return sortedGroups.value.map((group) => {
+    const brandSource = groupBrandSource(group)
+    const brandLabel = providerBrandDisplayName(brandSource)
+    const normalizedBrandKey = brandKey(brandLabel)
+    const searchTerms = [
+      group.name,
+      group.description,
+      brandSource,
+      brandLabel,
+      ...(group.search_terms || []),
+    ]
+      .filter((value): value is string => Boolean(value))
+      .map((value) => value.toLowerCase())
+
+    const models: IndexedMarketplaceModel[] = group.models.map((model) => ({
+      model,
+      pricingMode: pricingKind(model.pricing),
+      searchTerms: [model.id, model.display_name, ...(model.attributes?.search_terms || [])]
+        .filter((value): value is string => Boolean(value))
+        .map((value) => value.toLowerCase()),
+      hasAttributeDetails:
+        Boolean(model.attributes) || marketplaceProtocols(model.protocols).length > 0,
+    }))
+
+    return {
+      group,
+      brandSource,
+      brandLabel,
+      normalizedBrandKey,
+      badgeClass: brandBadgeClassFromSource(brandSource),
+      maxDiscountLabel: formatMaxDiscountOff(group.official_price_ratio),
+      searchTerms,
+      models,
+    }
+  })
+})
+
+// availableBrands deduplicates normalized brand labels while preserving sorted group order.
 const availableBrands = computed(() => {
   const seen = new Set<string>()
   const brands: string[] = []
-  for (const group of sortedGroups.value) {
-    const brand = groupBrandLabel(group)
-    const key = brandKey(brand)
-    if (seen.has(key)) {
+  for (const entry of indexedGroups.value) {
+    if (seen.has(entry.normalizedBrandKey)) {
       continue
     }
-    seen.add(key)
-    brands.push(brand)
+    seen.add(entry.normalizedBrandKey)
+    brands.push(entry.brandLabel)
   }
   return brands
 })
 
 // Filter choices retain their original values and append translated all-items
-// entries; available group choices also preserve the server's additional search terms.
+// entries; available group choices also preserve the server's additional search terms
+// and carry the brand drawn as their filter-row icon, matching the brand on the cards.
 const brandSelectOptions = computed(() => [
   { value: 'all', label: t('marketplace.allBrands') },
   ...availableBrands.value.map((brand) => ({
@@ -551,18 +662,18 @@ const sidebarProviders = computed(() =>
         : brandKey(brand) === 'brand:xai'
           ? 'Grok / xAI'
           : brand,
-    count: sortedGroups.value.filter(
-      (group) => brandKey(groupBrandLabel(group)) === brandKey(brand),
-    ).length,
+    count: indexedGroups.value.filter((entry) => entry.normalizedBrandKey === brandKey(brand))
+      .length,
   })),
 )
 
 const brandFilteredGroups = computed(() =>
-  sortedGroups.value.filter(
-    (group) =>
-      selectedBrand.value === 'all' ||
-      brandKey(groupBrandLabel(group)) === brandKey(selectedBrand.value),
-  ),
+  indexedGroups.value
+    .filter(
+      (entry) =>
+        selectedBrand.value === 'all' || entry.normalizedBrandKey === brandKey(selectedBrand.value),
+    )
+    .map((entry) => entry.group),
 )
 
 watch(availableBrands, (brands) => {
@@ -589,6 +700,7 @@ const pricingSelectOptions = computed<{ value: PricingFilter; label: string }[]>
   { value: 'unpriced', label: t('marketplace.unpriced') },
 ])
 
+// groupSelectOptions exposes sorted groups with their server aliases and brand icons.
 const groupSelectOptions = computed(() => [
   { value: 'all', label: t('marketplace.allGroups') },
   ...brandFilteredGroups.value.map((group) => ({
@@ -598,56 +710,98 @@ const groupSelectOptions = computed(() => [
   })),
 ])
 
-// filteredGroups applies group restrictions before matching model pricing and text.
-// A group-level text match retains every model passing the pricing filter; otherwise
-// each model must match its own identifiers or attribute search terms. Empty
-// groups disappear, and retained groups receive a copied, filtered model count.
+// compactPricingMemo retains formatted compact rows for the active UI locale,
+// balance unit, and runtime default number locale across filter updates.
+let compactPricingMemo: CompactPricingMemo | null = null
+
+// resolveCompactPricingCache returns the WeakMap for the active UI locale, balance
+// unit, and resolved default number locale. Any change across those three inputs
+// replaces the map so stale formatted strings cannot survive.
+function resolveCompactPricingCache(
+  defaultNumberLocale: string,
+): WeakMap<MarketplaceModelPricing, readonly PricingRow[]> {
+  const key = JSON.stringify([locale.value, balanceUnitName.value, defaultNumberLocale])
+  if (!compactPricingMemo || compactPricingMemo.key !== key) {
+    // Replace the WeakMap whenever UI locale, balance unit, or default number locale changes so cards format fresh summaries.
+    compactPricingMemo = {
+      key,
+      rowsByPricing: new WeakMap<MarketplaceModelPricing, readonly PricingRow[]>(),
+    }
+  }
+  return compactPricingMemo.rowsByPricing
+}
+
+// getCompactPricingRows returns memoized summary rows for pricing in pricingCache.
+// Cache misses compute and store the formatted rows once so repeated search keystrokes
+// reuse the same array for unchanged quote objects.
+function getCompactPricingRows(
+  pricingCache: WeakMap<MarketplaceModelPricing, readonly PricingRow[]>,
+  pricing: MarketplaceModelPricing,
+): readonly PricingRow[] {
+  const cached = pricingCache.get(pricing)
+  if (cached) {
+    return cached
+  }
+  const rows = compactPricingRows(pricing)
+  pricingCache.set(pricing, rows)
+  return rows
+}
+
+// filteredGroups applies group restrictions before matching precomputed model
+// pricing modes and lowercase search terms. A group-level text match retains every
+// model passing the pricing filter; otherwise each model matches its own terms.
+// Empty groups disappear, and retained cards attach memoized compact quote rows.
 const filteredGroups = computed<VisibleMarketplaceGroup[]>(() => {
   const keyword = normalizedSearch.value
+  const targetBrandKey = selectedBrand.value !== 'all' ? brandKey(selectedBrand.value) : null
+  const targetGroupId = selectedGroupId.value
+  const targetPricingMode = selectedPricingMode.value
+  const pricingCache = resolveCompactPricingCache(defaultNumberLocale.value)
 
-  return brandFilteredGroups.value.flatMap((group) => {
-    if (selectedGroupId.value !== 'all' && group.id !== selectedGroupId.value) {
+  return indexedGroups.value.flatMap((entry) => {
+    if (targetBrandKey !== null && entry.normalizedBrandKey !== targetBrandKey) {
       return []
     }
 
-    const groupMatchesKeyword =
-      !keyword ||
-      [
-        group.name,
-        group.description,
-        groupBrandSource(group),
-        groupBrandLabel(group),
-        ...(group.search_terms || []),
-      ]
-        .filter(Boolean)
-        .some((value) => value.toLowerCase().includes(keyword))
+    if (targetGroupId !== 'all' && entry.group.id !== targetGroupId) {
+      return []
+    }
 
-    const models = group.models.filter((model) => {
+    const groupMatchesKeyword = !keyword || entry.searchTerms.some((term) => term.includes(keyword))
+
+    const cards: MarketplaceCardItem[] = []
+    for (const item of entry.models) {
+      if (targetPricingMode !== 'all' && item.pricingMode !== targetPricingMode) {
+        continue
+      }
+
       if (
-        selectedPricingMode.value !== 'all' &&
-        pricingKind(model.pricing) !== selectedPricingMode.value
+        keyword &&
+        !groupMatchesKeyword &&
+        !item.searchTerms.some((term) => term.includes(keyword))
       ) {
-        return false
+        continue
       }
 
-      if (!keyword || groupMatchesKeyword) {
-        return true
-      }
+      cards.push({
+        model: item.model,
+        hasAttributeDetails: item.hasAttributeDetails,
+        compactRows: getCompactPricingRows(pricingCache, item.model.pricing),
+      })
+    }
 
-      return [model.id, model.display_name, ...(model.attributes?.search_terms || [])].some(
-        (value) => value.toLowerCase().includes(keyword),
-      )
-    })
-
-    if (models.length === 0) {
+    if (cards.length === 0) {
       return []
     }
 
     return [
       {
-        ...group,
-        model_count: models.length,
-        models,
+        group: entry.group,
+        brandSource: entry.brandSource,
+        brandLabel: entry.brandLabel,
+        badgeClass: entry.badgeClass,
+        maxDiscountLabel: entry.maxDiscountLabel,
+        cards,
       },
     ]
   })
@@ -657,7 +811,7 @@ const filteredGroups = computed<VisibleMarketplaceGroup[]>(() => {
 // and error presentation have taken precedence in the page template.
 const hasMarketplaceResults = computed(() => filteredGroups.value.length > 0)
 const matchingModelCount = computed(() =>
-  filteredGroups.value.reduce((total, group) => total + group.models.length, 0),
+  filteredGroups.value.reduce((total, group) => total + group.cards.length, 0),
 )
 
 // marketplacePage and marketplacePageSize bound rendered model cards across groups using
@@ -669,14 +823,14 @@ const pagedGroups = computed<VisibleMarketplaceGroup[]>(() => {
   let remaining = marketplacePageSize.value
   return filteredGroups.value.flatMap((group) => {
     if (remaining === 0) return []
-    if (skip >= group.models.length) {
-      skip -= group.models.length
+    if (skip >= group.cards.length) {
+      skip -= group.cards.length
       return []
     }
-    const models = group.models.slice(skip, skip + remaining)
-    remaining -= models.length
+    const cards = group.cards.slice(skip, skip + remaining)
+    remaining -= cards.length
     skip = 0
-    return [{ ...group, models }]
+    return [{ ...group, cards }]
   })
 })
 watch(filteredGroups, () => {
@@ -708,6 +862,79 @@ function resetFilters() {
   resetPanelFilters()
 }
 
+// highlightModelId holds a model ID from the `q` query until the catalog has rendered
+// and its cards can be scrolled to and highlighted inside groupListRef.
+const highlightModelId = ref<string | null>(null)
+const groupListRef = ref<HTMLElement | null>(null)
+
+// The global search palette opens `/models?q=<model id>`, including while this page is
+// already shown. Each new `q` replaces the text query and clears the select filters,
+// which could otherwise hide the requested model. Typing in the search box does not
+// write back to the URL, so the query only flows from the route into the page.
+watch(
+  () => route?.query?.q,
+  (value) => {
+    if (typeof value !== 'string' || value.trim() === '') return
+    search.value = value
+    resetPanelFilters()
+    highlightModelId.value = value.trim()
+  },
+  { immediate: true },
+)
+
+// clearCardFlash removes the one-shot highlight class once its animation ends so
+// subsequent deep-link navigations can replay the pulse on the same card.
+function clearCardFlash(event: Event) {
+  if (event.currentTarget instanceof HTMLElement) {
+    event.currentTarget.classList.remove('marketplace-card-flash')
+  }
+}
+
+// flashModelCards restarts the one-shot highlight animation across all matching
+// cards. Class removals, an optional single forced reflow, and class additions are
+// batched in separate passes so multiple group copies never interleave DOM writes
+// with per-card layout reads.
+function flashModelCards(cards: readonly HTMLElement[]) {
+  if (cards.length === 0) return
+  let hadActiveFlash = false
+  for (const card of cards) {
+    card.removeEventListener('animationend', clearCardFlash)
+    if (card.classList.contains('marketplace-card-flash')) {
+      card.classList.remove('marketplace-card-flash')
+      hadActiveFlash = true
+    }
+  }
+  // Flush removed classes once before re-adding when restarting an already running pulse.
+  if (hadActiveFlash) {
+    void cards[0].offsetWidth
+  }
+  for (const card of cards) {
+    card.classList.add('marketplace-card-flash')
+    card.addEventListener('animationend', clearCardFlash, { once: true })
+  }
+}
+
+// After the catalog finishes loading, scroll the first card whose model ID equals the
+// requested term into the middle of the viewport and highlight every group's copy of
+// that model. Terms that are not an exact model ID only filter the list. The request is
+// consumed either way, so later catalog refreshes do not scroll the page again.
+watch(
+  [highlightModelId, loading],
+  async ([modelId, isLoading]) => {
+    if (!modelId || isLoading) return
+    await nextTick()
+    if (highlightModelId.value !== modelId) return
+    highlightModelId.value = null
+    const cards = Array.from(
+      groupListRef.value?.querySelectorAll<HTMLElement>('[data-model-id]') ?? [],
+    ).filter((card) => card.dataset.modelId === modelId)
+    if (cards.length === 0) return
+    cards[0].scrollIntoView({ block: 'center' })
+    flashModelCards(cards)
+  },
+  { flush: 'post' },
+)
+
 // formatMultiplier prefixes the multiplier and uses two decimals only for fractional values.
 function formatMultiplier(multiplier: number): string {
   return `x${multiplier.toFixed(multiplier % 1 === 0 ? 0 : 2)}`
@@ -720,14 +947,12 @@ function formatRateMultiplierLabel(multiplier: number): string {
 
 // formatMaxDiscountOff formats savings for a finite positive ratio below one.
 // Missing, invalid, or undiscounted ratios return null and hide the label. Percentage
-// formatting uses the browser locale before the translated explanation is assembled.
+// formatting reuses a cached browser-locale formatter before assembling the label.
 function formatMaxDiscountOff(ratio?: number): string | null {
   if (typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio <= 0 || ratio >= 1) {
     return null
   }
-  const percent = new Intl.NumberFormat(undefined, {
-    maximumFractionDigits: 1,
-  }).format((1 - ratio) * 100)
+  const percent = getCachedNumberFormat(undefined, 0, 1).format((1 - ratio) * 100)
   return t('marketplace.maxDiscountOff', { percent })
 }
 
@@ -751,33 +976,27 @@ function formatPerImage(value: number): string {
   return `${formatPrice(value)} ${t('marketplace.perImage')}`
 }
 
-// groupBrandSource selects the group's source text for brand labels and artwork.
-// A nonblank display_brand wins after trimming; otherwise the group name is
-// returned as supplied, including its surrounding whitespace.
-function groupBrandSource(group: Pick<MarketplaceGroup, 'display_brand' | 'name'>): string {
-  return group.display_brand?.trim() || group.name
-}
-
-// groupBrandLabel resolves the group's selected brand source into its shared display name.
-function groupBrandLabel(group: Pick<MarketplaceGroup, 'display_brand' | 'name'>): string {
-  return providerBrandDisplayName(groupBrandSource(group))
-}
-
 // brandKey delegates brand normalization to the shared marketplace filtering helper.
 function brandKey(label: string): string {
   return providerBrandFilterKey(label)
 }
 
-// brandBadgeClass combines the common badge layout with the group's resolved brand palette.
-function brandBadgeClass(group: MarketplaceGroup): string {
+// brandBadgeClassFromSource combines the common badge layout with the resolved brand palette.
+function brandBadgeClassFromSource(brandSource: string): string {
   const base =
     'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ring-1 ring-inset'
-  return `${base} ${resolveProviderBrand(groupBrandSource(group)).badgeClass}`
+  return `${base} ${resolveProviderBrand(brandSource).badgeClass}`
 }
 
-// tokenPricingRowsFromValues collects positive standard and fast token-price categories.
-// Each row retains its category-specific key and the complete million-token unit.
-// Callers choose compact subsets or zero fallbacks from this ordered result.
+// hasNonNegativeValue recognizes finite numeric prices at or above zero, including explicit free tiers.
+function hasNonNegativeValue(value?: number | null): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+}
+
+// tokenPricingRowsFromValues collects positive standard and fast token-price categories
+// alongside explicit non-negative TTL cache-write tiers. Each row retains its
+// category-specific key and the complete million-token unit; callers choose compact
+// subsets or zero fallbacks from this ordered result.
 function tokenPricingRowsFromValues(
   pricing: MarketplaceModelPricing | MarketplacePricingInterval,
 ): PricingRow[] {
@@ -804,19 +1023,44 @@ function tokenPricingRowsFromValues(
       value: formatPerMillion(pricing.output_price_per_token),
     })
   }
-  if (hasPositiveValue(pricing.cache_write_price_per_token)) {
+  if (hasNonNegativeValue(pricing.cache_write_30m_price_per_token)) {
     rows.push({
-      key: 'cache_write',
-      label: t('marketplace.cacheWrite'),
-      value: formatPerMillion(pricing.cache_write_price_per_token),
+      key: 'cache_write_30m',
+      label: t('marketplace.cacheWriteLifetime', { ttl: '30m' }),
+      value: formatPerMillion(pricing.cache_write_30m_price_per_token),
     })
   }
-  if (hasPositiveValue(pricing.cache_write_1h_price_per_token)) {
+  if (hasNonNegativeValue(pricing.cache_write_12h_price_per_token)) {
     rows.push({
-      key: 'cache_write_1h',
-      label: t('marketplace.cacheWrite1h'),
-      value: formatPerMillion(pricing.cache_write_1h_price_per_token),
+      key: 'cache_write_12h',
+      label: t('marketplace.cacheWriteLifetime', { ttl: '12h' }),
+      value: formatPerMillion(pricing.cache_write_12h_price_per_token),
     })
+  }
+  if (
+    !hasNonNegativeValue(pricing.cache_write_30m_price_per_token) &&
+    !hasNonNegativeValue(pricing.cache_write_12h_price_per_token)
+  ) {
+    if (hasNonNegativeValue(pricing.cache_write_5m_price_per_token)) {
+      rows.push({
+        key: 'cache_write_5m',
+        label: t('marketplace.cacheWriteLifetime', { ttl: '5m' }),
+        value: formatPerMillion(pricing.cache_write_5m_price_per_token),
+      })
+    } else if (hasPositiveValue(pricing.cache_write_price_per_token)) {
+      rows.push({
+        key: 'cache_write',
+        label: t('marketplace.cacheWrite'),
+        value: formatPerMillion(pricing.cache_write_price_per_token),
+      })
+    }
+    if (hasNonNegativeValue(pricing.cache_write_1h_price_per_token)) {
+      rows.push({
+        key: 'cache_write_1h',
+        label: t('marketplace.cacheWrite1h'),
+        value: formatPerMillion(pricing.cache_write_1h_price_per_token),
+      })
+    }
   }
   if (hasPositiveValue(pricing.cache_read_price_per_token)) {
     rows.push({
@@ -853,19 +1097,44 @@ function tokenPricingRowsFromValues(
       value: formatPerMillion(pricing.fast_output_price_per_token),
     })
   }
-  if (hasPositiveValue(pricing.fast_cache_write_price_per_token)) {
+  if (hasNonNegativeValue(pricing.fast_cache_write_30m_price_per_token)) {
     rows.push({
-      key: 'fast_cache_write',
-      label: t('marketplace.fastCacheWrite'),
-      value: formatPerMillion(pricing.fast_cache_write_price_per_token),
+      key: 'fast_cache_write_30m',
+      label: t('marketplace.cacheWriteLifetime', { ttl: '30m' }),
+      value: formatPerMillion(pricing.fast_cache_write_30m_price_per_token),
     })
   }
-  if (hasPositiveValue(pricing.fast_cache_write_1h_price_per_token)) {
+  if (hasNonNegativeValue(pricing.fast_cache_write_12h_price_per_token)) {
     rows.push({
-      key: 'fast_cache_write_1h',
-      label: t('marketplace.fastCacheWrite1h'),
-      value: formatPerMillion(pricing.fast_cache_write_1h_price_per_token),
+      key: 'fast_cache_write_12h',
+      label: t('marketplace.cacheWriteLifetime', { ttl: '12h' }),
+      value: formatPerMillion(pricing.fast_cache_write_12h_price_per_token),
     })
+  }
+  if (
+    !hasNonNegativeValue(pricing.fast_cache_write_30m_price_per_token) &&
+    !hasNonNegativeValue(pricing.fast_cache_write_12h_price_per_token)
+  ) {
+    if (hasNonNegativeValue(pricing.fast_cache_write_5m_price_per_token)) {
+      rows.push({
+        key: 'fast_cache_write_5m',
+        label: t('marketplace.cacheWriteLifetime', { ttl: '5m' }),
+        value: formatPerMillion(pricing.fast_cache_write_5m_price_per_token),
+      })
+    } else if (hasPositiveValue(pricing.fast_cache_write_price_per_token)) {
+      rows.push({
+        key: 'fast_cache_write',
+        label: t('marketplace.fastCacheWrite'),
+        value: formatPerMillion(pricing.fast_cache_write_price_per_token),
+      })
+    }
+    if (hasNonNegativeValue(pricing.fast_cache_write_1h_price_per_token)) {
+      rows.push({
+        key: 'fast_cache_write_1h',
+        label: t('marketplace.fastCacheWrite1h'),
+        value: formatPerMillion(pricing.fast_cache_write_1h_price_per_token),
+      })
+    }
   }
   if (hasPositiveValue(pricing.fast_cache_read_price_per_token)) {
     rows.push({
@@ -1144,8 +1413,8 @@ onMounted(async () => {
   await fetchMarketplace()
 })
 
-// Language changes reload localized catalog records while preserving the page's
-// current search and select filters through the shared locale-refresh subscription.
+// Language changes reload localized catalog records while reactive locale state
+// updates derived filter labels and preserves the current search and select filters.
 useLocaleRefresh(fetchMarketplace)
 </script>
 
@@ -1159,6 +1428,37 @@ useLocaleRefresh(fetchMarketplace)
   border-color: #dfcea3;
   background-color: #f7f2e5;
   color: #7c6128;
+}
+
+/*
+ * A card opened from global search pulses a brand-colored ring twice and fades out.
+ * Reduced motion skips the pulse; the card is still scrolled into view and filtered.
+ */
+.marketplace-card-flash {
+  animation: marketplace-card-flash 1.6s var(--motion-ease);
+  --flash-color: theme('colors.primary.600');
+}
+
+.dark .marketplace-card-flash {
+  --flash-color: theme('colors.primary.500');
+}
+
+@keyframes marketplace-card-flash {
+  0%,
+  50% {
+    box-shadow: 0 0 0 2px var(--flash-color);
+  }
+
+  25%,
+  100% {
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marketplace-card-flash {
+    animation-duration: 1ms;
+  }
 }
 
 .dark .marketplace-exclusive-tag {

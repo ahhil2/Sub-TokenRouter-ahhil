@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/TokenFlux/TokenRouter/internal/protocol/bridge"
+	geminiwire "github.com/TokenFlux/TokenRouter/internal/protocol/gemini"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/gemini/codeassist"
 )
@@ -83,6 +83,9 @@ type (
 		// location endpoint policy.
 		// service-account model endpoint builder
 		VertexURL func(string, bool) (string, error)
+		// ApplyHeaders finalizes provider identity after authentication and dialect
+		// defaults are installed. Nil leaves the constructed headers unchanged.
+		ApplyHeaders func(http.Header)
 	}
 )
 
@@ -168,7 +171,7 @@ func BuildRequest(ctx context.Context, body []byte, plan RequestPlan) (*http.Req
 	// Code Assist wrapper carries its separately prepared request representation
 	// and routing fields.
 	if !plan.Native && !wrapped {
-		wire = bridge.NativeNormalizeGeminiRequestForAIStudio(wire)
+		wire = geminiwire.NativeNormalizeGeminiRequestForAIStudio(wire)
 	}
 	// Capture the final wire count after wrapping and normalization so completion
 	// never depends on an earlier attempt or the client's original protocol shape.
@@ -185,6 +188,9 @@ func BuildRequest(ctx context.Context, body []byte, plan RequestPlan) (*http.Req
 	}
 	if wrapped {
 		req.Header.Set("User-Agent", codeassist.GeminiCLIUserAgent)
+	}
+	if plan.ApplyHeaders != nil {
+		plan.ApplyHeaders(req.Header)
 	}
 	return req, "x-request-id", nil
 }

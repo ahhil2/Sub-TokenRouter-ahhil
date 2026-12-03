@@ -394,6 +394,7 @@ export const useAppStore = defineStore('app', () => {
     loading,
     toasts,
     publicSettingsLoaded,
+    publicSettingsLoading,
     siteName,
     siteLogo,
     siteVersion,

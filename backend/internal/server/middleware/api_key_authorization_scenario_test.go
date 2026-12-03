@@ -1359,7 +1359,6 @@ func TestAPIKeyAuthEnforcesQuotaAndCredentials(t *testing.T) {
 	})
 
 	t.Run("旧配置仍检查配额", func(t *testing.T) {
-		t.Setenv("RUN_MODE", "simple")
 		// An exhausted key quota rejects the request before upstream execution.
 		// This key is shared by sibling subtests. Save both quota values before
 		// exhaustion and restore them afterward so later credential cases start with
@@ -2663,7 +2662,7 @@ func TestAPIKeyAuthIPRestrictionUsesTrustedPathWhenSwitchDisabled(t *testing.T) 
 	}
 
 	cfg := &config.Config{}
-	cfg.SetTrustForwardedIPForAPIKeyACL(false)
+	cfg.SetTrustForwardedHeaders(false)
 	apiKeyService := testkit.NewService(apiKeyRepo, nil, nil, nil, nil, nil, cfg)
 	apiKeyService.Start()
 	router := gin.New()
@@ -2779,7 +2778,7 @@ func TestAPIKeyAuthIPRestrictionUsesConfiguredTrustedProxy(t *testing.T) {
 	}
 
 	cfg := &config.Config{}
-	cfg.SetTrustForwardedIPForAPIKeyACL(false)
+	cfg.SetTrustForwardedHeaders(false)
 	apiKeyService := testkit.NewService(apiKeyRepo, nil, nil, nil, nil, nil, cfg)
 	apiKeyService.Start()
 	router := gin.New()
@@ -2832,7 +2831,7 @@ func TestAPIKeyAuthIPRestrictionUsesForwardedClientIPInDenialWhenTrusted(t *test
 	}
 
 	cfg := &config.Config{}
-	cfg.SetTrustForwardedIPForAPIKeyACL(false)
+	cfg.SetTrustForwardedHeaders(false)
 	apiKeyService := testkit.NewService(apiKeyRepo, nil, nil, nil, nil, nil, cfg)
 	apiKeyService.Start()
 	router := gin.New()
@@ -3578,12 +3577,6 @@ func (f fakeAPIKeyRepo) ListKeysByGroupID(ctx context.Context, groupID int64) ([
 	return nil, errors.New("not implemented")
 }
 
-// IncrementQuotaUsed rejects quota writes with the authentication fixture's
-// unimplemented-operation error.
-func (f fakeAPIKeyRepo) IncrementQuotaUsed(ctx context.Context, id int64, amount float64) (float64, error) {
-	return 0, errors.New("not implemented")
-}
-
 // UpdateLastUsed invokes the configured touch callback with the key ID and
 // timestamp. Without a callback it reports success and leaves fixture state
 // unchanged, keeping diagnostic persistence optional in these authorization
@@ -3593,25 +3586,6 @@ func (f fakeAPIKeyRepo) UpdateLastUsed(ctx context.Context, id int64, usedAt tim
 		return f.updateLastUsed(ctx, id, usedAt)
 	}
 	return nil
-}
-
-// IncrementRateLimitUsage accepts diagnostic spending updates and leaves
-// fixture counters unchanged.
-func (f fakeAPIKeyRepo) IncrementRateLimitUsage(ctx context.Context, id int64, cost float64) error {
-	return nil
-}
-
-// ResetRateLimitWindows accepts window resets and leaves authentication fixture
-// state unchanged.
-func (f fakeAPIKeyRepo) ResetRateLimitWindows(ctx context.Context, id int64) error {
-	return nil
-}
-
-// GetRateLimitData returns a fresh zero-valued rate-counter record for any key
-// ID. It reports success while keeping no persistent counters, so this Google
-// fixture supplies empty observations independently of request counting.
-func (f fakeAPIKeyRepo) GetRateLimitData(ctx context.Context, id int64) (*apikey.APIKeyRateLimitData, error) {
-	return &apikey.APIKeyRateLimitData{}, nil
 }
 
 // UpdateGroupIDByUserAndGroup rejects group rebinding with the fixture's
@@ -4093,12 +4067,6 @@ func (r *stubApiKeyRepo) ListKeysByGroupID(ctx context.Context, groupID int64) (
 	return nil, errors.New("not implemented")
 }
 
-// IncrementQuotaUsed rejects quota writes with the authentication fixture's
-// unimplemented-operation error.
-func (r *stubApiKeyRepo) IncrementQuotaUsed(ctx context.Context, id int64, amount float64) (float64, error) {
-	return 0, errors.New("not implemented")
-}
-
 // UpdateLastUsed invokes the configured touch callback with the key ID and
 // timestamp. Without a callback it reports success and leaves fixture state
 // unchanged, keeping diagnostic persistence optional in these authorization
@@ -4108,25 +4076,6 @@ func (r *stubApiKeyRepo) UpdateLastUsed(ctx context.Context, id int64, usedAt ti
 		return r.updateLastUsed(ctx, id, usedAt)
 	}
 	return nil
-}
-
-// IncrementRateLimitUsage accepts diagnostic spending updates and leaves
-// fixture counters unchanged.
-func (r *stubApiKeyRepo) IncrementRateLimitUsage(ctx context.Context, id int64, cost float64) error {
-	return nil
-}
-
-// ResetRateLimitWindows accepts window resets and leaves authentication fixture
-// state unchanged.
-func (r *stubApiKeyRepo) ResetRateLimitWindows(ctx context.Context, id int64) error {
-	return nil
-}
-
-// GetRateLimitData reports successful absence of a rate-counter record for any
-// key ID. It returns nil data because this standard authorization fixture
-// retains no repository rate state.
-func (r *stubApiKeyRepo) GetRateLimitData(ctx context.Context, id int64) (*apikey.APIKeyRateLimitData, error) {
-	return nil, nil
 }
 
 // FilterByGroup returns the supplied subscription slice for every group ID. Its
@@ -4373,14 +4322,13 @@ func RequireGroupAssignment(writeError gatewayhttp.GatewayErrorWriter) gin.Handl
 // Its bounded capacity supports the repeated-client fixtures; tests configure
 // threshold before constructing their service.
 func invalidAuthAbuseTestConfig(threshold int) *config.Config {
-	return &config.Config{
-		APIKeyAuth: config.APIKeyAuthCacheConfig{InvalidAbuse: config.InvalidAuthAbuseConfig{
-			// Minute-long windows make the retry header predictable in abuse assertions.
-			// Capacity bounds the fixture's retained client buckets during those
-			// repeated attempts.
-			Enabled: true, Threshold: threshold, WindowSeconds: 60, BlockSeconds: 60, Capacity: 256,
-		}},
-	}
+	return &config.Config{APIKey: config.APIKeyConfig{InvalidKeyAbuse: config.InvalidAuthAbuseConfig{
+		Enabled:       true,
+		Threshold:     threshold,
+		WindowSeconds: 60,
+		BlockSeconds:  60,
+		Capacity:      256,
+	}}}
 }
 
 // httpRequest constructs a POST with a fixed public peer and optional

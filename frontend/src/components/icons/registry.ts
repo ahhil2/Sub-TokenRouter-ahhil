@@ -58,7 +58,6 @@ import HandshakeIcon from './artwork/handshake'
 import HistoryIcon from './artwork/history'
 import HomeIcon from './artwork/home'
 import ImageIcon from './artwork/image'
-import ImagesIcon from './artwork/images'
 import InboxIcon from './artwork/inbox'
 import InfoIcon from './artwork/info'
 import KeyIcon from './artwork/key'
@@ -123,6 +122,9 @@ import WalletIcon from './artwork/wallet'
 import WrenchIcon from './artwork/wrench'
 import XIcon from './artwork/x'
 import ZapIcon from './artwork/zap'
+import CalendarPlusIcon from './artwork/calendar-plus'
+import SendIcon from './artwork/send'
+import PuzzleIcon from './artwork/puzzle'
 import type { IconDefinition } from './types'
 
 // registry.ts maps semantic icon names to the ported Lucide artwork files.
@@ -191,6 +193,9 @@ export const icons = {
   shield: ShieldIcon,
   menu: MenuIcon,
   calendar: CalendarIcon,
+  calendarPlus: CalendarPlusIcon,
+  send: SendIcon,
+  puzzle: PuzzleIcon,
   home: HomeIcon,
   terminal: TerminalIcon,
   gift: GiftIcon,
@@ -225,7 +230,6 @@ export const icons = {
   dashboard: LayoutDashboardIcon,
   modelMarketplace: StoreIcon,
   ranking: TrophyIcon,
-  batchImage: ImagesIcon,
   creative: PaletteIcon,
   affiliate: HandshakeIcon,
   folder: FolderIcon,

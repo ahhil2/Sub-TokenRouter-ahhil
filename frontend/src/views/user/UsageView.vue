@@ -3,6 +3,7 @@
     <div class="space-y-4">
       <UsageStatsCards
         :stats="usageStats"
+        :loading="endpointStatsLoading"
         :show-provider-cost="false"
         :show-standard-cost="false"
       />
@@ -97,29 +98,42 @@
         <div class="flex flex-wrap items-end gap-2" data-testid="usage-filter-toolbar">
           <FilterDropdown
             :active-count="activeFilterCount"
-            :columns="3"
             keep-mounted
             @reset="resetCurrentFilters"
           >
             <!-- Request IDs filter both usage and error records across the retained history, regardless of the selected date range. -->
             <RequestIdFilterField v-model="filters.request_id" @search="applyFilters" />
             <template v-if="activeTab === 'errors'">
-              <FilterField :label="t('usage.errors.keyName')">
-                <Select
+              <FilterField :label="t('usage.errors.keyName')" icon="key">
+                <FilterOptions
                   v-model="errorFilter.api_key_id"
                   :options="errorKeyOptions"
                   @change="applyErrorFilters"
                 />
               </FilterField>
-              <FilterField :label="t('usage.errors.category')">
-                <Select
+              <FilterField :label="t('usage.errors.model')" icon="cube">
+                <FilterOptions
+                  v-model="errorFilter.model"
+                  :options="errorModelOptions"
+                  searchable
+                  creatable
+                  :search-placeholder="t('usage.errors.modelPlaceholder')"
+                  @change="applyErrorFilters"
+                >
+                  <template #icon="{ value }">
+                    <ModelIcon :model="String(value)" size="16px" hide-fallback />
+                  </template>
+                </FilterOptions>
+              </FilterField>
+              <FilterField :label="t('usage.errors.category')" icon="tag">
+                <FilterOptions
                   v-model="errorFilter.category"
                   :options="errorCategoryOptions"
                   @change="applyErrorFilters"
                 />
               </FilterField>
-              <FilterField :label="t('usage.errors.status')">
-                <Select
+              <FilterField :label="t('usage.errors.status')" icon="exclamationCircle">
+                <FilterOptions
                   v-model="errorFilter.status_code"
                   :options="errorStatusOptions"
                   @change="applyErrorFilters"
@@ -127,36 +141,65 @@
               </FilterField>
             </template>
             <template v-else>
-              <FilterField :label="t('usage.apiKeyFilter')">
-                <Select
+              <FilterField :label="t('usage.apiKeyFilter')" icon="key">
+                <FilterOptions
                   v-model="filters.api_key_id"
                   :options="apiKeyOptions"
                   @change="applyFilters"
                 />
               </FilterField>
-              <FilterField :label="t('usage.type')">
-                <Select
+              <FilterField :label="t('usage.model')" icon="cube">
+                <FilterOptions
+                  v-model="filters.model"
+                  :options="modelOptions"
+                  searchable
+                  @change="applyFilters"
+                >
+                  <template #icon="{ value }">
+                    <ModelIcon :model="String(value)" size="16px" hide-fallback />
+                  </template>
+                </FilterOptions>
+              </FilterField>
+              <FilterField :label="t('admin.usage.group')" icon="folder">
+                <FilterOptions
+                  v-model="filters.group_id"
+                  :options="groupOptions"
+                  searchable
+                  @change="applyFilters"
+                >
+                  <template #icon="{ option }">
+                    <ProviderIcon
+                      v-if="option?.brand"
+                      :brand="String(option.brand)"
+                      size="16px"
+                      hide-fallback
+                    />
+                  </template>
+                </FilterOptions>
+              </FilterField>
+              <FilterField :label="t('usage.type')" icon="bolt">
+                <FilterOptions
                   v-model="filters.request_type"
                   :options="requestTypeOptions"
                   @change="applyFilters"
                 />
               </FilterField>
-              <FilterField :label="t('admin.usage.billingType')">
-                <Select
+              <FilterField :label="t('admin.usage.billingType')" icon="creditCard">
+                <FilterOptions
                   v-model="filters.billing_type"
                   :options="billingTypeOptions"
                   @change="applyFilters"
                 />
               </FilterField>
-              <FilterField :label="t('admin.usage.billingMode')">
-                <Select
+              <FilterField :label="t('admin.usage.billingMode')" icon="calculator">
+                <FilterOptions
                   v-model="filters.billing_mode"
                   :options="billingModeOptions"
                   @change="applyFilters"
                 />
               </FilterField>
-              <FilterField :label="t('usage.compactionFilter')">
-                <Select
+              <FilterField :label="t('usage.compactionFilter')" icon="minimize">
+                <FilterOptions
                   v-model="filters.native_compaction_v2"
                   :options="compactionOptions"
                   @change="applyFilters"
@@ -165,12 +208,10 @@
             </template>
           </FilterDropdown>
 
-          <FilterField
-            v-if="activeTab === 'errors'"
-            class="w-44"
-            data-usage-quick-filter="model"
-            :label="t('usage.errors.model')"
-          >
+          <div v-if="activeTab === 'errors'" class="w-44" data-usage-quick-filter="model">
+            <label class="mb-1 block text-xs text-text-tertiary">{{
+              t('usage.errors.model')
+            }}</label>
             <Select
               v-model="errorFilter.model"
               :options="errorModelOptions"
@@ -180,28 +221,28 @@
               :placeholder="t('usage.errors.modelPlaceholder')"
               @change="applyErrorFilters"
             />
-          </FilterField>
+          </div>
           <template v-else>
-            <FilterField class="w-44" data-usage-quick-filter="model" :label="t('usage.model')">
+            <div class="w-44" data-usage-quick-filter="model">
+              <label class="mb-1 block text-xs text-text-tertiary">{{ t('usage.model') }}</label>
               <Select
                 v-model="filters.model"
                 :options="modelOptions"
                 searchable
                 @change="applyFilters"
               />
-            </FilterField>
-            <FilterField
-              class="w-44"
-              data-usage-quick-filter="group"
-              :label="t('admin.usage.group')"
-            >
+            </div>
+            <div class="w-44" data-usage-quick-filter="group">
+              <label class="mb-1 block text-xs text-text-tertiary">{{
+                t('admin.usage.group')
+              }}</label>
               <Select
                 v-model="filters.group_id"
                 :options="groupOptions"
                 searchable
                 @change="applyFilters"
               />
-            </FilterField>
+            </div>
           </template>
 
           <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
@@ -232,7 +273,8 @@
                 <div
                   v-if="showColumnDropdown"
                   :inert="!showColumnDropdown || undefined"
-                  class="dropdown right-0 top-full z-50 mt-1 max-h-menu w-48 overflow-y-auto"
+                  class="dropdown top-full z-50 mt-1 max-h-menu overflow-y-auto"
+                  :style="columnPanelStyle"
                 >
                   <button
                     v-for="col in currentToggleableColumns"
@@ -262,11 +304,33 @@
             <button
               v-if="activeTab !== 'errors'"
               type="button"
-              @click="exportToCSV"
               :disabled="exporting"
+              data-testid="user-usage-direct-export-btn"
+              @click="exportToCSV"
+              class="btn btn-secondary whitespace-nowrap px-3 sm:px-4"
+              >{{ t('usage.exportDirectCsv') }}</button
+            >
+            <button
+              v-if="activeTab !== 'errors'"
+              type="button"
+              data-testid="user-usage-export-btn"
+              @click="openExportDialog"
               class="btn btn-primary whitespace-nowrap px-3 sm:px-4"
             >
-              {{ exporting ? t('usage.exporting') : t('usage.exportCsv') }}
+              <Icon
+                v-if="activeExportCount > 0"
+                name="loader"
+                size="sm"
+                class="animate-spin"
+                :animate-on-hover="false"
+              />
+              <span>
+                {{
+                  activeExportCount > 0
+                    ? t('usage.exportPanel.activeCountLabel', { count: activeExportCount })
+                    : t('usage.exportCsv')
+                }}
+              </span>
             </button>
           </div>
         </div>
@@ -306,6 +370,7 @@
           :show-provider-billing="false"
           :show-standard-cost="false"
           :show-upstream-endpoint="false"
+          :show-protocol-conversion="false"
           :user-clickable="false"
           :compact-user-column="isTeamOwner"
           :show-ip-geo-toolbar="false"
@@ -340,10 +405,23 @@
       />
     </div>
   </AppLayout>
+  <UsageExportDialog
+    :show="showExportDialog"
+    mode="user"
+    :start-date="startDate"
+    :end-date="endDate"
+    :filters="filters"
+    :filter-labels="exportFilterLabels"
+    @close="showExportDialog = false"
+    @tasks-changed="handleDialogTasksChanged"
+    @active-ids-changed="handleDialogActiveIdsChanged"
+  />
 </template>
 
 <script setup lang="ts">
+import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import RequestIdFilterField from '@/components/common/RequestIdFilterField.vue'
+import { useAnchoredPanel } from '@/composables/useAnchoredPanel'
 import { useLocaleRefresh } from '@/composables/useLocaleRefresh'
 import MotionTransition from '@/components/common/MotionTransition.vue'
 import { vContentReveal } from '@/directives/contentReveal'
@@ -365,6 +443,17 @@ import Select, { type SelectOption } from '@/components/common/Select.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import FilterDropdown from '@/components/common/FilterDropdown.vue'
 import FilterField from '@/components/common/FilterField.vue'
+import FilterOptions from '@/components/common/FilterOptions.vue'
+import {
+  BILLING_MODE_ICONS,
+  BILLING_TYPE_ICONS,
+  COMPACTION_ICONS,
+  ERROR_CATEGORY_ICONS,
+  REQUEST_TYPE_ICONS,
+  withOptionIcons,
+} from '@/components/common/filterOptionIcons'
+import ModelIcon from '@/components/common/ModelIcon.vue'
+import ProviderIcon from '@/components/common/ProviderIcon.vue'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'
 import IpGeoBatchToolbar from '@/components/common/IpGeoBatchToolbar.vue'
@@ -374,7 +463,7 @@ import EndpointDistributionChart from '@/components/charts/EndpointDistributionC
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import TeamMemberUsageCharts from '@/components/charts/TeamMemberUsageCharts.vue'
 import Icon from '@/components/icons/Icon.vue'
-import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
+import UsageExportDialog from '@/components/usage/UsageExportDialog.vue'
 import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { formatReasoningEffortMapping } from '@/utils/format'
@@ -385,6 +474,8 @@ import {
 import { resolveUsageRequestType, requestTypeToLegacyStream } from '@/utils/usageRequestType'
 import { calculateUsageTps } from '@/utils/usageTps'
 import { createUsagePageCursor, usagePageCursor } from '@/utils/usagePageCursor'
+import { useUsageExportIndicator } from '@/composables/useUsageExportIndicator'
+import { isTeamMissingError } from '@/utils/apiError'
 import type {
   EndpointStat,
   GroupStat,
@@ -397,23 +488,25 @@ import type {
   UserErrorRequest,
 } from '@/api/usage.types'
 import type { Column } from '@/components/common/table/types'
+import type { UsageExportFilterLabel } from '@/types/ui'
 import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
 
 // UsageView.vue loads personal and team usage with summaries, charts, error records, and
-// CSV export. Nullable selector values are normalized before querying, and request-ID
-// searches omit date limits while skipping distribution queries. Team owners receive the
-// member column and aggregate member history.
+// background CSV exports. Nullable selector values are normalized before querying, and
+// request-ID searches omit date limits while skipping distribution queries. Team owners
+// receive the member column and aggregate member history.
 //
 // Usage lists cancel superseded requests, and statistics loaders compare request sequences
 // before publishing results. Error retrieval checks the public visibility setting before
 // sending, with separate pagination and preferences. Locale refresh reloads visible errors
-// or clears inactive rows for the next visit. Export uses the user API and user-visible
-// fields, and browser column preferences remain separate from administrator settings.
+// or clears inactive rows for the next visit. Export opens UsageExportDialog with inherited
+// date bounds and filter chips, while browser column preferences remain separate from
+// administrator settings.
 
 // Translation and application notifications provide labels and request feedback for usage
 // records, filters, and export actions.
 const { t } = useI18n()
-// Export headers identify account charges and standard costs with their respective units.
+// CSV headers use the configured balance unit alongside standard USD costs.
 const { balanceUnitName, usdUnitName } = useBalanceDisplay()
 const appStore = useAppStore()
 
@@ -425,6 +518,8 @@ type EndpointSource = 'inbound' | 'upstream' | 'path'
 // Usage display state stores the current summary and page separately from trend and
 // distribution responses used by charts.
 const usageStats = ref<UsageStatsResponse | null>(null)
+// The summary scope identifies the filters that own the displayed numeric totals.
+let usageStatsScope = ''
 const usageLogs = ref<UsageLog[]>([])
 const trendData = ref<TrendDataPoint[]>([])
 const requestedModelStats = ref<ModelStat[]>([])
@@ -444,14 +539,19 @@ const teamMemberSeries = ref<
   }>
 >([])
 
-// Loading flags distinguish the records table, chart requests, and export operation so each
-// section can render its own progress.
+// Loading flags distinguish the records table and chart requests so each section can render
+// its own progress while showExportDialog coordinates background CSV export tasks.
 const loading = ref(false)
 const chartsLoading = ref(false)
 const modelStatsLoading = ref(false)
-const endpointStatsLoading = ref(false)
+const endpointStatsLoading = ref(true)
 const teamChartsLoading = ref(false)
+// Direct CSV downloads own a cancelable page request until the file is built.
 const exporting = ref(false)
+let exportAbortController: AbortController | null = null
+const showExportDialog = ref(false)
+const { activeExportCount, handleDialogTasksChanged, handleDialogActiveIdsChanged } =
+  useUsageExportIndicator('user', showExportDialog)
 // Error request state owns separate paging, sort, filters, loading, and totals so switching
 // tabs does not reuse usage pagination.
 const errorRows = ref<UserErrorRequest[]>([])
@@ -529,15 +629,21 @@ const errorCategoryCodes = [
 
 // errorCategoryOptions translates queryable error categories and supplies the empty string
 // that clears the selected category predicate.
-const errorCategoryOptions = computed<SelectOption[]>(() => [
-  { value: '', label: t('usage.errors.allCategories') },
-  ...errorCategoryCodes.map((c) => ({ value: c, label: t('usage.errors.categories.' + c) })),
-])
+const errorCategoryOptions = computed<SelectOption[]>(() =>
+  withOptionIcons(
+    [
+      { value: '', label: t('usage.errors.allCategories') },
+      ...errorCategoryCodes.map((c) => ({ value: c, label: t('usage.errors.categories.' + c) })),
+    ],
+    ERROR_CATEGORY_ICONS,
+  ),
+)
 
-// errorStatusOptions uses common status codes shared with administrator filters, keeping
-// codes selectable even when absent from the current page.
+// errorStatusOptions includes HTTP 200 for in-band stream errors alongside common status
+// codes shared with administrator filters, keeping codes selectable across pages.
 const errorStatusOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('usage.errors.allStatuses') },
+  { value: 200, label: '200' },
   ...COMMON_ERROR_STATUS_CODES.map((c) => ({ value: c, label: String(c) })),
 ])
 
@@ -613,8 +719,8 @@ type UsageFilterState = Omit<
   request_type: UsageRequestType | null
 }
 
-// filters owns the mutable usage query selection; page changes and exports combine these
-// values with sorting and paging.
+// filters owns the mutable usage query selection; page changes combine these values with
+// sorting and paging, while background exports inherit active predicates.
 const filters = ref<UsageFilterState>({
   start_date: startDate.value,
   end_date: endDate.value,
@@ -634,8 +740,7 @@ const pagination = reactive({
   page_size: getPersistedPageSize(),
   total: 0,
 })
-// sortState holds the server sort column and direction used consistently by displayed pages
-// and exports.
+// sortState holds the server sort column and direction used by displayed usage pages.
 const sortState = reactive({
   sort_by: 'created_at',
   sort_order: 'desc' as 'asc' | 'desc',
@@ -649,43 +754,65 @@ const granularityOptions = computed<SelectOption[]>(() => [
 ])
 // requestTypeOptions lists canonical usage request modes plus the null selection that
 // clears mode filtering in the query.
-const requestTypeOptions = computed<SelectOption[]>(() => [
-  { value: null, label: t('admin.usage.allTypes') },
-  { value: 'ws_v2', label: t('usage.ws') },
-  { value: 'live', label: t('usage.live') },
-  { value: 'stream', label: t('usage.stream') },
-  { value: 'sync', label: t('usage.sync') },
-])
+const requestTypeOptions = computed<SelectOption[]>(() =>
+  withOptionIcons(
+    [
+      { value: null, label: t('admin.usage.allTypes') },
+      { value: 'ws_v2', label: t('usage.ws') },
+      { value: 'live', label: t('usage.live') },
+      { value: 'stream', label: t('usage.stream') },
+      { value: 'sync', label: t('usage.sync') },
+    ],
+    REQUEST_TYPE_ICONS,
+  ),
+)
 // billingTypeOptions distinguishes balance and subscription usage while retaining null for
 // the unfiltered dropdown selection.
-const billingTypeOptions = computed<SelectOption[]>(() => [
-  { value: null, label: t('admin.usage.allBillingTypes') },
-  { value: 0, label: t('admin.usage.billingTypeBalance') },
-  { value: 1, label: t('admin.usage.billingTypeSubscription') },
-])
+const billingTypeOptions = computed<SelectOption[]>(() =>
+  withOptionIcons(
+    [
+      { value: null, label: t('admin.usage.allBillingTypes') },
+      { value: 0, label: t('admin.usage.billingTypeBalance') },
+      { value: 1, label: t('admin.usage.billingTypeSubscription') },
+    ],
+    BILLING_TYPE_ICONS,
+  ),
+)
 // billingModeOptions supplies translated token, per-request, image, and video choices for
 // the shared usage filter controls.
-const billingModeOptions = computed<SelectOption[]>(() => [
-  { value: null, label: t('admin.usage.allBillingModes') },
-  { value: 'token', label: t('admin.usage.billingModeToken') },
-  { value: 'per_request', label: t('admin.usage.billingModePerRequest') },
-  { value: 'image', label: t('admin.usage.billingModeImage') },
-  { value: 'video', label: t('admin.usage.billingModeVideo') },
-])
+const billingModeOptions = computed<SelectOption[]>(() =>
+  withOptionIcons(
+    [
+      { value: null, label: t('admin.usage.allBillingModes') },
+      { value: 'token', label: t('admin.usage.billingModeToken') },
+      { value: 'per_request', label: t('admin.usage.billingModePerRequest') },
+      { value: 'image', label: t('admin.usage.billingModeImage') },
+      { value: 'video', label: t('admin.usage.billingModeVideo') },
+    ],
+    BILLING_MODE_ICONS,
+  ),
+)
 // compactionOptions distinguishes native and legacy compaction and supplies a null choice
 // for requests without that predicate.
-const compactionOptions = computed<SelectOption[]>(() => [
-  { value: null, label: t('usage.allCompactions') },
-  { value: true, label: t('usage.nativeCompactionV2') },
-  { value: false, label: t('usage.legacyCompaction') },
-])
+const compactionOptions = computed<SelectOption[]>(() =>
+  withOptionIcons(
+    [
+      { value: null, label: t('usage.allCompactions') },
+      { value: true, label: t('usage.nativeCompactionV2') },
+      { value: false, label: t('usage.legacyCompaction') },
+    ],
+    COMPACTION_ICONS,
+  ),
+)
 
 // UsageKeyOption keeps key identity and name for the usage selectors.
 type UsageKeyOption = Pick<TeamAPIKey, 'id' | 'name'>
-// UsageGroupOption keeps group identity and display name for usage selectors.
+// UsageGroupOption keeps group identity, display name, and display brand for usage
+// selectors; the brand draws the group's filter-row icon.
 type UsageGroupOption = {
   id: number // selector record numeric identity
   name: string // selector option display name
+  brand?: string // group badge brand, absent for team key groups
 }
 // Filter option state combines available personal and team keys, their groups, and model
 // names accumulated from statistics.
@@ -703,10 +830,10 @@ const apiKeyOptions = computed<SelectOption[]>(() => [
   ...apiKeys.value.map((key) => ({ value: key.id, label: key.name })),
 ])
 // groupOptions prepends the unfiltered selection to available personal and team group
-// choices using their loaded display names.
+// choices using their loaded display names and brands.
 const groupOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('admin.usage.allGroups') },
-  ...groups.value.map((group) => ({ value: group.id, label: group.name })),
+  ...groups.value.map((group) => ({ value: group.id, label: group.name, brand: group.brand })),
 ])
 // modelOptions prepends the unfiltered selection to accumulated model names while
 // preserving the selected model after later refreshes.
@@ -736,8 +863,7 @@ const normalizedFilters = computed<UsageQueryParams>(() => {
 })
 
 // buildUsageListParams combines pagination, normalized filters, and the current server
-// sort. Displayed pages and CSV retrieval share this builder so their query selection and
-// ordering follow the same rules.
+// sort for the displayed usage record table.
 const buildUsageListParams = (page: number, pageSize: number): UsageQueryParams => ({
   page,
   page_size: pageSize,
@@ -792,25 +918,29 @@ const loadLogs = async () => {
 // summary can publish results.
 //
 // Current success replaces summary and inbound endpoint counts, clearing unsupported
-// upstream and raw-path arrays. Current failure clears endpoint arrays but retains the
-// earlier summary. The same sequence protects the loading flag, preventing a late
+// upstream and raw-path arrays. Current failure clears endpoint arrays and retains the
+// earlier summary only when its filtered scope matches. The same sequence protects the loading flag, preventing a late
 // completion from ending progress for a newer summary request.
 const loadStats = async () => {
   // Capture summary ownership before fetching so current statistics and
   // endpoint arrays publish together, with loading cleanup under the same
   // generation.
   const seq = ++statsReqSeq
+  const params = normalizedFilters.value
+  const scope = JSON.stringify(params)
+  if (scope !== usageStatsScope) usageStats.value = null
   endpointStatsLoading.value = true
   try {
-    const stats = await usageAPI.getStats(normalizedFilters.value)
+    const stats = await usageAPI.getStats(params)
     if (seq !== statsReqSeq) return
+    usageStatsScope = scope
     usageStats.value = stats
     inboundEndpointStats.value = stats.endpoints || []
     upstreamEndpointStats.value = []
     endpointPathStats.value = []
   } catch (error) {
-    // Only the newest failed summary clears endpoint arrays; the earlier summary total
-    // remains visible until another successful response replaces it.
+    // Only the active request clears charts when it fails; a matching summary
+    // remains available because its totals came from the same queried filters.
     if (seq !== statsReqSeq) return
     console.error('Failed to load usage stats:', error)
     inboundEndpointStats.value = []
@@ -1052,11 +1182,16 @@ const escapeCSVValue = (value: unknown): string => {
 // settlement clears export progress. Monetary headers identify account units and USD
 // costs while each data cell retains its recorded numeric precision.
 const exportToCSV = async () => {
+  if (exporting.value) return
   if (pagination.total === 0) {
     appStore.showWarning(t('usage.noDataToExport'))
     return
   }
   exporting.value = true
+  const controller = new AbortController()
+  exportAbortController = controller
+  const exportStart = startDate.value
+  const exportEnd = endDate.value
   appStore.showInfo(t('usage.preparingExport'))
   try {
     const allLogs: UsageLog[] = []
@@ -1066,12 +1201,16 @@ const exportToCSV = async () => {
     const selection = buildUsageListParams(1, pageSize)
     let cursor: string | undefined
     for (let page = 1; page <= totalPages; page++) {
-      const response = await usageAPI.query({
-        ...selection,
-        page,
-        cursor,
-        exact_total: cursor ? false : undefined,
-      })
+      const response = await usageAPI.query(
+        {
+          ...selection,
+          page,
+          cursor,
+          exact_total: cursor ? false : undefined,
+        },
+        { signal: controller.signal },
+      )
+      if (controller.signal.aborted) return
       allLogs.push(...response.items)
       if (response.items.length < pageSize) break
       cursor = usagePageCursor(selection.sort_by, response.items[response.items.length - 1])
@@ -1134,23 +1273,112 @@ const exportToCSV = async () => {
     ].join('\n')
     // Prefix UTF-8 data for spreadsheet decoding, then create a temporary URL used by the
     // download anchor before releasing that URL.
+    if (controller.signal.aborted) return
     const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' })
     const url = window.URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `usage_${startDate.value}_to_${endDate.value}.csv`
+    link.download = `usage_${exportStart}_to_${exportEnd}.csv`
     link.click()
     window.URL.revokeObjectURL(url)
     appStore.showSuccess(t('usage.exportSuccess'))
   } catch (error) {
     // Report export failure and release busy state through finally; no success
     // notification is emitted for a partially constructed download.
+    if (controller.signal.aborted) return
     console.error('CSV Export failed:', error)
     appStore.showError(t('usage.exportFailed'))
   } finally {
+    exportAbortController = null
     exporting.value = false
   }
 }
+
+// openExportDialog opens the background CSV export panel with inherited date bounds and
+// active filter chips.
+const openExportDialog = () => {
+  showExportDialog.value = true
+}
+
+// exportFilterLabels summarizes active usage predicates into human-readable chips for
+// UsageExportDialog, preserving zero-valued balance billing and false-valued compaction.
+const exportFilterLabels = computed<UsageExportFilterLabel[]>(() => {
+  const chips: UsageExportFilterLabel[] = []
+  const current = filters.value
+
+  if (typeof current.request_id === 'string' && current.request_id.trim() !== '') {
+    chips.push({
+      key: 'request_id',
+      label: t('requests.id'),
+      value: current.request_id.trim(),
+    })
+  }
+  if (typeof current.api_key_id === 'number' && current.api_key_id > 0) {
+    const keyName = apiKeys.value.find((item) => item.id === current.api_key_id)?.name
+    chips.push({
+      key: 'api_key_id',
+      label: t('usage.apiKeyFilter'),
+      value: keyName || `#${current.api_key_id}`,
+    })
+  }
+  if (typeof current.model === 'string' && current.model.trim() !== '') {
+    chips.push({
+      key: 'model',
+      label: t('usage.model'),
+      value: current.model.trim(),
+    })
+  }
+  if (typeof current.group_id === 'number' && current.group_id > 0) {
+    const groupName = groups.value.find((item) => item.id === current.group_id)?.name
+    chips.push({
+      key: 'group_id',
+      label: t('admin.usage.group'),
+      value: groupName || `#${current.group_id}`,
+    })
+  }
+  if (typeof current.request_type === 'string' && current.request_type.trim() !== '') {
+    const typeLabel = requestTypeOptions.value.find(
+      (item) => item.value === current.request_type,
+    )?.label
+    chips.push({
+      key: 'request_type',
+      label: t('usage.type'),
+      value: typeLabel || current.request_type,
+    })
+  }
+  if (typeof current.billing_type === 'number' && !Number.isNaN(current.billing_type)) {
+    const billingLabel = billingTypeOptions.value.find(
+      (item) => item.value === current.billing_type,
+    )?.label
+    chips.push({
+      key: 'billing_type',
+      label: t('admin.usage.billingType'),
+      value: billingLabel || String(current.billing_type),
+    })
+  }
+  if (typeof current.billing_mode === 'string' && current.billing_mode.trim() !== '') {
+    const modeLabel = billingModeOptions.value.find(
+      (item) => item.value === current.billing_mode,
+    )?.label
+    chips.push({
+      key: 'billing_mode',
+      label: t('admin.usage.billingMode'),
+      value: modeLabel || current.billing_mode,
+    })
+  }
+  if (typeof current.native_compaction_v2 === 'boolean') {
+    const compactionLabel = compactionOptions.value.find(
+      (item) => item.value === current.native_compaction_v2,
+    )?.label
+    chips.push({
+      key: 'native_compaction_v2',
+      label: t('usage.compactionFilter'),
+      value: compactionLabel || String(current.native_compaction_v2),
+    })
+  }
+
+  return chips
+})
 
 // Usage column constants define mandatory fields, default hidden choices, and the browser
 // storage namespace for saved preferences.
@@ -1294,10 +1522,13 @@ const toggleCurrentColumn = (key: string) => {
   else toggleColumn(key)
 }
 
-// Column menu state owns the dropdown visibility and container used to recognize clicks
-// outside its controls.
+// Column menu state owns the dropdown visibility, container for outside-click dismissal,
+// and viewport-clamped horizontal style.
 const showColumnDropdown = ref(false)
 const columnDropdownRef = ref<HTMLElement | null>(null)
+const { panelStyle: columnPanelStyle } = useAnchoredPanel(columnDropdownRef, showColumnDropdown, {
+  widthRem: 12,
+})
 // handleColumnClickOutside closes the column menu when a document click lands outside its
 // container. A missing container leaves visibility untouched, allowing the handler to run
 // during mount transitions.
@@ -1307,48 +1538,147 @@ const handleColumnClickOutside = (event: MouseEvent) => {
   }
 }
 
+// filterOptionsReqSeq orders overlapping option refreshes so stale responses cannot overwrite
+// newer personal and team candidate sets.
+let filterOptionsReqSeq = 0
+
+// ownerScopeKey encodes the active team and user identity for owner-only member charts.
+// Non-owner memberships and missing teams return null so callers clear or reject stale
+// member-usage responses across role, team, and account transitions.
+const ownerScopeKey = (context: TeamContext | null): string | null =>
+  context?.membership.role === 'owner' ? `${context.team.id}:${context.membership.user_id}` : null
+
+// clearOwnerMemberState invalidates in-flight member-usage queries and clears owner-only
+// member records and chart series. Callers invoke it whenever owner authority ends or
+// switches teams or accounts so stale member data disappears even when other lookups fail.
+const clearOwnerMemberState = () => {
+  teamStatsReqSeq++
+  teamChartsLoading.value = false
+  teamMembers.value = []
+  teamMemberSeries.value = []
+}
+
+// clearTeamOwnerState clears the active team context alongside owner-only member records.
+// Invoking it also advances teamStatsReqSeq so pending member-usage responses cannot backfill.
+const clearTeamOwnerState = () => {
+  teamContext.value = null
+  clearOwnerMemberState()
+}
+
+// observeTeamMembershipLoss starts a team endpoint request and clears owner state as soon as
+// that individual call reports missing membership for the active option-refresh sequence. The
+// original rejection still propagates so Promise.allSettled prioritizes unexpected 500 errors.
+const observeTeamMembershipLoss = <T,>(seq: number, request: () => Promise<T>): Promise<T> => {
+  let pending: Promise<T>
+  try {
+    pending = request()
+  } catch (error) {
+    // Convert synchronous mock or client throws into rejections so cleanup and allSettled share one path.
+    pending = Promise.reject(error)
+  }
+  return pending.catch((error) => {
+    if (isTeamMissingError(error) && seq === filterOptionsReqSeq) {
+      // Clear owner columns and member-usage state immediately instead of waiting for the sibling request.
+      clearTeamOwnerState()
+    }
+    throw error
+  })
+}
+
+// loadTeamFilterData starts team identity discovery alongside personal option loads, then
+// fetches team keys and owner membership lists concurrently after identity resolves.
+//
+// Sequence validation runs as soon as teamAPI.current settles so confirmed role demotions,
+// team switches, or user changes immediately clear prior owner charts and invalidate older
+// memberUsage requests. Each concurrent key and member request clears team and owner state
+// the instant it reports missing membership, while Promise.allSettled still prioritizes any
+// unexpected server failure across both outcomes.
+const loadTeamFilterData = async (
+  seq: number,
+): Promise<{
+  context: TeamContext | null // Active team membership context or null when absent.
+  keys: TeamAPIKey[] // Visible team API keys.
+  members: TeamMembership[] // Team membership list for owners.
+}> => {
+  let context: TeamContext
+  try {
+    context = await teamAPI.current()
+  } catch (error) {
+    // Absence of a team is expected for personal accounts; current sequences clear prior
+    // owner state immediately while unexpected errors abort option publication.
+    if (!isTeamMissingError(error)) throw error
+    if (seq === filterOptionsReqSeq) {
+      clearTeamOwnerState()
+    }
+    return { context: null, keys: [], members: [] }
+  }
+
+  // Publish confirmed identity transitions immediately for the active sequence so demotions
+  // or switches to another team or user clear old owner charts before key/member lookups settle.
+  if (seq === filterOptionsReqSeq) {
+    const previousOwnerKey = ownerScopeKey(teamContext.value)
+    const nextOwnerKey = ownerScopeKey(context)
+    if (nextOwnerKey === null || (previousOwnerKey !== null && previousOwnerKey !== nextOwnerKey)) {
+      clearOwnerMemberState()
+    }
+    teamContext.value = context
+  } else {
+    return { context: null, keys: [], members: [] }
+  }
+
+  const [keysOutcome, membersOutcome] = await Promise.allSettled([
+    observeTeamMembershipLoss(seq, () => teamAPI.keys()),
+    context.membership.role === 'owner'
+      ? observeTeamMembershipLoss(seq, () => teamAPI.members())
+      : Promise.resolve<TeamMembership[]>([]),
+  ])
+
+  // Prioritize unexpected server failures over missing-membership errors deterministically
+  // regardless of whether keys or members rejected first.
+  if (keysOutcome.status === 'rejected' && !isTeamMissingError(keysOutcome.reason)) {
+    throw keysOutcome.reason
+  }
+  if (membersOutcome.status === 'rejected' && !isTeamMissingError(membersOutcome.reason)) {
+    throw membersOutcome.reason
+  }
+  if (keysOutcome.status === 'rejected' || membersOutcome.status === 'rejected') {
+    return { context: null, keys: [], members: [] }
+  }
+
+  return { context, keys: keysOutcome.value, members: membersOutcome.value }
+}
+
 // loadFilterOptions combines personal keys and groups with available team data. Personal
-// lookups start together; team context determines whether owner membership records are also
-// requested. Missing team membership is treated as a personal-only result.
+// lookups and team identity discovery start in parallel; team keys and owner membership
+// records wait for team identity resolution, and missing team membership publishes personal
+// choices alone.
 //
 // Keys and groups are deduplicated by numeric identity, and team-key group names augment
-// personal group choices. Unexpected team failures abort publication and are logged by the
-// outer handler. After options publish, owner member usage loads through its separate
-// scope-aware loader, retaining aggregate history supplied by that endpoint.
+// personal group choices. Unexpected failures abort publication and leave previous state
+// intact. After options publish, owner member usage loads through its scope-aware loader.
 const loadFilterOptions = async () => {
+  const seq = ++filterOptionsReqSeq
   try {
-    const [personalKeys, availableGroups] = await Promise.all([
+    const [personalKeys, availableGroups, teamData] = await Promise.all([
       keysAPI.list(1, 100, { scope: 'personal' }),
       userGroupsAPI.getAvailable('personal', undefined, false),
+      loadTeamFilterData(seq),
     ])
-    let teamKeys: TeamAPIKey[] = []
-    try {
-      teamContext.value = await teamAPI.current()
-      const requests: [Promise<TeamAPIKey[]>, Promise<TeamMembership[]> | null] = [
-        teamAPI.keys(),
-        teamContext.value.membership.role === 'owner' ? teamAPI.members() : null,
-      ]
-      teamKeys = await requests[0]
-      teamMembers.value = requests[1] ? await requests[1] : []
-    } catch (error: any) {
-      // Absence of a team is expected for personal accounts, so clear team state for known
-      // membership failures and propagate other failures.
-      const noTeam =
-        error?.reason === 'TEAM_NOT_FOUND' ||
-        error?.reason === 'TEAM_MEMBERSHIP_REQUIRED' ||
-        error?.response?.status === 404
-      if (!noTeam) throw error
-      teamContext.value = null
-      teamMembers.value = []
-    }
+    if (seq !== filterOptionsReqSeq) return
+    teamContext.value = teamData.context
+    teamMembers.value = teamData.members
     const uniqueKeys = new Map<number, UsageKeyOption>()
-    for (const key of [...personalKeys.items, ...teamKeys])
+    for (const key of [...personalKeys.items, ...teamData.keys])
       uniqueKeys.set(key.id, { id: key.id, name: key.name })
     apiKeys.value = [...uniqueKeys.values()]
     const uniqueGroups = new Map<number, UsageGroupOption>()
     for (const group of availableGroups)
-      uniqueGroups.set(group.id, { id: group.id, name: group.display_name || group.name })
-    for (const key of teamKeys) {
+      uniqueGroups.set(group.id, {
+        id: group.id,
+        name: group.display_name || group.name,
+        brand: group.display_brand,
+      })
+    for (const key of teamData.keys) {
       if (key.group_id && key.group_name)
         uniqueGroups.set(key.group_id, { id: key.group_id, name: key.group_name })
     }
@@ -1371,12 +1701,13 @@ const loadFilterOptions = async () => {
 // member history while preserving the backend's inclusion of departed members.
 const loadTeamMemberUsage = async () => {
   if (filters.value.request_id?.trim()) return
-  if (!isTeamOwner.value) {
-    teamMemberSeries.value = []
+  const targetOwnerKey = ownerScopeKey(teamContext.value)
+  if (!targetOwnerKey) {
+    clearOwnerMemberState()
     return
   }
-  // Capture member request ownership before fetching so successful actor rows
-  // and loading cleanup remain tied to the latest requested date range.
+  // Capture member request ownership and team/user scope before fetching so successful actor
+  // rows and loading cleanup remain tied to the latest requested date range and team owner.
   const seq = ++teamStatsReqSeq
   teamChartsLoading.value = true
   try {
@@ -1384,7 +1715,7 @@ const loadTeamMemberUsage = async () => {
       from: startDate.value,
       to: endDate.value,
     })
-    if (seq !== teamStatsReqSeq) return
+    if (seq !== teamStatsReqSeq || ownerScopeKey(teamContext.value) !== targetOwnerKey) return
     teamMemberSeries.value = series.map((member) => ({
       userID: member.actor_user_id,
       label: member.display_name,
@@ -1393,11 +1724,13 @@ const loadTeamMemberUsage = async () => {
   } catch (error) {
     // Only the newest failed member query clears the chart series so an old rejection
     // cannot erase later team history.
-    if (seq !== teamStatsReqSeq) return
+    if (seq !== teamStatsReqSeq || ownerScopeKey(teamContext.value) !== targetOwnerKey) return
     console.error('Failed to load team member usage charts:', error)
     teamMemberSeries.value = []
   } finally {
-    if (seq === teamStatsReqSeq) teamChartsLoading.value = false
+    if (seq === teamStatsReqSeq && ownerScopeKey(teamContext.value) === targetOwnerKey) {
+      teamChartsLoading.value = false
+    }
   }
 }
 
@@ -1488,6 +1821,7 @@ onMounted(() => {
 // Release page-owned request controllers and the outside-click listener when leaving this
 // view so pending cancelable work cannot retain those resources.
 onUnmounted(() => {
+  exportAbortController?.abort()
   abortController?.abort()
   document.removeEventListener('click', handleColumnClickOutside)
 })

@@ -445,6 +445,29 @@ func TestVerifyCaptchaReadsProviderConfigurationOnce(t *testing.T) {
 	require.Equal(t, 1, verifier.calls)
 }
 
+// TestOptionalCaptchaReportsTheVerifiedSnapshot checks disabled and enabled optional verification under authentication's stricter startup requirement.
+// Optional callers receive the actual selected state from one read, while the ordinary authentication entry still rejects a disabled provider.
+func TestOptionalCaptchaReportsTheVerifiedSnapshot(t *testing.T) {
+	repo := &captchaSettingsStore{values: map[string]string{}}
+	verifier := &tencentCaptchaVerifierStub{response: &identity.TencentCaptchaVerifyResponse{CaptchaCode: 1}}
+	service := newAuthServiceForCaptchaRepoTest(repo, true, nil, verifier)
+	enabled, err := service.VerifyOptionalCaptcha(t.Context(), identity.CaptchaProof{}, "192.0.2.7")
+	require.NoError(t, err)
+	require.False(t, enabled)
+	require.Equal(t, 1, repo.getMultipleCalls)
+	require.ErrorIs(t, service.VerifyCaptcha(t.Context(), identity.CaptchaProof{}, "192.0.2.7"), identity.ErrTurnstileNotConfigured)
+	repo.values = tencentCaptchaSettings()
+	before := repo.getMultipleCalls
+	enabled, err = service.VerifyOptionalCaptcha(t.Context(), identity.CaptchaProof{TencentTicket: "ticket", TencentRandstr: "random"}, "192.0.2.7")
+	require.NoError(t, err)
+	require.True(t, enabled)
+	require.Equal(t, before+1, repo.getMultipleCalls)
+	require.Equal(t, 1, verifier.calls)
+	repo.err = errors.New("settings unavailable")
+	_, err = service.VerifyOptionalCaptcha(t.Context(), identity.CaptchaProof{}, "192.0.2.7")
+	require.ErrorIs(t, err, identity.ErrServiceUnavailable)
+}
+
 // TestVerifyCaptchaRejectsEnabledTencentProviderWithIncompleteCredentials
 // enables Tencent with only its application ID present. Configuration
 // rejection follows one batch read and leaves the vendor invocation count at
@@ -987,11 +1010,19 @@ func TestAuthService_LoginOrRegisterOAuthWithTokenPair_ExistingUserDoesNotGrantA
 // settings from supplied DingTalk startup values and shared runtime strings.
 // It omits user storage because its callers exercise the registration-bypass
 // predicate, with provider validation delegated to production readers.
-func newAuthServiceWithDingTalkCfg(settings map[string]string, dtCfg config.DingTalkConnectConfig) *identity.AuthService {
+func newAuthServiceWithDingTalkCfg(settings map[string]string, dtCfg config.DingTalkOAuthConfig) *identity.AuthService {
 	cfg := &config.Config{
-		JWT:      config.JWTConfig{Secret: "test-secret", ExpireHour: 1},
-		Default:  config.DefaultConfig{UserBalance: 3.5, UserConcurrency: 2},
-		DingTalk: dtCfg,
+		Auth: config.AuthConfig{
+			JWT: config.JWTConfig{
+				Secret:                "test-secret",
+				AccessTokenTTLMinutes: 60,
+			},
+			OAuth: config.OAuthProvidersConfig{DingTalk: dtCfg},
+		},
+		UserDefaults: config.UserDefaultsConfig{
+			Balance:     3.5,
+			Concurrency: 2,
+		},
 	}
 	settingService := newAuthSettingsFixture(&settingRepoStub{values: settings}, cfg)
 	return identitytestkit.Auth(nil, &identity.AuthDependencies{Options: identitytestkit.AuthOptions(cfg), Settings: authSettingsPort(settingService)})
@@ -1001,8 +1032,8 @@ func newAuthServiceWithDingTalkCfg(settings map[string]string, dtCfg config.Ding
 // accepted by local DingTalk configuration validation. Enablement and policy
 // remain zero for cases to set independently; the example addresses perform
 // no upstream identity verification.
-func minDingTalkURLs() config.DingTalkConnectConfig {
-	return config.DingTalkConnectConfig{
+func minDingTalkURLs() config.DingTalkOAuthConfig {
+	return config.DingTalkOAuthConfig{
 		ClientID:            "test-client",
 		ClientSecret:        "test-secret",
 		AuthorizeURL:        "https://example.com/oauth2/auth",
@@ -1027,9 +1058,9 @@ func TestCanBypassRegistrationDisabledForOAuth(t *testing.T) {
 		// values respectively. The settings fixture retains the map while
 		// OAuthSettings snapshots the startup values before the predicate reads its
 		// effective configuration.
-		settings map[string]string            // shared runtime provider settings
-		dtCfg    config.DingTalkConnectConfig // startup DingTalk configuration values
-		want     bool                         // expected registration bypass observation
+		settings map[string]string          // shared runtime provider settings
+		dtCfg    config.DingTalkOAuthConfig // startup DingTalk configuration values
+		want     bool                       // expected registration bypass observation
 	}{
 		{
 			name:         "non-dingtalk source → false",
@@ -1186,13 +1217,13 @@ func newAuthServiceForRegisterTurnstileTest(values map[string]string, verifier i
 // the optional repository capabilities it implements.
 func newEmailNormalizationAuthService(repo identity.UserRepository, settings map[string]string) *identity.AuthService {
 	cfg := &config.Config{
-		JWT: config.JWTConfig{
-			Secret:     "test-secret",
-			ExpireHour: 1,
-		},
-		Default: config.DefaultConfig{
-			UserBalance:     3.5,
-			UserConcurrency: 2,
+		Auth: config.AuthConfig{JWT: config.JWTConfig{
+			Secret:                "test-secret",
+			AccessTokenTTLMinutes: 60,
+		}},
+		UserDefaults: config.UserDefaultsConfig{
+			Balance:     3.5,
+			Concurrency: 2,
 		},
 	}
 

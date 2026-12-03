@@ -8,7 +8,6 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
@@ -162,7 +161,7 @@ func (b *openAIMessageAttemptBridge) Forward() textflow.ResponseOutcome {
 	// conversion, keeping each provider attempt from inheriting mutable
 	// output from the previous conversion.
 	attemptBody := b.mappedBodyForMessages(b.groupMappingMsg.Mapped, b.groupMappingMsg.MappedModel)
-	b.writerSizeBeforeForward = b.c.Writer.Size()
+	b.writerSizeBeforeForward = gatewayhttp.HeartbeatAdjustedWrittenSize(b.c)
 	// Retire provider capacity after policy rejection or exchange return,
 	// while retaining the result for native interception, Cyber processing,
 	// and completion capture by the loop.
@@ -181,11 +180,23 @@ func (b *openAIMessageAttemptBridge) Forward() textflow.ResponseOutcome {
 	if gatewayhttp.NativeMessageIntercepted(b.c) {
 		return textflow.ResponseOutcome{Outcome: textflow.Outcome{Stop: true}}
 	}
-	var cyberBlockBodyMsg []byte
 	if gatewayhttp.GetOpsCyberPolicy(b.c) != nil {
-		cyberBlockBodyMsg = b.body
+		// Hash the admitted body only when a Cyber policy mark is present, and
+		// share that cached digest with subsequent Messages completion capture.
+		b.cyberPolicyHandled = b.binding().recordCyberPolicyIfMarked(
+			b.c,
+			b.apiKey,
+			b.provider,
+			b.subscription,
+			b.reqModel,
+			err != nil,
+			b.body,
+			gatewayhttp.ClientRequestedUsageFields(b.c, b.groupMappingMsg, b.reqModel, ""),
+			b.payloadHash(),
+		)
+	} else {
+		b.cyberPolicyHandled = false
 	}
-	b.cyberPolicyHandled = b.binding().recordCyberPolicyIfMarked(b.c, b.apiKey, b.provider, b.subscription, b.reqModel, err != nil, cyberBlockBodyMsg, gatewayhttp.ClientRequestedUsageFields(b.c, b.groupMappingMsg, b.reqModel, ""), billing.HashUsageRequestPayload(b.body))
 	forwardDurationMs := time.Since(forwardStart).Milliseconds()
 	upstreamLatencyMs, _ := GetContextInt64(b.c, gatewayhttp.OpsUpstreamLatencyMsKey)
 	responseLatencyMs := forwardDurationMs
@@ -228,7 +239,7 @@ func (b *openAIMessageAttemptBridge) Complete() {
 	}
 	completionInput := b.captureCompletion(gatewaycapture.OpenAICapture{
 		Result:             res,
-		RequestPayloadHash: billing.HashUsageRequestPayload(b.body),
+		RequestPayloadHash: b.payloadHash(),
 		PricingUsageFields: b.groupMappingMsg.ToUsageFields(b.reqModel, res.UpstreamModel),
 	})
 	completionUserID := b.subject.UserID
@@ -265,10 +276,11 @@ func (b *openAIMessageAttemptBridge) PartialImages(err error) {
 //
 // Changed output delegates health observation and Anthropic terminal error
 // handling before returning false, protecting the current stream from a second
-// provider's content. Otherwise the classified error decides whether scheduling
-// failure is reported using currentRoutingModel. The text loop owns retry
-// waiting and provider switch allowances after this readiness callback returns
-// true.
+// provider's content. Otherwise already-written heartbeat headers promote
+// streamStarted so later selection or exhaustion paths emit SSE, and the
+// classified error decides whether scheduling failure is reported using
+// currentRoutingModel. The text loop owns retry waiting and provider switch
+// allowances after this readiness callback returns true.
 func (b *openAIMessageAttemptBridge) RetryReady(failure *textflow.AttemptFailure) bool {
 	err := failure.Cause
 	var failoverErr *forwardcore.UpstreamFailoverError
@@ -286,10 +298,15 @@ func (b *openAIMessageAttemptBridge) RetryReady(failure *textflow.AttemptFailure
 	// Cyber warning handling can emit Messages output. Recheck actual bytes
 	// against the captured baseline before replay so another provider
 	// cannot extend that started response.
-	if b.c.Writer.Size() != b.writerSizeBeforeForward {
+	if gatewayhttp.HeartbeatAdjustedWrittenSize(b.c) != b.writerSizeBeforeForward {
 		b.binding().observeOpenAIProviderHealthFailure(b.c.Request.Context(), b.provider, err)
 		b.binding().handleAnthropicFailoverExhausted(b.c, failoverErr, true)
 		return false
+	}
+	// Replay may remain safe after early heartbeat headers were committed. Mark
+	// the stream before another attempt so later exhaustion uses SSE framing.
+	if b.streamStarted != nil && b.c.Writer.Written() {
+		*b.streamStarted = true
 	}
 	if failoverErr.ShouldReportProviderScheduleFailure() {
 		b.binding().reportOpenAIProviderScheduleResult(b.provider, OpenAIProviderScheduleModel(b.c, b.provider, b.currentRoutingModel, false, nil), false, nil, err)
@@ -340,7 +357,15 @@ func (b *openAIMessageAttemptBridge) Switching(failure *textflow.AttemptFailure,
 // suppress it. Diagnostics retain the selected fallback and communication
 // observations.
 func (b *openAIMessageAttemptBridge) OtherFailure(err error) {
-	if gatewayhttp.FailoverClientGone(b.c) || b.result != nil && b.result.ClientDisconnect {
+	// A mixed-platform native executor can already have delivered a local
+	// capability error. No provider failure or upstream warning follows that refusal.
+	if gatewayhttp.IsResponseCommitted(b.c) && routing.IsModelAttributeError(err) {
+		return
+	}
+
+	// Stop before provider penalties or Anthropic 502 fallback when the client
+	// disconnected either mid-stream or before upstream headers arrived.
+	if gatewayhttp.MarkClientDisconnect(b.c, b.result != nil && b.result.ClientDisconnect) {
 		b.reqLog.Info("openai_messages.client_disconnected",
 			zap.Int64("provider_id", b.provider.Record.ID),
 			zap.Error(err),
@@ -361,7 +386,7 @@ func (b *openAIMessageAttemptBridge) OtherFailure(err error) {
 	// Cyber warning callbacks can write Messages errors. Recheck
 	// communication and byte observations before supplying a default
 	// response so their terminal output is retained.
-	if !upstreamErrorAlreadyCommunicated && (!recordedWarning || b.c.Writer.Size() == b.writerSizeBeforeForward) {
+	if !upstreamErrorAlreadyCommunicated && (!recordedWarning || gatewayhttp.HeartbeatAdjustedWrittenSize(b.c) == b.writerSizeBeforeForward) {
 		b.wroteFallback = b.binding().ensureAnthropicErrorResponse(b.c, *b.streamStarted)
 	}
 	b.reqLog.Warn("openai_messages.forward_failed",

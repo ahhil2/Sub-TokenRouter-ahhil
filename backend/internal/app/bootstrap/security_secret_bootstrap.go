@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"log"
 	"strings"
 	"time"
 
@@ -13,10 +12,12 @@ import (
 	"github.com/TokenFlux/TokenRouter/ent/securitysecret"
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	postgresinfra "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 )
 
-// security_secret_bootstrap.go resolves and persists the JWT signing secret
-// shared by application instances.
+// security_secret_bootstrap.go resolves persisted JWT and MCP OAuth signing
+// secrets retained across backend restarts. OAuth always prepares its independent
+// generated key so configuring the frontend URL can enable it at runtime.
 // Multiple application instances need the same persisted JWT signing value
 // even when their configured or generated candidates differ. Bootstrap trims
 // the configured value, inserts a candidate only when its key is absent, then
@@ -42,7 +43,7 @@ const (
 // test cases inject failures before restoring the process-wide function.
 var readRandomBytes = rand.Read
 
-// ensureBootstrapSecrets resolves the persisted JWT value and writes it into
+// ensureBootstrapSecrets resolves independent JWT and OAuth signing keys into
 // cfg. Nil client or cfg returns an error, and cfg.JWT.Secret is trimmed
 // before lookup or persistence, so a later failure can leave that trimmed
 // value in cfg.
@@ -63,18 +64,25 @@ func ensureBootstrapSecrets(ctx context.Context, client *ent.Client, cfg *config
 		return fmt.Errorf("nil config")
 	}
 
-	cfg.JWT.Secret = strings.TrimSpace(cfg.JWT.Secret)
-	if cfg.JWT.Secret != "" {
-		storedSecret, err := createSecuritySecretIfAbsent(ctx, client, securitySecretKeyJWT, cfg.JWT.Secret)
+	// Resolve signing material even before a frontend URL is configured, so
+	// enabling OAuth through site settings does not require restarting the service.
+	value, _, err := getOrCreateGeneratedSecuritySecret(ctx, client, "mcp_oauth_secret", 32)
+	if err != nil {
+		return fmt.Errorf("ensure MCP OAuth secret: %w", err)
+	}
+	cfg.MCPOAuthSigningSecret = value
+	cfg.Auth.JWT.Secret = strings.TrimSpace(cfg.Auth.JWT.Secret)
+	if cfg.Auth.JWT.Secret != "" {
+		storedSecret, err := createSecuritySecretIfAbsent(ctx, client, securitySecretKeyJWT, cfg.Auth.JWT.Secret)
 		if err != nil {
 			return fmt.Errorf("persist jwt secret: %w", err)
 		}
 		// An existing persisted value wins across instances. Report a mismatched
 		// configured candidate before publishing the database readback into this config.
-		if storedSecret != cfg.JWT.Secret {
-			log.Println("Warning: configured JWT secret mismatches persisted value; using persisted secret for cross-instance consistency.")
+		if storedSecret != cfg.Auth.JWT.Secret {
+			logging.LegacyPrintf("bootstrap.security_secret", "%s", "Warning: configured JWT secret mismatches persisted value; using persisted secret for cross-instance consistency.")
 		}
-		cfg.JWT.Secret = storedSecret
+		cfg.Auth.JWT.Secret = storedSecret
 		return nil
 	}
 
@@ -82,10 +90,10 @@ func ensureBootstrapSecrets(ctx context.Context, client *ent.Client, cfg *config
 	if err != nil {
 		return fmt.Errorf("ensure jwt secret: %w", err)
 	}
-	cfg.JWT.Secret = secret
+	cfg.Auth.JWT.Secret = secret
 
 	if created {
-		log.Println("Warning: JWT secret auto-generated and persisted to database. Consider rotating to a managed secret for production.")
+		logging.LegacyPrintf("bootstrap.security_secret", "%s", "Warning: JWT secret auto-generated and persisted to database. Consider rotating to a managed secret for production.")
 	}
 	return nil
 }

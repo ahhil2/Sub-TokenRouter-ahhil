@@ -1,24 +1,27 @@
 package dto
 
 import (
+	"strings"
+
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	billinghttpapi "github.com/TokenFlux/TokenRouter/internal/billing/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
-// mappers.go maps usage records and cleanup tasks into user and administrator
-// HTTP responses.
+// mappers.go maps usage records, cleanup tasks, and export tasks into user and
+// administrator HTTP responses.
 // Usage detail responses display the client model while administrator
 // responses add outbound observations and provider costs. Request categories
 // also supply older transport flags, so converting a record resolves those
 // representations before filling the response.
 //
 // The mappers keep absent observations absent and restrict administrator
-// additions to AdminUsageLog. Billing allocations receive their own entries
-// and copied subscription and plan identifiers. TTFT, TPS and detailed timing
-// use copied scalar values derived from the usage snapshot. Other optional log
-// values and image-size maps retain their source references, which callers
-// treat as immutable while a response is being encoded.
+// additions to AdminUsageLog and administrator-scoped export filters. Billing
+// allocations receive their own entries and copied subscription and plan
+// identifiers. TTFT, TPS and detailed timing use copied scalar values derived
+// from the usage snapshot. Other optional log values and image-size maps
+// retain their source references, which callers treat as immutable while a
+// response is being encoded.
 
 // usageLogFromServiceUser builds the common usage response from a nonnil
 // record and optional display language. It selects RequestedModel when
@@ -40,11 +43,12 @@ func usageLogFromServiceUser(l *usage.UsageLog, language ...string) UsageLog {
 	if requestedModel == "" {
 		requestedModel = l.Model
 	}
+	cacheTotal, cache5m, cache1h, cache30m, cache12h, _ := resolveDTOCacheWrite(l)
 	return UsageLog{
 		ID:                        l.ID,
-		UserID:                    l.UserID,
+		UserID:                    positiveUsageID(l.UserID),
 		TeamID:                    l.TeamID,
-		APIKeyID:                  l.APIKeyID,
+		APIKeyID:                  positiveUsageID(l.APIKeyID),
 		ProviderID:                l.ProviderID,
 		Platform:                  l.Platform,
 		RequestID:                 l.RequestID,
@@ -57,10 +61,12 @@ func usageLogFromServiceUser(l *usage.UsageLog, language ...string) UsageLog {
 		SubscriptionID:            l.SubscriptionID,
 		InputTokens:               l.InputTokens,
 		OutputTokens:              l.OutputTokens,
-		CacheCreationTokens:       l.CacheCreationTokens,
+		CacheCreationTokens:       cacheTotal,
 		CacheReadTokens:           l.CacheReadTokens,
-		CacheCreation5mTokens:     l.CacheCreation5mTokens,
-		CacheCreation1hTokens:     l.CacheCreation1hTokens,
+		CacheCreation5mTokens:     cache5m,
+		CacheCreation1hTokens:     cache1h,
+		CacheCreation30mTokens:    cache30m,
+		CacheCreation12hTokens:    cache12h,
 		InputCost:                 l.InputCost,
 		OutputCost:                l.OutputCost,
 		CacheCreationCost:         l.CacheCreationCost,
@@ -151,12 +157,17 @@ func FromUsageAdmin(l *usage.UsageLog) *AdminUsageLog {
 	}
 	usageLog := usageLogFromServiceUser(l)
 	usageLog.UpstreamEndpoint = l.UpstreamEndpoint
+	_, _, _, _, _, anomaly := resolveDTOCacheWrite(l)
 	return &AdminUsageLog{
+		RequestSource:          l.EffectiveRequestSource(),
+		SystemUsage:            l.SystemUsage,
 		UsageLog:               usageLog,
 		DetailedTiming:         TimingFromUsage(l),
 		UpstreamModel:          l.UpstreamModel,
 		UpstreamResponseModel:  l.UpstreamResponseModel,
 		UpstreamModelMismatch:  l.UpstreamModelMismatch,
+		CacheWriteAnomaly:      anomaly,
+		ProtocolConversion:     l.ProtocolConversion.Clone(),
 		UpstreamRequestID:      l.UpstreamRequestID,
 		PricingConfigID:        l.PricingConfigID,
 		ModelMappingChain:      l.ModelMappingChain,
@@ -166,6 +177,58 @@ func FromUsageAdmin(l *usage.UsageLog) *AdminUsageLog {
 		IPAddress:              l.IPAddress,
 		Provider:               providerFromView(l.Provider),
 	}
+}
+
+// resolveDTOCacheWrite returns partitioned TTL counts and optional administrator
+// anomaly metadata for a usage record. Pre-upgrade historical rows whose TTL
+// buckets were omitted or disagreed with CacheCreationTokens are normalized on
+// read so user responses never expose untagged cache-write counts.
+func resolveDTOCacheWrite(l *usage.UsageLog) (int, int, int, *int, *int, *billing.CacheWriteAnomaly) {
+	anomaly := usage.CloneCacheWriteAnomaly(l.CacheWriteAnomaly)
+	if l.CacheCreationTokens == 0 && l.CacheCreation5mTokens == 0 && l.CacheCreation1hTokens == 0 &&
+		l.CacheCreation30mTokens == nil && l.CacheCreation12hTokens == nil {
+		return 0, 0, 0, nil, nil, anomaly
+	}
+	if l.CacheCreationTokens > 0 && l.CacheCreation30mTokens == nil && l.CacheCreation12hTokens == nil &&
+		l.CacheCreation5mTokens >= 0 && l.CacheCreation1hTokens >= 0 &&
+		l.CacheCreation5mTokens <= l.CacheCreationTokens && l.CacheCreation1hTokens == l.CacheCreationTokens-l.CacheCreation5mTokens {
+		return l.CacheCreationTokens, l.CacheCreation5mTokens, l.CacheCreation1hTokens, nil, nil, anomaly
+	}
+	if l.CacheCreationTokens > 0 && l.CacheCreation30mTokens != nil && l.CacheCreation12hTokens != nil &&
+		*l.CacheCreation30mTokens >= 0 && *l.CacheCreation12hTokens >= 0 &&
+		*l.CacheCreation30mTokens <= l.CacheCreationTokens && *l.CacheCreation12hTokens == l.CacheCreationTokens-*l.CacheCreation30mTokens &&
+		l.CacheCreation5mTokens == 0 && l.CacheCreation1hTokens == 0 {
+		return l.CacheCreationTokens, 0, 0, new(*l.CacheCreation30mTokens), new(*l.CacheCreation12hTokens), anomaly
+	}
+	settled := billing.SettleCacheWrite(billing.CacheWriteRates{}, billing.UsageTokens{
+		CacheCreationTokens:    l.CacheCreationTokens,
+		CacheCreation5mTokens:  l.CacheCreation5mTokens,
+		CacheCreation1hTokens:  l.CacheCreation1hTokens,
+		CacheCreation30mTokens: l.CacheCreation30mTokens,
+		CacheCreation12hTokens: l.CacheCreation12hTokens,
+	}, defaultDTOCacheWriteFamily(l), 0)
+	if anomaly == nil {
+		anomaly = usage.CloneCacheWriteAnomaly(settled.Anomaly)
+	}
+	return settled.BilledTotal, settled.Billed5m, settled.Billed1h, settled.Billed30m, settled.Billed12h, anomaly
+}
+
+// defaultDTOCacheWriteFamily infers the default TTL family for historical usage
+// rows that recorded only an untagged aggregate cache-creation count.
+func defaultDTOCacheWriteFamily(l *usage.UsageLog) billing.CacheWriteFamily {
+	switch strings.ToLower(strings.TrimSpace(l.Platform)) {
+	case "openai", "grok":
+		return billing.CacheWriteFamilyOpenAI
+	}
+	for _, candidate := range []string{l.Model, l.RequestedModel} {
+		normalized := strings.ToLower(strings.TrimSpace(candidate))
+		for _, prefix := range []string{"gpt-", "chatgpt-", "o1", "o3", "o4", "codex"} {
+			if strings.HasPrefix(normalized, prefix) {
+				return billing.CacheWriteFamilyOpenAI
+			}
+		}
+	}
+	return billing.CacheWriteFamilyClaude
 }
 
 // CleanupFromUsage builds a cleanup-task response, returning nil for a nil
@@ -179,16 +242,18 @@ func CleanupFromUsage(task *usage.UsageCleanupTask) *UsageCleanupTask {
 		ID:     task.ID,
 		Status: task.Status,
 		Filters: UsageCleanupFilters{
-			StartTime:   task.Filters.StartTime,
-			EndTime:     task.Filters.EndTime,
-			UserID:      task.Filters.UserID,
-			APIKeyID:    task.Filters.APIKeyID,
-			ProviderID:  task.Filters.ProviderID,
-			GroupID:     task.Filters.GroupID,
-			Model:       task.Filters.Model,
-			RequestType: RequestTypeStringPtr(task.Filters.RequestType),
-			Stream:      task.Filters.Stream,
-			BillingType: task.Filters.BillingType,
+			RequestSource: task.Filters.RequestSource,
+			StartTime:     task.Filters.StartTime,
+			EndTime:       task.Filters.EndTime,
+			UserID:        task.Filters.UserID,
+			APIKeyID:      task.Filters.APIKeyID,
+			ProviderID:    task.Filters.ProviderID,
+			GroupID:       task.Filters.GroupID,
+			TeamID:        task.Filters.TeamID,
+			Model:         task.Filters.Model,
+			RequestType:   RequestTypeStringPtr(task.Filters.RequestType),
+			Stream:        task.Filters.Stream,
+			BillingType:   task.Filters.BillingType,
 		},
 		CreatedBy:    task.CreatedBy,
 		DeletedRows:  task.DeletedRows,
@@ -199,6 +264,113 @@ func CleanupFromUsage(task *usage.UsageCleanupTask) *UsageCleanupTask {
 		FinishedAt:   task.FinishedAt,
 		CreatedAt:    task.CreatedAt,
 		UpdatedAt:    task.UpdatedAt,
+	}
+}
+
+// ExportFromUsage builds an export-task response, returning nil for a nil task.
+// User-scope responses omit internal actor pinning and administrator-only
+// selectors from Filters, and internal FilePath keys are never copied.
+func ExportFromUsage(task *usage.UsageExportTask) *UsageExportTask {
+	if task == nil {
+		return nil
+	}
+	filters := UsageExportFilters{
+		StartTime:          task.Filters.StartTime,
+		EndTime:            task.Filters.EndTime,
+		Timezone:           task.Filters.Timezone,
+		Locale:             task.Filters.Locale,
+		BalanceUnitName:    task.Filters.BalanceUnitName,
+		APIKeyID:           task.Filters.APIKeyID,
+		GroupID:            task.Filters.GroupID,
+		TeamID:             task.Filters.TeamID,
+		PersonalOnly:       task.Filters.PersonalOnly,
+		RequestID:          task.Filters.RequestID,
+		Model:              task.Filters.Model,
+		ModelFilterSource:  task.Filters.ModelFilterSource,
+		RequestType:        RequestTypeStringPtr(task.Filters.RequestType),
+		Stream:             task.Filters.Stream,
+		NativeCompactionV2: task.Filters.NativeCompactionV2,
+		BillingType:        task.Filters.BillingType,
+		BillingMode:        task.Filters.BillingMode,
+	}
+	if task.Scope == usage.UsageExportScopeAdmin {
+		// Expose user, provider, and request-source selectors only on admin tasks;
+		// user tasks pin UserID internally for ownership rather than explicit filtering.
+		filters.RequestSource = task.Filters.RequestSource
+		filters.UserID = task.Filters.UserID
+		filters.ProviderID = task.Filters.ProviderID
+	}
+	return &UsageExportTask{
+		ID:            task.ID,
+		Scope:         task.Scope,
+		Status:        task.Status,
+		Filters:       filters,
+		CreatedBy:     task.CreatedBy,
+		TotalRows:     task.TotalRows,
+		ExportedRows:  task.ExportedRows,
+		FileName:      task.FileName,
+		FileSizeBytes: task.FileSizeBytes,
+		ErrorMessage:  task.ErrorMsg,
+		CanceledBy:    task.CanceledBy,
+		CanceledAt:    task.CanceledAt,
+		StartedAt:     task.StartedAt,
+		FinishedAt:    task.FinishedAt,
+		ExpiresAt:     task.ExpiresAt,
+		CreatedAt:     task.CreatedAt,
+		UpdatedAt:     task.UpdatedAt,
+	}
+}
+
+// ExportPageFromUsage converts a UsageExportTaskListResult into a paginated DTO
+// carrying scope-wide active task IDs and any off-page watched task snapshots.
+func ExportPageFromUsage(res *usage.UsageExportTaskListResult, page, pageSize int) UsageExportTaskPage {
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if page <= 0 {
+		page = 1
+	}
+	if res == nil {
+		return UsageExportTaskPage{
+			Items:     []UsageExportTask{},
+			Page:      page,
+			PageSize:  pageSize,
+			Pages:     1,
+			ActiveIDs: []int64{},
+		}
+	}
+	items := make([]UsageExportTask, 0, len(res.Items))
+	for i := range res.Items {
+		items = append(items, *ExportFromUsage(&res.Items[i]))
+	}
+	var watched []UsageExportTask
+	if len(res.WatchedItems) > 0 {
+		watched = make([]UsageExportTask, 0, len(res.WatchedItems))
+		for i := range res.WatchedItems {
+			watched = append(watched, *ExportFromUsage(&res.WatchedItems[i]))
+		}
+	}
+	var total int64
+	if res.Pagination != nil {
+		total = res.Pagination.Total
+	}
+	pages := 1
+	if total > 0 {
+		pages = int((total + int64(pageSize) - 1) / int64(pageSize))
+	}
+	activeIDs := res.ActiveIDs
+	if activeIDs == nil {
+		activeIDs = []int64{}
+	}
+	return UsageExportTaskPage{
+		Items:        items,
+		Total:        total,
+		Page:         page,
+		PageSize:     pageSize,
+		Pages:        pages,
+		ActiveCount:  res.ActiveCount,
+		ActiveIDs:    activeIDs,
+		WatchedItems: watched,
 	}
 }
 
@@ -290,4 +462,14 @@ func recordedTimingMode(log *usage.UsageLog) string {
 		return ""
 	}
 	return log.Timings.Mode
+}
+
+// positiveUsageID preserves real customer identities and exposes absent system
+// attribution as JSON null. Positive identifiers receive a new pointer, while
+// zero and negative values return nil instead of representing an account.
+func positiveUsageID(id int64) *int64 {
+	if id <= 0 {
+		return nil
+	}
+	return &id
 }

@@ -75,6 +75,22 @@ func TryCustomRules(
 	rules []ProviderStatsPricingRule, providerID, groupID int64,
 	model string, tokens UsageTokens, requestCount int,
 ) *float64 {
+	cost, _ := tryCustomRulesWithMode(rules, providerID, groupID, model, tokens, requestCount)
+	return cost
+}
+
+// tryCustomRulesWithMode resolves a provider card together with its billing unit.
+// A present zero amount remains a priced result; no matching calculable card
+// returns nil and an empty mode so callers can apply their ordinary fallback.
+//
+// The card selection uses the same ordered provider and group rules as normal
+// cost reporting. Keeping the selected mode beside its amount lets system
+// callers reject operation prices when only incomplete token evidence survived,
+// without guessing the mode from the model name or a numeric amount.
+func tryCustomRulesWithMode(
+	rules []ProviderStatsPricingRule, providerID, groupID int64,
+	model string, tokens UsageTokens, requestCount int,
+) (*float64, BillingMode) {
 	modelLower := strings.ToLower(model)
 	for _, rule := range rules {
 		if !MatchProviderStatsRule(&rule, providerID, groupID) {
@@ -89,10 +105,10 @@ func TryCustomRules(
 		// These configured statistics amounts supply a separate provider cost base;
 		// catalog and user-facing modifiers would change that independent amount.
 		if cost := CalculateStatsCost(pricing, tokens, requestCount); cost != nil {
-			return cost
+			return cost, pricing.BillingMode
 		}
 	}
-	return nil
+	return nil, ""
 }
 
 // MatchProviderStatsRule reports whether either selector list contains its
@@ -231,17 +247,20 @@ func CalculatePerRequestStatsCost(pricing *ModelPricingEntry, requestCount int) 
 func CalculateTokenStatsCost(pricing *ModelPricingEntry, tokens UsageTokens) *float64 {
 	p := pricing
 	if validIntervals := FilterValidTokenIntervals(pricing.Intervals); len(validIntervals) > 0 {
-		totalTokens := tokens.InputTokens + tokens.OutputTokens + tokens.CacheCreationTokens + tokens.CacheReadTokens
+		totalTokens := tokens.InputTokens + tokens.OutputTokens + EffectiveCacheWriteTotal(tokens) + tokens.CacheReadTokens
 		// The selected statistics interval replaces flat buckets; omitted amounts
 		// remain zero instead of inheriting user-card defaults or catalog prices.
 		if iv := FindMatchingInterval(validIntervals, totalTokens); iv != nil {
 			p = &ModelPricingEntry{
-				InputPrice:        iv.InputPrice,
-				OutputPrice:       iv.OutputPrice,
-				CacheWritePrice:   iv.CacheWritePrice,
-				CacheWrite1hPrice: iv.CacheWrite1hPrice,
-				CacheReadPrice:    iv.CacheReadPrice,
-				ImageOutputPrice:  pricing.ImageOutputPrice,
+				InputPrice:         iv.InputPrice,
+				OutputPrice:        iv.OutputPrice,
+				CacheWritePrice:    iv.CacheWritePrice,
+				CacheWrite5mPrice:  iv.CacheWrite5mPrice,
+				CacheWrite1hPrice:  iv.CacheWrite1hPrice,
+				CacheWrite30mPrice: iv.CacheWrite30mPrice,
+				CacheWrite12hPrice: iv.CacheWrite12hPrice,
+				CacheReadPrice:     iv.CacheReadPrice,
+				ImageOutputPrice:   pricing.ImageOutputPrice,
 			}
 		}
 	}
@@ -254,16 +273,7 @@ func CalculateTokenStatsCost(pricing *ModelPricingEntry, tokens UsageTokens) *fl
 		}
 		return *ptr
 	}
-	cacheCreationCost := float64(tokens.CacheCreationTokens) * deref(p.CacheWritePrice)
-	// An hourly amount enables detail pricing, including free hourly usage;
-	// missing positive details retain the aggregate short-rate amount.
-	if p.CacheWrite1hPrice != nil {
-		cache5m, cache1h := NormalizeCacheCreationBreakdown(tokens)
-		if cache5m > 0 || cache1h > 0 {
-			cacheCreationCost = float64(cache5m)*deref(p.CacheWritePrice) +
-				float64(cache1h)*deref(p.CacheWrite1hPrice)
-		}
-	}
+	cacheCreationCost := SettleCacheWrite(statsCacheWriteRates(p), tokens, "", 1).Cost
 	cost := float64(tokens.InputTokens)*deref(p.InputPrice) +
 		float64(tokens.OutputTokens)*deref(p.OutputPrice) +
 		cacheCreationCost +
@@ -283,18 +293,19 @@ func HasAnyTokenStatsPrice(pricing *ModelPricingEntry) bool {
 	return pricing != nil && (pricing.InputPrice != nil ||
 		pricing.OutputPrice != nil ||
 		pricing.CacheWritePrice != nil ||
-		pricing.CacheWrite1hPrice != nil ||
+		pricing.CacheWrite5mPrice != nil || pricing.CacheWrite1hPrice != nil || pricing.CacheWrite30mPrice != nil || pricing.CacheWrite12hPrice != nil ||
 		pricing.CacheReadPrice != nil ||
 		pricing.ImageOutputPrice != nil)
 }
 
 // HasAnyStatsTokenUsage reports positive recognized text, cache, or
-// image-output usage. Image-input and TTL detail counts are subsets and do not
-// establish usage alone. The aggregate fields therefore control this check.
+// image-output usage. Image-input is a subset of InputTokens, while
+// EffectiveCacheWriteTotal promotes detail-only cache writes when the outer
+// aggregate is zero.
 func HasAnyStatsTokenUsage(tokens UsageTokens) bool {
 	return tokens.InputTokens > 0 ||
 		tokens.OutputTokens > 0 ||
-		tokens.CacheCreationTokens > 0 ||
+		EffectiveCacheWriteTotal(tokens) > 0 ||
 		tokens.CacheReadTokens > 0 ||
 		tokens.ImageOutputTokens > 0
 }
@@ -310,12 +321,26 @@ func HasAnyStatsTokenUsage(tokens UsageTokens) bool {
 // selection as a handled free override. If every candidate misses, the caller
 // can continue to catalog pricing.
 func ResolveProviderStatsOverride(input ProviderStatsInput) (*float64, bool) {
-	// Candidate order leads rule order: a calculable earlier model wins even when
-	// a later model could match a different, more specific card.
+	cost, _ := ResolveProviderStatsOverrideWithMode(input)
+	return cost, cost != nil
+}
+
+// ResolveProviderStatsOverrideWithMode preserves the selected cost card's unit.
+// Candidate model order still precedes configured rule order, and a zero cost
+// remains a successful selection. Missing costs return nil and an empty mode.
+//
+// Internal usage may survive an interrupted operation with only partial token
+// evidence. Returning the unit with its calculated amount allows that caller
+// to reject per-request or image prices while retaining valid token costs.
+// Customer settlement continues using the same amount through the existing API.
+func ResolveProviderStatsOverrideWithMode(input ProviderStatsInput) (*float64, BillingMode) {
 	for _, model := range input.Models {
-		if cost := TryCustomRules(input.Rules, input.ProviderID, input.GroupID, model, input.Tokens, input.RequestCount); cost != nil {
-			return cost, true
+		if cost, mode := tryCustomRulesWithMode(input.Rules, input.ProviderID, input.GroupID, model, input.Tokens, input.RequestCount); cost != nil {
+			if mode == "" {
+				mode = BillingModeToken
+			}
+			return cost, mode
 		}
 	}
-	return nil, false
+	return nil, ""
 }

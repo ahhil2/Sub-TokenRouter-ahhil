@@ -29,18 +29,17 @@ import (
 	egressadapter "github.com/TokenFlux/TokenRouter/internal/egress/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/compact"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/errorpolicy"
 	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
 	httptestkit "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
-	sessiontestkit "github.com/TokenFlux/TokenRouter/internal/gateway/session/testkit"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/tierpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/bridge"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
@@ -102,17 +101,6 @@ type blockingOpenAIResponseHeaderUpstream struct {
 	// call returns.
 	canceled chan struct{} // upstream cancellation signal
 	once     sync.Once     // cancellation signal close guard
-}
-
-// reasoningCacheStub supplies preloaded reasoning reads and captures reasoning
-// writes for Chat history conversion.
-type reasoningCacheStub struct {
-	sessiontestkit.StickyCache // inherited session binding fixture
-	// sets captures written item text and getResp supplies preloaded item text;
-	// writes leave the read fixture unchanged. Tests serialize these maps and the
-	// fixture ignores expiration.
-	sets    map[string]string // captured item reasoning text
-	getResp map[string]string // preloaded item reasoning text
 }
 
 // passthroughErrReadCloser injects body read failure after a successful
@@ -646,54 +634,121 @@ func TestOpenAIGatewayForwardUsesGlobalCompactModelOnInitialLegacyRequest(t *tes
 
 // TestOpenAIGatewayForwardRetriesExplicitNativeCompactHTTPFailureOnce rejects
 // native compaction over HTTP before a successful model recovery. It checks
-// two bodies, model switch, retained trigger, unchanged Responses path and one
-// retry Ops event.
+// that the retry supplies the replacement model's prompt even if the first
+// model omitted it, preserves caller guidance and the trigger, and records one
+// retry without changing the endpoint.
 func TestOpenAIGatewayForwardRetriesExplicitNativeCompactHTTPFailureOnce(t *testing.T) {
-	body := []byte(`{"model":"gpt-5.5","stream":false,"instructions":"compact-test","input":[{"type":"message","role":"user","content":"hello"},{"type":"compaction_trigger"}]}`)
-	c := newOpenAICompactFallbackTestContext(t, "/v1/responses")
-	c.Request.Body = io.NopCloser(bytes.NewReader(body))
-	c.Request.Header.Set("Content-Type", "application/json")
-	MarkOpenAINativeCompactionV2(c)
+	const sol = "gpt-6.1-sol"
+	solPrompt := openaicore.DefaultCodexSynthInstructions(sol)
+	retryPrompt := openaicore.DefaultCodexSynthInstructions("gpt-6.1-terra")
+	for _, tc := range []struct {
+		name        string // forwarding scenario name
+		model       string // first upstream model
+		passthrough bool   // provider passthrough enabled
+		explicit    bool   // top-level prompt supplied by caller
+		systemText  string // caller system text to promote
+		lite        bool   // developer input supplies instructions
+	}{
+		{name: "managed", model: sol, systemText: solPrompt},
+		{name: "passthrough", model: sol, passthrough: true},
+		{name: "passthrough-without-initial-default", model: "gpt-5.5", passthrough: true},
+		{name: "passthrough-lite-without-initial-default", model: "gpt-5.5", passthrough: true, lite: true},
+		{name: "managed-explicit", model: sol, explicit: true},
+		{name: "passthrough-explicit", model: sol, passthrough: true, explicit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := []map[string]any{
+				{"type": "message", "role": "user", "content": "hello"},
+				{"type": "compaction_trigger"},
+			}
+			if tc.systemText != "" {
+				input = append([]map[string]any{{"type": "message", "role": "system", "content": tc.systemText}}, input...)
+			}
+			if tc.lite {
+				input = append([]map[string]any{{"type": "message", "role": "developer", "content": "Client base instructions."}}, input...)
+			}
+			request := map[string]any{"model": tc.model, "stream": tc.passthrough, "input": input}
+			if tc.explicit {
+				request["instructions"] = solPrompt
+			}
+			body, err := json.Marshal(request)
+			require.NoError(t, err)
+			c := newOpenAICompactFallbackTestContext(t, "/v1/responses")
+			c.Request.Body = io.NopCloser(bytes.NewReader(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			if tc.lite {
+				c.Request.Header.Set(media.ResponsesLiteHeader, "true")
+			}
+			MarkOpenAINativeCompactionV2(c)
 
-	upstream := &auxiliaryHTTPRecorder{responses: []*http.Response{
-		{
-			StatusCode: http.StatusBadRequest,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"context_length_exceeded","message":"context window exceeded"}}`)),
-		},
-		{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(`{"id":"resp_compact","status":"completed","model":"gpt-5.4","output":[],"usage":{"input_tokens":1,"output_tokens":1}}`)),
-		},
-	}}
-	svc := newResponsesFixture(responsesFixtureInputs{compactModel: "gpt-5.4", transport: upstream})
-	provider := &gatewayprovider.ExecutionProvider{
-		Record: providercore.Record{
-			LoadLocation: time.LoadLocation, ID: 1, Name: "openai-oauth", Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Concurrency: 1,
-			Credentials: map[string]any{"access_token": "oauth-token", "chatgpt_account_id": "chatgpt-provider"},
-			Status:      billingcore.StatusActive, Schedulable: true,
-		},
+			completed := `{"id":"resp_compact","status":"completed","model":"gpt-6.1-terra","output":[],"usage":{"input_tokens":1,"output_tokens":1}}`
+			contentType := "application/json"
+			if tc.passthrough {
+				completed = `data: {"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"hi"}` + "\n\n" +
+					`data: {"type":"response.completed","response":` + completed + "}\n\ndata: [DONE]\n\n"
+				contentType = "text/event-stream"
+			}
+			upstream := &auxiliaryHTTPRecorder{responses: []*http.Response{
+				{
+					StatusCode: http.StatusBadRequest,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"context_length_exceeded","message":"context window exceeded"}}`)),
+				},
+				{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{contentType}},
+					Body:       io.NopCloser(strings.NewReader(completed)),
+				},
+			}}
+			svc := newResponsesFixture(responsesFixtureInputs{compactModel: "gpt-6.1-terra", transport: upstream})
+			provider := &gatewayprovider.ExecutionProvider{
+				Record: providercore.Record{
+					LoadLocation: time.LoadLocation, ID: 1, Name: "openai-oauth", Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Concurrency: 1,
+					Credentials: map[string]any{"access_token": "oauth-token", "chatgpt_account_id": "chatgpt-provider"},
+					Extra:       map[string]any{"openai_passthrough": tc.passthrough},
+					Status:      billingcore.StatusActive, Schedulable: true,
+				},
+			}
+
+			result, err := svc.Forward(context.Background(), c, provider, body)
+
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Len(t, upstream.bodies, 2)
+			require.Equal(t, tc.model, gjson.GetBytes(upstream.bodies[0], "model").String())
+			require.Equal(t, "gpt-6.1-terra", gjson.GetBytes(upstream.bodies[1], "model").String())
+			firstInstructions, secondInstructions := solPrompt, retryPrompt
+			if tc.model != sol {
+				firstInstructions = ""
+				require.False(t, gjson.GetBytes(upstream.bodies[0], "instructions").Exists())
+			}
+			if tc.explicit {
+				secondInstructions = solPrompt
+			}
+			if tc.systemText != "" {
+				firstInstructions = tc.systemText + "\n\n" + firstInstructions
+				secondInstructions = tc.systemText + "\n\n" + secondInstructions
+			}
+			require.True(t, firstInstructions == gjson.GetBytes(upstream.bodies[0], "instructions").String(), "unexpected first attempt instructions")
+			if tc.lite {
+				secondInstructions = ""
+				require.False(t, gjson.GetBytes(upstream.bodies[1], "instructions").Exists())
+				require.Equal(t, "Client base instructions.", gjson.GetBytes(upstream.bodies[1], `input.#(role=="developer").content`).String())
+			}
+			require.True(t, secondInstructions == gjson.GetBytes(upstream.bodies[1], "instructions").String(), "unexpected retry instructions")
+			require.True(t, protocolopenai.HasCompactionTriggerInInput(upstream.bodies[1]))
+			require.Equal(t, upstream.requests[0].URL.Path, upstream.requests[1].URL.Path)
+			require.NotContains(t, upstream.requests[1].URL.Path, "/compact")
+			rawEvents, ok := c.Get(OpsUpstreamErrorsKey)
+			require.True(t, ok)
+			events, ok := rawEvents.([]*ops.OpsUpstreamErrorEvent)
+			require.True(t, ok)
+			require.Len(t, events, 1)
+			require.Equal(t, "retry", events[0].Kind)
+			require.Equal(t, "compact_model_fallback", events[0].Reason)
+			require.Equal(t, http.StatusBadRequest, events[0].UpstreamStatusCode)
+		})
 	}
-
-	result, err := svc.Forward(context.Background(), c, provider, body)
-
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.Len(t, upstream.bodies, 2)
-	require.Equal(t, "gpt-5.5", gjson.GetBytes(upstream.bodies[0], "model").String())
-	require.Equal(t, "gpt-5.4", gjson.GetBytes(upstream.bodies[1], "model").String())
-	require.True(t, protocolopenai.HasCompactionTriggerInInput(upstream.bodies[1]))
-	require.Equal(t, upstream.requests[0].URL.Path, upstream.requests[1].URL.Path)
-	require.NotContains(t, upstream.requests[1].URL.Path, "/compact")
-	rawEvents, ok := c.Get(OpsUpstreamErrorsKey)
-	require.True(t, ok)
-	events, ok := rawEvents.([]*ops.OpsUpstreamErrorEvent)
-	require.True(t, ok)
-	require.Len(t, events, 1)
-	require.Equal(t, "retry", events[0].Kind)
-	require.Equal(t, "compact_model_fallback", events[0].Reason)
-	require.Equal(t, http.StatusBadRequest, events[0].UpstreamStatusCode)
 }
 
 // TestOpenAIGatewayForwardRetriesExplicitNativeCompactSSEFailureBeforeOutput
@@ -1388,7 +1443,7 @@ func TestOpenAIForwardHeaderWaitKeepaliveAllowsFailover(t *testing.T) {
 				_, err := svc.Forward(c.Request.Context(), c, provider, body)
 				var failure *forwardcore.UpstreamFailoverError
 				require.ErrorAs(t, err, &failure)
-				require.Equal(t, -1, OpenAICompactKeepaliveAdjustedWrittenSize(c))
+				require.Equal(t, -1, HeartbeatAdjustedWrittenSize(c))
 				require.False(t, OpenAIStreamClientOutputStarted(c, false))
 				require.NotContains(t, rec.Body.String(), "response.failed")
 				result, err := svc.Forward(c.Request.Context(), c, provider, body)
@@ -1431,7 +1486,7 @@ func TestOpenAIForwardHeaderWaitKeepaliveTimeout(t *testing.T) {
 		require.Equal(t, http.StatusGatewayTimeout, failure.StatusCode)
 		require.True(t, failure.SafeToFailoverAfterWrite)
 		require.Contains(t, rec.Body.String(), ": keepalive\n\n")
-		require.Equal(t, -1, OpenAICompactKeepaliveAdjustedWrittenSize(c))
+		require.Equal(t, -1, HeartbeatAdjustedWrittenSize(c))
 		DefaultOpenAIErrorOutput().StreamError(c, failure.StatusCode, "upstream_error", "Upstream produced no output before the deadline", false)
 		require.Equal(t, 1, strings.Count(rec.Body.String(), "event: response.failed\n"))
 		require.Equal(t, "text/event-stream", rec.Result().Header.Get("Content-Type"))
@@ -1487,9 +1542,9 @@ func TestOpenAIGatewayService_APIKeyPassthrough_StripsInvalidInputItemIDs(t *tes
 	require.Equal(t, "msg_valid", gjson.GetBytes(forwarded, "input.2.id").String())
 	require.Equal(t, "fc_valid", gjson.GetBytes(forwarded, "input.3.id").String())
 	require.False(t, gjson.GetBytes(forwarded, "input.4.id").Exists())
-	require.Equal(t, "ctc_valid", gjson.GetBytes(forwarded, "input.5.id").String())
+	require.Equal(t, "fc_valid", gjson.GetBytes(forwarded, "input.5.id").String())
 	require.False(t, gjson.GetBytes(forwarded, "input.6.id").Exists())
-	require.Equal(t, "tsc_valid", gjson.GetBytes(forwarded, "input.7.id").String())
+	require.Equal(t, "fc_valid", gjson.GetBytes(forwarded, "input.7.id").String())
 	require.Equal(t, "item_output", gjson.GetBytes(forwarded, "input.8.id").String())
 	require.Equal(t, "call_123", gjson.GetBytes(forwarded, "input.8.call_id").String())
 	require.False(t, gjson.GetBytes(forwarded, "input.9.id").Exists())
@@ -1967,7 +2022,7 @@ func TestForwardResponses_ForceChatCompletionsRoutesStreamingToChatCompletions(t
 	require.Contains(t, rec.Body.String(), `"delta":"he"`)
 	require.Contains(t, rec.Body.String(), "event: response.completed")
 	require.Contains(t, rec.Body.String(), `"input_tokens":4`)
-	require.Contains(t, rec.Body.String(), "data: [DONE]")
+	require.NotContains(t, rec.Body.String(), "data: [DONE]")
 	require.Equal(t, 4, result.Usage.InputTokens)
 	require.Equal(t, 3, result.Usage.OutputTokens)
 	require.True(t, result.Stream)
@@ -2001,19 +2056,20 @@ func TestForwardResponses_ChatFallbackRejectsInvalidToolArgumentsAtOutputLimit(t
 	svc := newResponsesFixture(responsesFixtureInputs{options: protocolHTTPOptions(), transport: upstream})
 
 	result, err := svc.Forward(context.Background(), c, forceChatResponsesFallbackProvider(), body)
-	require.ErrorContains(t, err, "invalid JSON")
+	require.ErrorContains(t, err, "invalid tool_call function.arguments JSON")
 	require.NotNil(t, result)
 	require.Equal(t, 4, result.Usage.InputTokens)
 	require.Equal(t, 6492, result.Usage.OutputTokens)
-	require.NotContains(t, rec.Body.String(), "response.function_call_arguments.done")
-	require.NotContains(t, rec.Body.String(), "response.output_item.done")
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+	require.Equal(t, "invalid_tool_arguments", gjson.GetBytes(rec.Body.Bytes(), "error.code").String())
+	require.NotContains(t, rec.Body.String(), "response.completed")
 	require.NotContains(t, rec.Body.String(), "data: [DONE]")
 }
 
 // TestForwardResponses_DeepSeekReasoningOnlyStreamProducesVisibleText receives
 // DeepSeek reasoning followed by an empty content field at the length limit.
-// It checks visible Responses text, incomplete status and a client done
-// marker.
+// It checks structured Responses reasoning summary streaming, trc1:plain
+// continuity sealing, and incomplete terminal status.
 func TestForwardResponses_DeepSeekReasoningOnlyStreamProducesVisibleText(t *testing.T) {
 	body := []byte(`{"model":"deepseek-reasoner","input":"hello","stream":true}`)
 	rec := httptest.NewRecorder()
@@ -2042,10 +2098,11 @@ func TestForwardResponses_DeepSeekReasoningOnlyStreamProducesVisibleText(t *test
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.True(t, result.Stream)
-	require.Contains(t, rec.Body.String(), "event: response.output_text.delta")
+	require.Contains(t, rec.Body.String(), "event: response.reasoning_summary_text.delta")
 	require.Contains(t, rec.Body.String(), `"delta":"visible fallback"`)
+	require.Contains(t, rec.Body.String(), `"encrypted_content":"trc1:plain:`)
 	require.Contains(t, rec.Body.String(), `"status":"incomplete"`)
-	require.Contains(t, rec.Body.String(), "data: [DONE]")
+	require.NotContains(t, rec.Body.String(), "data: [DONE]")
 }
 
 // TestForwardResponses_PreserveClientProtocolUsesResponsesEndpoint selects
@@ -2097,40 +2154,21 @@ func forceChatResponsesFallbackProvider() *gatewayprovider.ExecutionProvider {
 	return provider
 }
 
-// SetReasoningContent records reasoning text under itemID, allocating the
-// capture map when absent. Existing text is overwritten, context and TTL are
-// ignored, and tests provide serial access to this mutable fixture.
-func (c *reasoningCacheStub) SetReasoningContent(_ context.Context, itemID, content string, _ time.Duration) error {
-	if c.sets == nil {
-		c.sets = make(map[string]string)
-	}
-	// Capture the plain reasoning summary written by history conversion so the
-	// test can inspect it separately from encrypted text supplied by the read
-	// fixture.
-	c.sets[itemID] = content
-	return nil
-}
-
-// GetReasoningContent reads the preloaded reasoning text for itemID and
-// returns the cache not-found error when absent. Context is ignored and
-// captured writes in sets do not populate this read map.
-func (c *reasoningCacheStub) GetReasoningContent(_ context.Context, itemID string) (string, error) {
-	if content, ok := c.getResp[itemID]; ok {
-		return content, nil
-	}
-	return "", session.ErrReasoningContentNotFound
-}
-
 // TestForwardResponsesChatFallbackRestoresEncryptedReasoningFromCache converts
-// tool history containing plain and encrypted reasoning into Chat messages. It
-// checks the encrypted item uses cached text and the plain item is captured by
-// the reasoning cache writer.
+// tool history containing plain summary text and a trc1:plain encrypted carrier
+// into Chat messages. Both reasoning items restore statelessly into
+// assistant reasoning_content without consulting external cache state.
 func TestForwardResponsesChatFallbackRestoresEncryptedReasoningFromCache(t *testing.T) {
+	plainCarrier, carrierErr := ir.FormatCarrier(ir.Carrier{
+		Scheme: ir.SchemePlain,
+		Text:   "cached thinking",
+	})
+	require.NoError(t, carrierErr)
 	body := []byte(`{"model":"deepseek-reasoner","stream":false,"input":[
 		{"type":"reasoning","id":"item_plain","summary":[{"type":"summary_text","text":"plain thinking"}]},
 		{"type":"function_call","call_id":"call_0","name":"get_value","arguments":"{}"},
 		{"type":"function_call_output","call_id":"call_0","output":"ok"},
-		{"type":"reasoning","id":"item_enc","summary":[],"encrypted_content":"opaque"},
+		{"type":"reasoning","id":"item_enc","summary":[],"encrypted_content":"` + plainCarrier + `"},
 		{"type":"function_call","call_id":"call_1","name":"get_value","arguments":"{}"},
 		{"type":"function_call_output","call_id":"call_1","output":"ok"},
 		{"type":"message","role":"user","content":[{"type":"input_text","text":"go on"}]}
@@ -2144,15 +2182,13 @@ func TestForwardResponsesChatFallbackRestoresEncryptedReasoningFromCache(t *test
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
 		Body:       io.NopCloser(strings.NewReader(`{"id":"chatcmpl_restore","object":"chat.completion","model":"deepseek-reasoner","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`)),
 	}}
-	cache := &reasoningCacheStub{getResp: map[string]string{"item_enc": "cached thinking"}}
-	svc := newResponsesFixture(responsesFixtureInputs{options: protocolHTTPOptions(), transport: upstream, cache: cache})
+	svc := newResponsesFixture(responsesFixtureInputs{options: protocolHTTPOptions(), transport: upstream})
 
 	result, err := svc.Forward(context.Background(), c, forceChatResponsesFallbackProvider(), body)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, "plain thinking", gjson.GetBytes(upstream.lastBody, "messages.0.reasoning_content").String())
 	require.Equal(t, "cached thinking", gjson.GetBytes(upstream.lastBody, "messages.2.reasoning_content").String())
-	require.Equal(t, "plain thinking", cache.sets["item_plain"])
 }
 
 // TestForwardResponsesReplaysUndeclaredNamespaceHistory sends compaction-style
@@ -2778,11 +2814,11 @@ func TestOpenAIGatewayService_Forward_DecodedMutationKeepsLaterFieldDeletes(t *t
 	require.Equal(t, "png", gjson.GetBytes(upstream.lastBody, "tools.0.output_format").String())
 }
 
-// TestOpenAIGatewayService_Forward_NormalizesMaxTokensAndStripsPromptCacheOptions
-// sends legacy output limits and unsupported prompt-cache options through
-// native forwarding. It checks limit renaming, option removal and precedence
+// TestOpenAIGatewayService_Forward_NormalizesMaxTokensAndPreservesPromptCacheOptions
+// sends legacy output limits and explicit cache lifetimes through native
+// forwarding. It checks limit renaming, TTL preservation, and precedence
 // of an already supplied max_output_tokens value.
-func TestOpenAIGatewayService_Forward_NormalizesMaxTokensAndStripsPromptCacheOptions(t *testing.T) {
+func TestOpenAIGatewayService_Forward_NormalizesMaxTokensAndPreservesPromptCacheOptions(t *testing.T) {
 	runForward := func(t *testing.T, body []byte) []byte {
 		t.Helper()
 		upstream := &auxiliaryHTTPRecorder{
@@ -2820,11 +2856,12 @@ func TestOpenAIGatewayService_Forward_NormalizesMaxTokensAndStripsPromptCacheOpt
 		return upstream.lastBody
 	}
 
-	t.Run("max_tokens 归一化为 max_output_tokens 并移除 prompt_cache_options", func(t *testing.T) {
-		out := runForward(t, []byte(`{"model":"gpt-5.4","stream":false,"max_tokens":256,"prompt_cache_options":{"enabled":true},"input":[{"type":"message","content":"hi"}]}`))
+	t.Run("preserve requested lifetime and normalize the legacy output limit", func(t *testing.T) {
+		out := runForward(t, []byte(`{"model":"gpt-6.2-sol","stream":false,"max_tokens":256,"prompt_cache_options":{"ttl":"12h"},"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi","prompt_cache_breakpoint":{"mode":"explicit","ttl":"30m"}}]}]}`))
 		require.Equal(t, int64(256), gjson.GetBytes(out, "max_output_tokens").Int())
 		require.False(t, gjson.GetBytes(out, "max_tokens").Exists())
-		require.False(t, gjson.GetBytes(out, "prompt_cache_options").Exists())
+		require.Equal(t, "12h", gjson.GetBytes(out, "prompt_cache_options.ttl").String())
+		require.Equal(t, "30m", gjson.GetBytes(out, "input.0.content.0.prompt_cache_breakpoint.ttl").String())
 	})
 
 	t.Run("同时存在时保留 max_output_tokens 丢弃 max_tokens", func(t *testing.T) {
@@ -3306,48 +3343,56 @@ func TestOpenAIGatewayService_Forward_CodexBridgeInjectionSetsImageBilling(t *te
 }
 
 // TestOpenAIGatewayService_Forward_HTTPPreservesPreviousResponseIDForAPIKey
-// sends empty-string and null continuation IDs through API-key HTTP
-// forwarding. It checks both captured upstream bodies retain the
-// previous_response_id field after successful exchange.
+// sends empty-string and null continuation IDs through API-key HTTP forwarding
+// with and without explicit HTTP continuation enabled. Only providers with
+// ExtraKeyResponsesContinuationSupported=true retain previous_response_id.
 func TestOpenAIGatewayService_Forward_HTTPPreservesPreviousResponseIDForAPIKey(t *testing.T) {
 	cfg := &responsesFixtureOptions{}
 	cfg.Request.URLPolicy.Enabled = false
-	provider := &gatewayprovider.ExecutionProvider{
-		Record: providercore.Record{
-			LoadLocation: time.LoadLocation, ID: 8,
-			Name:        "openai-apikey",
-			Platform:    capability.PlatformOpenAI,
-			Type:        capability.ProviderTypeAPIKey,
-			Concurrency: 1,
-			Credentials: map[string]any{
-				"api_key":  "sk-test",
-				"base_url": "https://example.com",
+	newProvider := func(continuationSupported bool) *gatewayprovider.ExecutionProvider {
+		extra := map[string]any{"use_responses_api": true}
+		if continuationSupported {
+			extra[providercore.ExtraKeyResponsesContinuationSupported] = true
+		}
+		return &gatewayprovider.ExecutionProvider{
+			Record: providercore.Record{
+				LoadLocation: time.LoadLocation, ID: 8,
+				Name:        "openai-apikey",
+				Platform:    capability.PlatformOpenAI,
+				Type:        capability.ProviderTypeAPIKey,
+				Concurrency: 1,
+				Credentials: map[string]any{
+					"api_key":  "sk-test",
+					"base_url": "https://example.com",
+				},
+				Extra: extra,
 			},
-			Extra: map[string]any{"use_responses_api": true},
-		},
+		}
 	}
 
 	for _, body := range [][]byte{
 		[]byte(`{"model":"gpt-5","stream":false,"previous_response_id":"","input":"hi"}`),
 		[]byte(`{"model":"gpt-5","stream":false,"previous_response_id":null,"input":"hi"}`),
 	} {
-		upstream := &auxiliaryHTTPRecorder{
-			resp: &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": []string{"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"usage":{"input_tokens":1,"output_tokens":2}}`)),
-			},
-		}
-		svc := newResponsesFixture(responsesFixtureInputs{options: cfg, transport: upstream})
-		rec := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(rec)
-		c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", nil)
-		SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+		for _, enabled := range []bool{true, false} {
+			upstream := &auxiliaryHTTPRecorder{
+				resp: &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"usage":{"input_tokens":1,"output_tokens":2}}`)),
+				},
+			}
+			svc := newResponsesFixture(responsesFixtureInputs{options: cfg, transport: upstream})
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", nil)
+			SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
 
-		result, err := svc.Forward(context.Background(), c, provider, body)
-		require.NoError(t, err)
-		require.NotNil(t, result)
-		require.True(t, gjson.GetBytes(upstream.lastBody, "previous_response_id").Exists())
+			result, err := svc.Forward(context.Background(), c, newProvider(enabled), body)
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Equal(t, enabled, gjson.GetBytes(upstream.lastBody, "previous_response_id").Exists())
+		}
 	}
 }
 
@@ -3811,7 +3856,11 @@ func TestOpenAIGatewayServiceForward_DisabledGroupAllowsPassiveImageNamespace(t 
 			require.NotNil(t, result)
 			require.Equal(t, http.StatusOK, recorder.Code)
 			require.NotNil(t, upstream.lastReq)
-			require.Equal(t, "namespace", gjson.GetBytes(upstream.lastBody, `tools.#(name=="image_gen").type`).String())
+			if tt.passthrough {
+				require.Equal(t, "function", gjson.GetBytes(upstream.lastBody, `tools.#(name=="image_gen__imagegen").type`).String())
+			} else {
+				require.Equal(t, "namespace", gjson.GetBytes(upstream.lastBody, `tools.#(name=="image_gen").type`).String())
+			}
 			cached, known := GetOpenAIImageIntentHint(c)
 			require.True(t, known)
 			require.True(t, cached, "宽泛意图仍应保留给转发和计费")
@@ -4005,7 +4054,11 @@ func TestOpenAIGatewayServiceForward_ProviderPolicyStripsImageNamespaceTools(t *
 			require.False(t, openaicore.HasOpenAIImageGenerationTool(forwarded))
 			require.Equal(t, "auto", forwarded["tool_choice"])
 			require.True(t, gjson.GetBytes(upstream.lastBody, `tools.#(name=="shell")`).Exists())
-			require.True(t, gjson.GetBytes(upstream.lastBody, `tools.#(name=="code_tools")`).Exists())
+			if tt.passthrough {
+				require.True(t, gjson.GetBytes(upstream.lastBody, `tools.#(name=="code_tools__run")`).Exists())
+			} else {
+				require.True(t, gjson.GetBytes(upstream.lastBody, `tools.#(name=="code_tools")`).Exists())
+			}
 			require.Equal(t, "write code", gjson.GetBytes(upstream.lastBody, "input.0.content.0.text").String())
 			cached, known := GetOpenAIImageIntentHint(c)
 			require.True(t, known)
@@ -4908,55 +4961,109 @@ func TestOpenAIGatewayService_OAuthPassthrough_UpstreamRequestIgnoresClientCance
 	require.Equal(t, 1, result.Usage.OutputTokens)
 }
 
-// TestOpenAIGatewayService_OAuthPassthrough_CodexMissingInstructionsGetsDefault
-// omits instructions in Codex passthrough streaming and Compact requests. It
-// checks the model-specific synthesized instructions and stream flag behavior
-// for each path.
-func TestOpenAIGatewayService_OAuthPassthrough_CodexMissingInstructionsGetsDefault(t *testing.T) {
-	for _, stream := range []bool{false, true} {
-		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+// TestOpenAIGatewayService_OAuthDefaultInstructions captures Responses and
+// legacy Compact requests after provider mapping and passthrough preparation.
+// It checks that the upstream model selects the default prompt and that
+// supplied instructions survive both top-level and Responses Lite input.
+func TestOpenAIGatewayService_OAuthDefaultInstructions(t *testing.T) {
+	const liteDeveloperInput = `[{"type":"additional_tools","role":"developer","tools":[]},{"type":"message","role":"developer","content":[{"type":"input_text","text":"Client base instructions."}]},{"type":"message","role":"user","content":"hi"}]`
+	const liteToolsOnlyInput = `[{"type":"additional_tools","role":"developer","tools":[]},{"type":"message","role":"user","content":"hi"}]`
+	for _, tc := range []struct {
+		name         string // forwarding scenario name
+		model        string // client model identifier
+		mappedModel  string // configured provider target
+		compactModel string // configured Compact override
+		instructions string // optional client instructions
+		passthrough  bool   // provider passthrough enabled
+		compact      bool   // legacy Compact request
+		liteInput    string // raw input for Lite requests
+		omitPrompt   bool   // expected absent top-level prompt
+	}{
+		{name: "codex-passthrough", model: "gpt-5.1-codex-max", passthrough: true},
+		{name: "codex-passthrough-compact", model: "gpt-5.1-codex-max", passthrough: true, compact: true},
+		{name: "astra-passthrough", model: "gpt-6-astra", passthrough: true},
+		{name: "sol-passthrough-mapped", model: "client-model", mappedModel: "gpt-6.1-sol", passthrough: true},
+		{name: "terra-passthrough-compact", model: "gpt-6.1-terra", passthrough: true, compact: true},
+		{name: "sol-transform-mapped", model: "client-model", mappedModel: "gpt-6.1-sol"},
+		{name: "terra-transform-compact", model: "gpt-6.1-sol", compactModel: "gpt-6.1-terra", compact: true},
+		{name: "mapped-with-client-instructions", model: "client-model", mappedModel: "gpt-6.1-sol", instructions: " Client instructions. "},
+		{name: "passthrough-with-client-instructions", model: "gpt-6-astra", instructions: " Client instructions. ", passthrough: true},
+		{name: "lite-passthrough-developer-input", model: "gpt-6-astra", passthrough: true, liteInput: liteDeveloperInput, omitPrompt: true},
+		{name: "lite-managed-developer-input", model: "gpt-6-astra", liteInput: liteDeveloperInput, omitPrompt: true},
+		{name: "lite-passthrough-tools-only", model: "gpt-6-astra", passthrough: true, liteInput: liteToolsOnlyInput},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
 			path := "/v1/responses"
 			responseBody := strings.Join([]string{
+				`data: {"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"hi"}`,
 				`data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1}}}`,
 				"", "data: [DONE]", "",
 			}, "\n")
 			responseContentType := "text/event-stream"
-			if !stream {
+			if tc.compact {
 				path = "/v1/responses/compact"
 				responseBody = `{"id":"resp_1","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1}}`
 				responseContentType = "application/json"
 			}
 			c.Request = httptest.NewRequest(http.MethodPost, path, bytes.NewReader(nil))
 			c.Request.Header.Set("User-Agent", "codex_cli_rs/0.98.0")
+			SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
 
-			originalBody := []byte(fmt.Sprintf(`{"model":"gpt-5.1-codex-max","stream":%t,"store":true,"input":[{"type":"text","text":"hi"}]}`, stream))
+			body := map[string]any{"model": tc.model, "stream": !tc.compact, "store": true, "input": "hi"}
+			if tc.liteInput != "" {
+				c.Request.Header.Set(media.ResponsesLiteHeader, "true")
+				body["input"] = json.RawMessage(tc.liteInput)
+			}
+			if tc.instructions != "" {
+				body["instructions"] = tc.instructions
+			}
+			originalBody, err := json.Marshal(body)
+			require.NoError(t, err)
 			upstream := &auxiliaryHTTPRecorder{resp: &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": []string{responseContentType}, "x-request-id": []string{"rid"}},
 				Body:       io.NopCloser(strings.NewReader(responseBody)),
 			}}
-			svc := newResponsesFixture(responsesFixtureInputs{options: &responsesFixtureOptions{}, transport: upstream})
+			svc := newResponsesFixture(responsesFixtureInputs{compactModel: tc.compactModel, transport: upstream})
 			provider := &gatewayprovider.ExecutionProvider{
 				Record: providercore.Record{
 					LoadLocation: time.LoadLocation, ID: 123, Name: "acc", Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Concurrency: 1,
 					Credentials: map[string]any{"access_token": "oauth-token", "chatgpt_account_id": "chatgpt-acc"},
-					Extra:       map[string]any{"openai_passthrough": true, "openai_oauth_responses_websockets_v2_mode": "off"},
+					Extra:       map[string]any{"openai_passthrough": tc.passthrough, "openai_oauth_responses_websockets_v2_mode": "off"},
 					Status:      billingcore.StatusActive, Schedulable: true, RateMultiplier: new(float64(1)),
 				},
+			}
+			wantModel := tc.model
+			if tc.mappedModel != "" {
+				provider.Record.Credentials["model_mapping"] = map[string]any{tc.model: tc.mappedModel}
+				wantModel = tc.mappedModel
+			}
+			if tc.compactModel != "" {
+				wantModel = tc.compactModel
 			}
 
 			result, err := svc.Forward(context.Background(), c, provider, originalBody)
 			require.NoError(t, err)
 			require.NotNil(t, result)
 			require.NotNil(t, upstream.lastReq)
-			if stream {
-				require.True(t, gjson.GetBytes(upstream.lastBody, "stream").Bool())
-			} else {
+			if tc.compact {
 				require.False(t, gjson.GetBytes(upstream.lastBody, "stream").Exists())
+			} else {
+				require.True(t, gjson.GetBytes(upstream.lastBody, "stream").Bool())
 			}
-			require.Equal(t, strings.TrimSpace(openaicore.DefaultCodexSynthInstructions("gpt-5.1-codex-max")), strings.TrimSpace(gjson.GetBytes(upstream.lastBody, "instructions").String()))
+			require.Equal(t, wantModel, gjson.GetBytes(upstream.lastBody, "model").String())
+			if tc.omitPrompt {
+				require.False(t, gjson.GetBytes(upstream.lastBody, "instructions").Exists())
+				require.Equal(t, "Client base instructions.", gjson.GetBytes(upstream.lastBody, `input.#(type=="message").content.0.text`).String())
+				return
+			}
+			wantInstructions := tc.instructions
+			if wantInstructions == "" {
+				wantInstructions = openaicore.DefaultCodexSynthInstructions(wantModel)
+			}
+			require.Equal(t, wantInstructions, gjson.GetBytes(upstream.lastBody, "instructions").String())
 		})
 	}
 }
@@ -6949,7 +7056,7 @@ func TestOpenAIGatewayService_OAuthFlattenFlagRestoresLegacyBehavior(t *testing.
 	require.False(t, gjson.GetBytes(forwarded, `tools.#(type=="namespace")`).Exists())
 	require.True(t, gjson.GetBytes(forwarded, `tools.#(name=="collaboration__spawn_agent")`).Exists())
 	require.False(t, gjson.GetBytes(forwarded, "input.0.namespace").Exists())
-	require.Equal(t, bridge.ResponsesNamespaceName{
+	require.Equal(t, protocolopenai.ResponsesNamespaceName{
 		Namespace: "collaboration",
 		Name:      "spawn_agent",
 	}, OpenAIResponsesNamespaceNames(c)["collaboration__spawn_agent"])
@@ -6964,7 +7071,7 @@ func TestOpenAIGatewayService_ForwardClearsStaleNamespaceNames(t *testing.T) {
 		newOpenAIRejectedFieldTestResponse(http.StatusOK, namespaceForwardOKResponse),
 	}}
 	c := newOpenAIRejectedFieldTestContext(body)
-	SetOpenAIResponsesNamespaceNames(c, map[string]bridge.ResponsesNamespaceName{
+	SetOpenAIResponsesNamespaceNames(c, map[string]protocolopenai.ResponsesNamespaceName{
 		"stale__tool": {Namespace: "stale", Name: "tool"},
 	})
 
@@ -7117,8 +7224,8 @@ func TestOpenAIGatewayService_APIKeyPreservesAllCallNamespaceKinds(t *testing.T)
 
 // TestOpenAIGatewayService_APIKeyPassthroughPreservesVersionedNamespaceTools
 // sends historical and current schemas for one tool through Fast and Ultrafast
-// provider policies. Native declarations, replay identities, choices, and JSON
-// or SSE calls reach their recipients while the selected tier still applies.
+// provider policies. Current schemas take precedence when declarations lower to
+// functions, while replay identities, tool choices, responses, and tiers survive.
 func TestOpenAIGatewayService_APIKeyPassthroughPreservesVersionedNamespaceTools(t *testing.T) {
 	for _, tc := range []struct {
 		name       string // selected provider scenario
@@ -7149,13 +7256,21 @@ func TestOpenAIGatewayService_APIKeyPassthroughPreservesVersionedNamespaceTools(
 						],
 						"tool_choice":{"type":"function","namespace":%q,"name":"js"}
 					}`, stream, namespace, namespace, namespace, namespace))
+					upstreamName := namespace + "__js"
+					if namespace == "functions" {
+						upstreamName = "js"
+					}
 					item := fmt.Sprintf(`{"type":"function_call","id":"fc_next","call_id":"call_next","namespace":%q,"name":"js","arguments":"{}","status":"completed"}`, namespace)
-					response := fmt.Sprintf(`{"id":"resp_native_tools","object":"response","model":"gpt-6.2-sol","status":"completed","output":[%s],"usage":{"input_tokens":1,"output_tokens":1}}`, item)
+					if namespace == "functions" {
+						item = strings.ReplaceAll(item, `"namespace":"functions",`, "")
+					}
+					upstreamItem := fmt.Sprintf(`{"type":"function_call","id":"fc_next","call_id":"call_next","name":%q,"arguments":"{}","status":"completed"}`, upstreamName)
+					response := fmt.Sprintf(`{"id":"resp_native_tools","object":"response","model":"gpt-6.2-sol","status":"completed","output":[%s],"usage":{"input_tokens":1,"output_tokens":1}}`, upstreamItem)
 					contentType := "application/json"
 					if stream {
 						contentType = "text/event-stream"
-						response = "data: " + fmt.Sprintf(`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":%s}`, item) + "\n\n" +
-							"data: " + fmt.Sprintf(`{"type":"response.output_item.done","sequence_number":1,"output_index":0,"item":%s}`, item) + "\n\n" +
+						response = "data: " + fmt.Sprintf(`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":%s}`, upstreamItem) + "\n\n" +
+							"data: " + fmt.Sprintf(`{"type":"response.output_item.done","sequence_number":1,"output_index":0,"item":%s}`, upstreamItem) + "\n\n" +
 							"data: " + fmt.Sprintf(`{"type":"response.completed","sequence_number":2,"response":%s}`, response) + "\n\n"
 					}
 					upstream := &auxiliaryHTTPRecorder{resp: &http.Response{
@@ -7183,14 +7298,28 @@ func TestOpenAIGatewayService_APIKeyPassthroughPreservesVersionedNamespaceTools(
 					require.NotNil(t, result)
 					require.Len(t, upstream.bodies, 1)
 					require.Equal(t, http.StatusOK, recorder.Code)
-					for _, field := range []string{"tools", "input", "tool_choice"} {
-						require.JSONEq(t, gjson.GetBytes(body, field).Raw, gjson.GetBytes(upstream.lastBody, field).Raw, field)
-					}
+					require.Len(t, gjson.GetBytes(upstream.lastBody, "tools").Array(), 3)
+					require.Equal(t, "function", gjson.GetBytes(upstream.lastBody, "tools.0.type").String())
+					require.True(t, gjson.GetBytes(upstream.lastBody, "tools.2.parameters.properties.timeout_ms").Exists())
+					require.Equal(t, "apply_patch", gjson.GetBytes(upstream.lastBody, "tools.0.name").String())
+					require.Equal(t, "tool_search", gjson.GetBytes(upstream.lastBody, "tools.1.name").String())
+					require.Equal(t, upstreamName, gjson.GetBytes(upstream.lastBody, "tools.2.name").String())
+					require.Equal(t, upstreamName, gjson.GetBytes(upstream.lastBody, "tool_choice.name").String())
+					require.Equal(t, "call_previous", gjson.GetBytes(upstream.lastBody, "input.0.call_id").String())
+					require.Equal(t, upstreamName, gjson.GetBytes(upstream.lastBody, "input.0.name").String())
+					require.Equal(t, gjson.GetBytes(body, "input.1.arguments").String(), gjson.GetBytes(upstream.lastBody, "input.0.arguments").String())
+					require.JSONEq(t, gjson.GetBytes(body, "input.2").Raw, gjson.GetBytes(upstream.lastBody, "input.1").Raw)
+					require.JSONEq(t, gjson.GetBytes(body, "input.3").Raw, gjson.GetBytes(upstream.lastBody, "input.2").Raw)
 					require.Equal(t, tc.wantTier, gjson.GetBytes(upstream.lastBody, "service_tier").String())
-					_, converted := OpenAIResponsesClientToolMapping(c)
-					require.False(t, converted)
+					_, converted := OpenAIResponsesClientToolMap(c)
+					require.True(t, converted)
 					if stream {
-						require.Contains(t, recorder.Body.String(), `"namespace":`+strconv.Quote(namespace))
+						if namespace == "functions" {
+							require.NotContains(t, recorder.Body.String(), `"namespace":"functions"`)
+						} else {
+							require.Contains(t, recorder.Body.String(), `"namespace":`+strconv.Quote(namespace))
+						}
+						require.Contains(t, recorder.Body.String(), `"call_id":"call_next"`)
 						require.Contains(t, recorder.Body.String(), `"type":"response.completed"`)
 					} else {
 						require.JSONEq(t, item, gjson.Get(recorder.Body.String(), "output.0").Raw)
@@ -7225,8 +7354,13 @@ func TestOpenAIGatewayService_APIKeyPassthroughPreservesDiscoveredFunction(t *te
 	_, err := newOpenAIRejectedFieldTestService(upstream).Forward(context.Background(), c, provider, body)
 	require.NoError(t, err)
 	require.Len(t, upstream.bodies, 1)
-	require.JSONEq(t, gjson.GetBytes(body, "tools").Raw, gjson.GetBytes(upstream.bodies[0], "tools").Raw)
-	require.JSONEq(t, gjson.GetBytes(body, "input").Raw, gjson.GetBytes(upstream.bodies[0], "input").Raw)
+	require.Equal(t, "tool_search", gjson.GetBytes(upstream.bodies[0], "tools.0.name").String())
+	require.Equal(t, "function", gjson.GetBytes(upstream.bodies[0], "tools.0.type").String())
+	require.Equal(t, "js", gjson.GetBytes(upstream.bodies[0], "tools.1.name").String())
+	require.Equal(t, "search_1", gjson.GetBytes(upstream.bodies[0], "input.0.call_id").String())
+	require.Equal(t, "function_call", gjson.GetBytes(upstream.bodies[0], "input.0.type").String())
+	require.Equal(t, "call_1", gjson.GetBytes(upstream.bodies[0], "input.2.call_id").String())
+	require.Equal(t, "ok", gjson.GetBytes(upstream.bodies[0], "input.3.output").String())
 	restored := 0
 	for line := range strings.SplitSeq(recorder.Body.String(), "\n") {
 		if !strings.HasPrefix(line, "data: ") {
@@ -7600,10 +7734,124 @@ func TestSecondImageToolErrorPresentation(t *testing.T) {
 	}
 }
 
+// TestOpenAIResponsesOAuthImageDriverOverride prepares an image-only Responses
+// request using a provider override. An explicit text model keeps its identity,
+// while automatic image adaptation selects the provider's configured driver
+// and the corresponding default instructions.
+func TestOpenAIResponsesOAuthImageDriverOverride(t *testing.T) {
+	for _, model := range []string{"gpt-image-2", "gpt-6-luna"} {
+		upstream := &auxiliaryHTTPRecorder{resp: &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_image\",\"status\":\"completed\",\"output\":[{\"type\":\"image_generation_call\",\"result\":\"aW1hZ2U=\"}]}}\n\n")),
+		}}
+		svc := newResponsesFixture(responsesFixtureInputs{transport: upstream})
+		provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{
+			ID: 1, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth,
+			Credentials: map[string]any{"access_token": "test"},
+			Extra:       map[string]any{providercore.CodexImageResponsesModelKey: "gpt-6.1-sol"},
+		}}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		c.Set("api_key", &apikey.APIKey{Group: &routing.Group{AllowImageGeneration: true}})
+		SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+		body := []byte(fmt.Sprintf(`{"model":%q,"stream":false,"input":"draw a cat","tools":[{"type":"image_generation","model":"gpt-image-2"}]}`, model))
+		_, err := svc.Forward(context.Background(), c, provider, body)
+		require.NoError(t, err)
+		expected := model
+		if model == "gpt-image-2" {
+			expected = "gpt-6.1-sol"
+		}
+		require.Equal(t, expected, gjson.GetBytes(upstream.lastBody, "model").String())
+		require.Equal(t, openaicore.DefaultCodexSynthInstructions(expected), gjson.GetBytes(upstream.lastBody, "instructions").String())
+		require.Equal(t, "gpt-image-2", gjson.GetBytes(upstream.lastBody, "tools.0.model").String())
+	}
+}
+
+// TestOpenAIResponsesImageDriverRejection varies requested streaming, committed
+// output, and administrator error rules. Before commitment it returns JSON with
+// the selected status; committed streams receive one terminal with the selected
+// message, while the returned driver error retains its upstream classification.
+func TestOpenAIResponsesImageDriverRejection(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		for _, committed := range []bool{false, true} {
+			if committed && !stream {
+				continue
+			}
+			for _, ruleMode := range []string{"none", "custom", "passthrough"} {
+				t.Run(fmt.Sprintf("stream=%t/committed=%t/rule=%s", stream, committed, ruleMode), func(t *testing.T) {
+					upstream := &auxiliaryHTTPRecorder{resp: &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     http.Header{},
+						Body:       io.NopCloser(strings.NewReader(`{"detail":"The 'gpt-6-luna' model is not supported when using Codex with a ChatGPT account. See https://example.com/?access_token=driver-review-secret"}`)),
+					}}
+					svc := newResponsesFixture(responsesFixtureInputs{transport: upstream})
+					provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{
+						ID: 1, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth,
+						Credentials: map[string]any{"access_token": "test"},
+					}}
+					rec := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(rec)
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+					c.Set("api_key", &apikey.APIKey{Group: &routing.Group{AllowImageGeneration: true}})
+					SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+					expectedStatus := http.StatusBadRequest
+					expectedMessage := "gpt-6-luna"
+					if ruleMode != "none" {
+						expectedStatus = http.StatusServiceUnavailable
+						expectedMessage = "Image service temporarily unavailable"
+						rule := gatewaytestkit.NonFailoverRule(http.StatusBadRequest, "not supported when using Codex", expectedStatus, expectedMessage)
+						if ruleMode == "passthrough" {
+							rule.PassthroughBody = true
+							expectedMessage = "gpt-6-luna"
+						}
+						rule.SkipMonitoring = true
+						BindErrorPassthroughService(c, gatewaytestkit.ErrorRules([]*errorpolicy.ErrorPassthroughRule{rule}))
+					}
+					if committed {
+						c.Header("Content-Type", "text/event-stream")
+						_, err := c.Writer.WriteString(": queued\n\n")
+						require.NoError(t, err)
+						c.Writer.Flush()
+					}
+					body := []byte(fmt.Sprintf(`{"model":"gpt-image-2","stream":%t,"input":"draw a cat"}`, stream))
+					_, err := svc.Forward(context.Background(), c, provider, body)
+					var driverErr *openaicore.OpenAIImagesUpstreamError
+					require.ErrorAs(t, err, &driverErr)
+					require.Equal(t, "image_main_model_unsupported", driverErr.Code)
+					require.Equal(t, http.StatusBadRequest, driverErr.StatusCode)
+					require.Equal(t, ruleMode != "none", c.GetBool(OpsSkipPassthroughKey))
+					require.Contains(t, rec.Body.String(), expectedMessage)
+					require.NotContains(t, rec.Body.String(), "driver-review-secret")
+					if committed {
+						require.Equal(t, http.StatusOK, rec.Code)
+						require.Equal(t, "text/event-stream", rec.Header().Get("Content-Type"))
+						require.Equal(t, 1, strings.Count(rec.Body.String(), "event: response.failed"))
+					} else {
+						require.Equal(t, expectedStatus, rec.Code)
+						require.Contains(t, rec.Header().Get("Content-Type"), "application/json")
+						require.Equal(t, "image_main_model_unsupported", gjson.GetBytes(rec.Body.Bytes(), "error.code").String())
+					}
+					switch ruleMode {
+					case "custom":
+						require.NotContains(t, rec.Body.String(), "gpt-6-luna")
+					case "none":
+						require.Contains(t, rec.Body.String(), "gpt-image-2")
+					}
+					before := rec.Body.String()
+					require.False(t, DefaultOpenAIErrorOutput().EnsureResponse(c, stream, err))
+					require.Equal(t, before, rec.Body.String())
+				})
+			}
+		}
+	}
+}
+
 // TestResponsesPassthroughOAuthPromptAdditionalToolsSanitizesSchemas sends an
 // OAuth passthrough request whose tool schemas sit inside a legacy prompt
-// additional_tools array. Forwarding must repair the moved schemas so null root
-// types become object and lookaround patterns are removed from tool parameters.
+// additional_tools array. Moving prompt into input must re-enable tool-schema
+// repair so null root types become object and lookaround patterns are removed.
 func TestResponsesPassthroughOAuthPromptAdditionalToolsSanitizesSchemas(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
@@ -7643,4 +7891,251 @@ func TestResponsesPassthroughOAuthPromptAdditionalToolsSanitizesSchemas(t *testi
 	require.NotNil(t, result)
 	require.Equal(t, "object", gjson.GetBytes(upstream.lastBody, `input.#(type=="additional_tools").tools.0.parameters.type`).String())
 	require.False(t, gjson.GetBytes(upstream.lastBody, `input.#(type=="additional_tools").tools.0.parameters.properties.q.pattern`).Exists())
+}
+
+// TestOpenAIResponsesForward_PrepareNativeReplayPassthroughAndTransform exercises
+// OpenAIResponsesExecutor.Forward across API key passthrough and non-passthrough
+// TransformRequest branches. Literal user "trc1:" stays byte-identical on
+// passthrough, same-account envelopes restore encrypted_content, and cross-account
+// envelopes strip encrypted_content while retaining visible summary text under store=false.
+func TestOpenAIResponsesForward_PrepareNativeReplayPassthroughAndTransform(t *testing.T) {
+	carrierAcct42, err := ir.FormatCarrier(ir.Carrier{
+		Scheme:     ir.SchemeOpenAI,
+		Data:       "gAAAA_openai_acct_42",
+		ProviderID: 42,
+	})
+	require.NoError(t, err)
+	foreignCarrier, err := ir.FormatCarrier(ir.Carrier{
+		Scheme: ir.SchemeAnthropic,
+		Data:   "EqQBForeignAnthropicSig",
+		Text:   "Foreign thought.",
+	})
+	require.NoError(t, err)
+
+	okResp := func() *http.Response {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(namespaceForwardOKResponse)),
+		}
+	}
+
+	carrierBody := []byte(`{"model":"gpt-5.4","stream":false,"store":false,"nonce":9007199254740993,"input":[{"type":"message","role":"user","content":"keep literal trc1:plain:demo"},{"type":"reasoning","id":"rs_same","summary":[{"type":"summary_text","text":"kept summary"}],"encrypted_content":"` + carrierAcct42 + `"},{"type":"reasoning","id":"rs_foreign","summary":[],"encrypted_content":"` + foreignCarrier + `"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`)
+	literalBody := []byte("{\n  \"model\": \"gpt-5.4\",\n  \"stream\": false,\n  \"nonce\": 9007199254740993,\n  \"input\": [{\"type\": \"message\", \"role\": \"user\", \"content\": \"keep literal trc1:plain:demo\"}]\n}")
+
+	makeAPIKeyProvider := func(id int64, passthrough bool) *gatewayprovider.ExecutionProvider {
+		extra := map[string]any{}
+		if passthrough {
+			extra["openai_passthrough"] = true
+		}
+		return &gatewayprovider.ExecutionProvider{
+			Record: providercore.Record{
+				LoadLocation:   time.LoadLocation,
+				ID:             id,
+				Name:           "openai-native-replay",
+				Platform:       capability.PlatformOpenAI,
+				Type:           capability.ProviderTypeAPIKey,
+				Concurrency:    1,
+				Status:         billingcore.StatusActive,
+				Schedulable:    true,
+				RateMultiplier: new(float64(1)),
+				Credentials:    map[string]any{"api_key": "sk-openai-test", "base_url": "https://api.openai.com/v1"},
+				Extra:          extra,
+			},
+		}
+	}
+
+	for _, passthrough := range []bool{true, false} {
+		modeName := "transform_non_passthrough"
+		if passthrough {
+			modeName = "passthrough"
+		}
+		t.Run(modeName, func(t *testing.T) {
+			// Literal user "trc1:" preserves exact bytes on passthrough.
+			if passthrough {
+				upLit := &auxiliaryHTTPRecorder{resp: okResp()}
+				svcLit := newResponsesFixture(responsesFixtureInputs{transport: upLit})
+				cLit, _ := gin.CreateTestContext(httptest.NewRecorder())
+				cLit.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(literalBody))
+				_, err = svcLit.Forward(context.Background(), cLit, makeAPIKeyProvider(42, true), literalBody)
+				require.NoError(t, err)
+				require.Equal(t, literalBody, upLit.lastBody)
+			}
+
+			// Same account (ID=42) unpacks carrierAcct42 and removes empty foreignCarrier item.
+			upSame := &auxiliaryHTTPRecorder{resp: okResp()}
+			svcSame := newResponsesFixture(responsesFixtureInputs{transport: upSame})
+			cSame, _ := gin.CreateTestContext(httptest.NewRecorder())
+			cSame.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(carrierBody))
+			_, err = svcSame.Forward(context.Background(), cSame, makeAPIKeyProvider(42, passthrough), carrierBody)
+			require.NoError(t, err)
+			require.Equal(t, "gAAAA_openai_acct_42", gjson.GetBytes(upSame.lastBody, "input.1.encrypted_content").String())
+			require.Equal(t, "message", gjson.GetBytes(upSame.lastBody, "input.2.type").String())
+			require.Contains(t, gjson.GetBytes(upSame.lastBody, "input.0.content").String(), "trc1:plain:demo")
+			require.Equal(t, "9007199254740993", gjson.GetBytes(upSame.lastBody, "nonce").Raw)
+
+			// Cross account (ID=99) strips encrypted_content and synthetic id while retaining visible summary.
+			upCross := &auxiliaryHTTPRecorder{resp: okResp()}
+			svcCross := newResponsesFixture(responsesFixtureInputs{transport: upCross})
+			cCross, _ := gin.CreateTestContext(httptest.NewRecorder())
+			cCross.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(carrierBody))
+			_, err = svcCross.Forward(context.Background(), cCross, makeAPIKeyProvider(99, passthrough), carrierBody)
+			require.NoError(t, err)
+			require.Equal(t, "reasoning", gjson.GetBytes(upCross.lastBody, "input.1.type").String())
+			require.Equal(t, "kept summary", gjson.GetBytes(upCross.lastBody, "input.1.summary.0.text").String())
+			require.False(t, gjson.GetBytes(upCross.lastBody, "input.1.encrypted_content").Exists())
+			require.False(t, gjson.GetBytes(upCross.lastBody, "input.1.id").Exists())
+			require.Equal(t, "message", gjson.GetBytes(upCross.lastBody, "input.2.type").String())
+		})
+	}
+}
+
+// TestOpenAIResponsesForward_DeepSeekPreludeIRClientToolsAndLocalRejection
+// exercises DeepSeek API Key native Responses forwarding through PreparePrelude
+// and openAIForwardHTTPAdapter. It verifies client-tool lowering,
+// prompt_cache_options stripping, buffered and streaming restoration, and local
+// 400 conflict handling without failover.
+func TestOpenAIResponsesForward_DeepSeekPreludeIRClientToolsAndLocalRejection(t *testing.T) {
+	foreignCarrier, err := ir.FormatCarrier(ir.Carrier{
+		Scheme: ir.SchemeOpenAI,
+		Data:   "gAAAA_foreign_ds",
+	})
+	require.NoError(t, err)
+
+	makeDeepSeek := func() *gatewayprovider.ExecutionProvider {
+		return &gatewayprovider.ExecutionProvider{
+			Record: providercore.Record{
+				LoadLocation:   time.LoadLocation,
+				ID:             801,
+				Name:           "deepseek-responses",
+				Platform:       capability.PlatformDeepseek,
+				Type:           capability.ProviderTypeAPIKey,
+				Concurrency:    1,
+				Status:         billingcore.StatusActive,
+				Schedulable:    true,
+				RateMultiplier: new(float64(1)),
+				Credentials: map[string]any{
+					"api_key":      "sk-deepseek",
+					"base_url":     "https://api.deepseek.com/v1",
+					"api_protocol": providercore.APIProtocolResponses,
+				},
+			},
+		}
+	}
+
+	reqBody := func(stream bool) []byte {
+		streamVal := "false"
+		if stream {
+			streamVal = "true"
+		}
+		return []byte(`{
+			"model":"deepseek-chat",
+			"stream":` + streamVal + `,
+			"prompt_cache_options":{"ttl":"5m"},
+			"tools":[
+				{"type":"custom","name":"exec","description":"Run shell"},
+				{"type":"tool_search","execution":"client"},
+				{"type":"namespace","name":"db","tools":[{"type":"function","name":"query","parameters":{"type":"object"}}]}
+			],
+			"input":[
+				{"type":"reasoning","id":"rs_foreign","summary":[],"encrypted_content":"` + foreignCarrier + `"},
+				{"type":"message","role":"user","content":"hello"}
+			]
+		}`)
+	}
+
+	t.Run("buffered", func(t *testing.T) {
+		body := reqBody(false)
+		upResp := `{"id":"resp_ds_buf","object":"response","model":"deepseek-chat","status":"completed","output":[` +
+			`{"type":"function_call","id":"fc_1","call_id":"c1","name":"exec","arguments":"{\"input\":\"echo hi\"}"},` +
+			`{"type":"function_call","id":"fc_2","call_id":"c2","name":"tool_search","arguments":"{\"query\":\"db\"}"},` +
+			`{"type":"function_call","id":"fc_3","call_id":"c3","name":"db__query","arguments":"{\"sql\":\"select 1\"}"}` +
+			`],"usage":{"input_tokens":6,"output_tokens":4}}`
+		up := &auxiliaryHTTPRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(upResp)),
+		}}
+		svc := newResponsesFixture(responsesFixtureInputs{transport: up})
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+		res, fErr := svc.Forward(context.Background(), c, makeDeepSeek(), body)
+		require.NoError(t, fErr)
+		require.NotNil(t, res)
+
+		require.False(t, gjson.GetBytes(up.lastBody, "prompt_cache_options").Exists(), "non-OpenAI platform must strip prompt_cache_options")
+		require.Equal(t, "function", gjson.GetBytes(up.lastBody, "tools.0.type").String())
+		require.Equal(t, "exec", gjson.GetBytes(up.lastBody, "tools.0.name").String())
+		require.Equal(t, "tool_search", gjson.GetBytes(up.lastBody, "tools.1.name").String())
+		require.Equal(t, "db__query", gjson.GetBytes(up.lastBody, "tools.2.name").String())
+		require.Equal(t, "message", gjson.GetBytes(up.lastBody, "input.0.type").String())
+		require.Equal(t, "custom_tool_call", gjson.Get(rec.Body.String(), "output.0.type").String())
+		require.Equal(t, "echo hi", gjson.Get(rec.Body.String(), "output.0.input").String())
+		require.Equal(t, "tool_search_call", gjson.Get(rec.Body.String(), "output.1.type").String())
+		require.Equal(t, "db", gjson.Get(rec.Body.String(), "output.2.namespace").String())
+		require.Equal(t, "query", gjson.Get(rec.Body.String(), "output.2.name").String())
+	})
+
+	t.Run("streaming", func(t *testing.T) {
+		body := reqBody(true)
+		sse := strings.Join([]string{
+			`: ping`,
+			`data: {"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"c1","name":"exec","status":"in_progress"}}`,
+			``,
+			`data: {"type":"response.function_call_arguments.done","sequence_number":1,"output_index":0,"item_id":"fc_1","name":"exec","arguments":"{\"input\":\"uname\"}"}`,
+			``,
+			`data: {"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"c1","name":"exec","arguments":"{\"input\":\"uname\"}","status":"completed"}}`,
+			``,
+			`data: {"type":"response.completed","sequence_number":3,"response":{"id":"resp_ds_sse","model":"deepseek-chat","status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"c1","name":"exec","arguments":"{\"input\":\"uname\"}"}],"usage":{"input_tokens":5,"output_tokens":3}}}`,
+			``,
+		}, "\n")
+		up := &auxiliaryHTTPRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}}
+		svc := newResponsesFixture(responsesFixtureInputs{transport: up})
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+		res, fErr := svc.Forward(context.Background(), c, makeDeepSeek(), body)
+		require.NoError(t, fErr)
+		require.NotNil(t, res)
+		out := rec.Body.String()
+		require.Contains(t, out, `"type":"custom_tool_call"`)
+		require.Contains(t, out, `"type":"response.custom_tool_call_input.done"`)
+		require.Contains(t, out, `"input":"uname"`)
+	})
+
+	t.Run("ir_prelude_tool_conflict_returns_local_400_without_failover_or_penalty", func(t *testing.T) {
+		conflictBody := []byte(`{
+			"model":"deepseek-chat",
+			"stream":false,
+			"tools":[
+				{"type":"function","name":"db__query","parameters":{"type":"object"}},
+				{"type":"namespace","name":"db","tools":[{"type":"function","name":"query","parameters":{"type":"object"}}]}
+			],
+			"input":"hi"
+		}`)
+		up := &auxiliaryHTTPRecorder{}
+		svc := newResponsesFixture(responsesFixtureInputs{transport: up})
+
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(conflictBody))
+		res, fErr := svc.Forward(context.Background(), c, makeDeepSeek(), conflictBody)
+		require.Error(t, fErr)
+		require.Nil(t, res)
+		require.True(t, routing.IsModelAttributeError(fErr))
+		var failoverErr *forwardcore.UpstreamFailoverError
+		require.False(t, errors.As(fErr, &failoverErr))
+		require.True(t, IsResponseCommitted(c))
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Equal(t, "invalid_request_error", gjson.Get(rec.Body.String(), "error.type").String())
+		require.Equal(t, "tools", gjson.Get(rec.Body.String(), "error.param").String())
+		require.Empty(t, up.bodies)
+	})
 }

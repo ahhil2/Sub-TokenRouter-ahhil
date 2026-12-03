@@ -11,8 +11,8 @@ import (
 
 // tavily.go submits Tavily searches and converts supplier results into the
 // shared response shape.
-// Tavily receives credentials and query parameters together in a JSON POST
-// using basic search depth. Its content field supplies each normalized snippet;
+// Tavily receives credentials in the Bearer authorization header and query
+// parameters in a JSON POST using basic search depth. Its content field supplies each normalized snippet;
 // the supplier score is decoded for response compatibility while the shared
 // result shape carries links, titles, and snippets.
 
@@ -34,10 +34,9 @@ type TavilyProvider struct {
 	httpClient *http.Client
 }
 
-// tavilyRequest encodes credentials, query, result count, and basic depth for
+// tavilyRequest encodes query, result count, and basic depth for
 // Tavily.
 type tavilyRequest struct {
-	APIKey      string `json:"api_key"`      // supplier request authentication key
 	Query       string `json:"query"`        // query sent to Tavily
 	MaxResults  int    `json:"max_results"`  // requested supplier result count
 	SearchDepth string `json:"search_depth"` // requested supplier search depth
@@ -81,7 +80,6 @@ func (t *TavilyProvider) Search(ctx context.Context, req SearchRequest) (*Search
 	}
 
 	payload := tavilyRequest{
-		APIKey:      t.apiKey,
 		Query:       req.Query,
 		MaxResults:  maxResults,
 		SearchDepth: tavilySearchDepthBasic,
@@ -97,6 +95,7 @@ func (t *TavilyProvider) Search(ctx context.Context, req SearchRequest) (*Search
 		return nil, fmt.Errorf("tavily: build request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+t.apiKey)
 
 	resp, err := t.httpClient.Do(httpReq)
 	if err != nil {

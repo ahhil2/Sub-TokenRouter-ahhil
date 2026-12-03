@@ -5,7 +5,9 @@ import { modelAttributesAPI } from '@/api/admin/modelAttributes'
 import ModelAttributesFields from '@/components/admin/model-attributes/ModelAttributesFields.vue'
 import ModelAttributeRouteFields from '@/components/admin/model-attributes/ModelAttributeRouteFields.vue'
 import RuleListEditor from '@/components/common/RuleListEditor.vue'
+import LocalizedEditor from '@/components/common/LocalizedEditor.vue'
 import type { ModelAttributes } from '@/api/modelAttributes.types'
+import { originalContent } from '@/i18n/content'
 
 // ModelAttributesView.spec.ts checks attribute draft persistence, catalog references, filter
 // queries, and route previews. Mounted components or pure helper calls exercise the real owning
@@ -276,15 +278,15 @@ describe('属性管理页面', () => {
     await flushPromises()
     const filter = wrapper.get('button[aria-label="common.filter"]')
     expect(filter.attributes('aria-expanded')).toBe('false')
-    expect(wrapper.findAllComponents({ name: 'Select' })).toHaveLength(0)
+    expect(wrapper.findAllComponents({ name: 'FilterOptions' })).toHaveLength(0)
     await filter.trigger('click')
 
     // Changing both filters in one update should issue one query, with the active-filter count
     // matching the submitted constraints.
     vi.mocked(modelAttributesAPI.defaults).mockClear()
-    const selects = wrapper.findAllComponents({ name: 'Select' })
-    selects[0]!.vm.$emit('update:modelValue', 'original')
-    selects[1]!.vm.$emit('update:modelValue', 'tool_call')
+    const filterOptions = wrapper.findAllComponents({ name: 'FilterOptions' })
+    filterOptions[0]!.vm.$emit('update:modelValue', 'original')
+    filterOptions[1]!.vm.$emit('update:modelValue', 'tool_call')
     await flushPromises()
     expect(filter.text()).toBe('2')
     expect(modelAttributesAPI.defaults).toHaveBeenCalledTimes(1)
@@ -292,10 +294,7 @@ describe('属性管理页面', () => {
       expect.objectContaining({ page: 1, provider: 'original', capability: 'tool_call' }),
     )
 
-    await wrapper
-      .findAll('button')
-      .find((button) => button.text() === 'common.reset')!
-      .trigger('click')
+    await wrapper.get('[data-testid="filter-reset"]').trigger('click')
     await flushPromises()
     expect(filter.text()).toBe('')
     expect(modelAttributesAPI.defaults).toHaveBeenLastCalledWith(
@@ -349,6 +348,80 @@ describe('属性管理页面', () => {
         rules: [{ models: ['upstream'], attributes: { tool_call: false } }],
       }),
     )
+    wrapper.unmount()
+  })
+
+  // An existing translated name is cleared before previewing and saving. An empty name inherits,
+  // while retyping keeps the saved localization revision needed to update the existing rule.
+  it.each(['', 'Renamed'])('清空显示名后以 %j 预览和保存', async (name) => {
+    vi.mocked(modelAttributesAPI.list).mockResolvedValueOnce({
+      items: [
+        {
+          id: 1,
+          name: 'Profile',
+          description: '',
+          status: 'active',
+          group_ids: [7],
+          rules: [
+            {
+              id: 'existing-rule',
+              models: ['upstream'],
+              attributes: {
+                tool_call: false,
+                output_modalities: [],
+                display_name: 'Custom',
+                display_name_localization: {
+                  ...originalContent('Custom', 'en'),
+                  revision: 7,
+                  source_revision: 3,
+                  translations: { 'zh-Hans': { value: '自定义', source_revision: 3 } },
+                },
+              },
+            },
+          ],
+        },
+      ],
+      total: 1,
+    })
+    vi.mocked(modelAttributesAPI.getModelDefaultAttributes).mockResolvedValue({
+      display_name: 'Catalog name',
+    })
+    vi.mocked(modelAttributesAPI.preview).mockResolvedValue({ routes: [] })
+    const wrapper = mount(ModelAttributesView, { global: { stubs } })
+    await flushPromises()
+    await wrapper.get('button[aria-label="common.edit"]').trigger('click')
+    await flushPromises()
+    const fields = wrapper.getComponent(ModelAttributesFields)
+    const input = fields.getComponent(LocalizedEditor).get('input')
+    await input.setValue('')
+    expect(input.attributes('placeholder')).toBe('admin.modelAttributes.inheritValue')
+    if (name) await input.setValue(name)
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'admin.modelAttributes.preview')!
+      .trigger('click')
+    await flushPromises()
+    const expected = name
+      ? {
+          tool_call: false,
+          output_modalities: [],
+          display_name: name,
+          display_name_localization: {
+            ...originalContent(name, 'en'),
+            revision: 7,
+            source_revision: 3,
+            reviewed_locales: [],
+            translations: { 'zh-Hans': { value: '自定义', source_revision: -1 } },
+          },
+        }
+      : { tool_call: false, output_modalities: [] }
+    const previewConfig = vi.mocked(modelAttributesAPI.preview).mock.calls.at(-1)![2]!
+    expect(previewConfig.rules[0]!.attributes).toEqual(expected)
+    expect(fields.props('modelValue').display_name_localization?.revision).toBe(7)
+    await wrapper.get('#attribute-form').trigger('submit')
+    await flushPromises()
+    const savedConfig = vi.mocked(modelAttributesAPI.save).mock.calls.at(-1)![0]
+    expect(savedConfig.rules[0]!.attributes).toEqual(expected)
     wrapper.unmount()
   })
 
@@ -487,4 +560,132 @@ describe('属性管理页面', () => {
     expect(wrapper.text()).not.toContain('gpt-5.4')
     wrapper.unmount()
   })
+})
+
+// Typing a reference updates the draft and loads defaults after the field change.
+// Saving strips hidden attribute overrides and preserves the entered target.
+// A rejected request leaves the editor open so the same draft can be retried.
+it('saves references and retains the draft after failure', async () => {
+  vi.mocked(modelAttributesAPI.list).mockResolvedValue({
+    items: [
+      {
+        id: 1,
+        name: 'Profile',
+        description: '',
+        status: 'active',
+        group_ids: [7],
+        rules: [{ id: 'rule', models: ['custom-*'], reference_model: 'target', attributes: {} }],
+      },
+    ],
+    total: 1,
+  })
+  vi.mocked(modelAttributesAPI.save)
+    .mockRejectedValueOnce(new Error('save failed'))
+    .mockResolvedValue({} as never)
+  const wrapper = mount(ModelAttributesView, { global: { stubs } })
+  await flushPromises()
+  const edit = wrapper
+    .findAll('button')
+    .find(
+      (button) =>
+        button.attributes('title') === 'common.edit' || button.text().includes('common.edit'),
+    )
+  expect(edit).toBeDefined()
+  await edit!.trigger('click')
+  await flushPromises()
+  expect(modelAttributesAPI.getModelDefaultAttributes).toHaveBeenCalledWith('target')
+  const input = wrapper.get<HTMLInputElement>('input[aria-label="admin.pricing.referenceTarget"]')
+  const lookups = vi.mocked(modelAttributesAPI.getModelDefaultAttributes).mock.calls.length
+  input.element.value = 'manual-target'
+  await input.trigger('input')
+  expect(modelAttributesAPI.getModelDefaultAttributes).toHaveBeenCalledTimes(lookups)
+  await input.trigger('change')
+  await flushPromises()
+  expect(modelAttributesAPI.getModelDefaultAttributes).toHaveBeenLastCalledWith('manual-target')
+  await wrapper.find('#attribute-form').trigger('submit')
+  await flushPromises()
+  expect(modelAttributesAPI.save).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      rules: [expect.objectContaining({ reference_model: 'manual-target', attributes: {} })],
+    }),
+  )
+  expect(wrapper.find('#attribute-form').exists()).toBe(true)
+  await wrapper.find('#attribute-form').trigger('submit')
+  await flushPromises()
+  expect(wrapper.find('#attribute-form').exists()).toBe(false)
+})
+
+// Switching an existing custom rule into reference mode keeps its draft fields but
+// blocks saving until a target is selected. Returning to custom mode restores them.
+it('requires a reference target and retains custom attributes through mode changes', async () => {
+  const wrapper = mount(ModelAttributesView, { global: { stubs } })
+  await flushPromises()
+  await wrapper.get('button[aria-label="common.edit"]').trigger('click')
+  await flushPromises()
+  const mode = wrapper
+    .findAllComponents({ name: 'Select' })
+    .find((item) => item.attributes('aria-label') === 'admin.pricing.ruleMode')!
+  expect(mode).toBeDefined()
+  mode.vm.$emit('update:modelValue', 'reference')
+  await flushPromises()
+  await wrapper.get('#attribute-form').trigger('submit')
+  await flushPromises()
+  expect(modelAttributesAPI.save).not.toHaveBeenCalled()
+  expect(wrapper.text()).toContain('admin.pricing.referenceInvalid')
+  mode.vm.$emit('update:modelValue', 'custom')
+  await flushPromises()
+  expect(wrapper.findComponent(ModelAttributesFields).props('modelValue')).toEqual({
+    tool_call: false,
+  })
+  wrapper.unmount()
+})
+
+// A persisted reference keeps its selected mode when its target is cleared for editing.
+// Empty targets block preview and save; entering a replacement persists the reference again.
+it.each(['', '  '])('keeps saved reference mode when the target becomes %j', async (empty) => {
+  vi.mocked(modelAttributesAPI.list).mockResolvedValue({
+    items: [
+      {
+        id: 1,
+        name: 'Profile',
+        description: '',
+        status: 'active',
+        group_ids: [7],
+        rules: [{ id: 'alias', models: ['source'], reference_model: 'target', attributes: {} }],
+      },
+    ],
+    total: 1,
+  })
+  vi.mocked(modelAttributesAPI.save).mockResolvedValue({} as never)
+  const wrapper = mount(ModelAttributesView, { global: { stubs } })
+  await flushPromises()
+  await wrapper.get('button[aria-label="common.edit"]').trigger('click')
+  await flushPromises()
+  await wrapper.get('input[aria-label="admin.pricing.referenceTarget"]').setValue(empty)
+  await flushPromises()
+  const mode = wrapper
+    .findAllComponents({ name: 'Select' })
+    .find((item) => item.attributes('aria-label') === 'admin.pricing.ruleMode')!
+  expect(mode.props('modelValue')).toBe('reference')
+  expect(wrapper.find('input[aria-label="admin.pricing.referenceTarget"]').exists()).toBe(true)
+  await wrapper.get('#attribute-form').trigger('submit')
+  await flushPromises()
+  expect(modelAttributesAPI.save).not.toHaveBeenCalled()
+  expect(wrapper.text()).toContain('admin.pricing.referenceInvalid')
+  await wrapper
+    .findAll('button')
+    .find((button) => button.text() === 'admin.modelAttributes.preview')!
+    .trigger('click')
+  await flushPromises()
+  expect(modelAttributesAPI.preview).not.toHaveBeenCalled()
+  await wrapper.get('input[aria-label="admin.pricing.referenceTarget"]').setValue('replacement')
+  await flushPromises()
+  await wrapper.get('#attribute-form').trigger('submit')
+  await flushPromises()
+  expect(modelAttributesAPI.save).toHaveBeenCalledWith(
+    expect.objectContaining({
+      rules: [{ id: 'alias', models: ['source'], reference_model: 'replacement', attributes: {} }],
+    }),
+  )
+  wrapper.unmount()
 })

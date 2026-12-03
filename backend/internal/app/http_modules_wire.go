@@ -28,5 +28,6 @@ var nativeHTTPProviders = wire.NewSet(
 	sitehttp.NewAnnouncementHandler,
 	sitehttp.NewMessageHandler,
 	sitehttp.NewAdminAnnouncementHandler,
+	provideOpsWSOptions,
 	opshttp.NewOpsHandler,
 )

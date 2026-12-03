@@ -7,9 +7,10 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/tidwall/gjson"
-
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
@@ -40,10 +41,22 @@ func (r *Runtime) buildRequest(ctx context.Context, output HTTPBoundary, state *
 	if err != nil {
 		return nil, nil, err
 	}
+	body, _, err = gatewayadapter.PrepareNativeReplayWithResolution(
+		ctx,
+		target,
+		attributes,
+		body,
+		protocol.ProtocolAnthropicMessages,
+		protocol.ProtocolAnthropicMessages,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
 	body, err = gatewayadapter.ApplyModelAttributeParameters(body, attributes)
 	if err != nil {
 		return nil, nil, err
 	}
+	body = stripAnthropicWireEffortIfMatched(ctx, target, body, model)
 	// Apply one-hour ephemeral cache lifetimes after model attribute rules so
 	// existing markers, including those added by OAuth conversion mimicry, use 1h.
 	if r.injectTTL(ctx, target, model) {
@@ -104,8 +117,19 @@ func (r *Runtime) buildVertexRequest(ctx context.Context, output HTTPBoundary, t
 // Messages suffix is added, and policy block errors propagate from
 // construction.
 func (r *Runtime) buildPassthroughRequest(ctx context.Context, output HTTPBoundary, state *AttemptState, target *gatewayadapter.ExecutionProvider, body []byte, token string) (*http.Request, []byte, error) {
-	model := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	model := strings.Clone(strings.TrimSpace(wirejson.ParseView(body).Get("model").String()))
 	attributes, err := gatewayadapter.ResolveModelAttributes(ctx, target, model, r.dependencies.Attributes, "anthropic_messages")
+	if err != nil {
+		return nil, nil, err
+	}
+	body, _, err = gatewayadapter.PrepareNativeReplayWithResolution(
+		ctx,
+		target,
+		attributes,
+		body,
+		protocol.ProtocolAnthropicMessages,
+		protocol.ProtocolAnthropicMessages,
+	)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -113,9 +137,10 @@ func (r *Runtime) buildPassthroughRequest(ctx context.Context, output HTTPBounda
 	if err != nil {
 		return nil, nil, err
 	}
-	// Apply the Key cache policy after model attributes so the final passthrough
-	// payload carries one-hour lifetimes on its existing eligible cache markers.
-	if gatewayadapter.ShouldForceClaude1hCache(ctx, target, model) {
+	body = stripAnthropicWireEffortIfMatched(ctx, target, body, model)
+	// Enforce the API Key's forced Claude 1h cache policy for direct passthrough
+	// builders when not already applied by the outer passthrough flow.
+	if (state == nil || !state.CacheTTL1hApplied) && gatewayadapter.ShouldForceClaude1hCache(ctx, target, model) {
 		body = anthropic.InjectAnthropicCacheControlTTL1h(body)
 	}
 	options := r.requestOptions(ctx, output, state, target, model, "apikey", false)
@@ -139,10 +164,42 @@ func (r *Runtime) buildPassthroughRequest(ctx context.Context, output HTTPBounda
 	return anthropic.BuildRequestPassthrough(ctx, body, token, options)
 }
 
+// stripAnthropicWireEffortIfMatched removes output_config.effort from outbound
+// Messages bytes when the provider enables effort_model_mapping_strip_effort
+// and an effort-scoped model mapping matched the request.
+func stripAnthropicWireEffortIfMatched(ctx context.Context, target *gatewayadapter.ExecutionProvider, body []byte, fallbackModel string) []byte {
+	if target == nil || len(body) == 0 {
+		return body
+	}
+	model := fallbackModel
+	if plan, ok := requeststate.RoutePlanFromContext(ctx); ok {
+		if planned := plan.Models().GroupMappedModel; planned != "" {
+			model = planned
+		} else if requested := plan.Models().RequestedModel; requested != "" {
+			model = requested
+		}
+	}
+	if !gatewayadapter.ExecutionModelPolicy(target).ShouldStripWireEffort(ctx, model) {
+		return body
+	}
+	return requeststate.StripWireReasoningEffort(body, protocol.ProtocolAnthropicMessages)
+}
+
 // buildCountRequest builds counting with shared request options and the
-// selected passthrough mode. Passthrough returns nil wire bytes beside its
-// request; ordinary counting returns the upstream builder wire bytes.
+// selected passthrough mode. Token-path trc1 continuity envelopes are unpacked
+// or stripped before building the counting request; passthrough returns nil
+// wire bytes beside its request while ordinary counting returns the upstream
+// builder wire bytes.
 func (r *Runtime) buildCountRequest(ctx context.Context, output HTTPBoundary, state *AttemptState, target *gatewayadapter.ExecutionProvider, body []byte, token, tokenType, model string, mimic, passthrough bool) (*http.Request, []byte, error) {
+	countModel := strings.TrimSpace(model)
+	if countModel == "" {
+		countModel = strings.Clone(strings.TrimSpace(wirejson.ParseView(body).Get("model").String()))
+	}
+	var err error
+	body, err = r.prepareNativeMessagesReplay(ctx, target, countModel, body)
+	if err != nil {
+		return nil, nil, err
+	}
 	if passthrough {
 		options := r.countOptions(ctx, output, state, target, "", "apikey", false, true)
 		request, err := anthropic.BuildCountTokensRequestPassthrough(ctx, body, token, options)
@@ -150,6 +207,28 @@ func (r *Runtime) buildCountRequest(ctx context.Context, output HTTPBoundary, st
 	}
 	options := r.countOptions(ctx, output, state, target, model, tokenType, mimic, false)
 	return anthropic.BuildCountTokensRequest(ctx, body, token, tokenType, model, mimic, options)
+}
+
+// prepareNativeMessagesReplay resolves target attributes for model and unpacks
+// or strips token-path trc1 continuity envelopes in a native Anthropic Messages
+// payload. Payloads lacking a token-path trc1 carrier return body byte-for-byte
+// unchanged without allocating a rewritten request buffer.
+func (r *Runtime) prepareNativeMessagesReplay(
+	ctx context.Context,
+	target *gatewayadapter.ExecutionProvider,
+	model string,
+	body []byte,
+) ([]byte, error) {
+	rewritten, _, err := gatewayadapter.PrepareNativeReplay(
+		ctx,
+		target,
+		model,
+		body,
+		r.dependencies.Attributes,
+		protocol.ProtocolAnthropicMessages,
+		protocol.ProtocolAnthropicMessages,
+	)
+	return rewritten, err
 }
 
 // requestOptions captures target, HTTP adapter, and attempt state for Anthropic

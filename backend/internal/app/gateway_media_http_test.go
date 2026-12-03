@@ -101,11 +101,11 @@ func TestOpenAIGatewayHandlerResponses_ImageIntentRejectedByImageConcurrency(t *
 		},
 		), gatewayhttp.SSEPingFormatNone, 0),
 		Rules: nil,
-		Config: &config.Config{Gateway: config.GatewayConfig{ImageConcurrency: config.ImageConcurrencyConfig{
+		Config: &config.Config{Gateway: config.GatewayConfig{Images: config.GatewayImagesConfig{Concurrency: config.ImageConcurrencyConfig{
 			Enabled:               true,
 			MaxConcurrentRequests: 1,
 			OverflowMode:          config.ImageConcurrencyOverflowModeReject,
-		}}},
+		}}}},
 		Images: &scheduler.ImageConcurrencyLimiter{}, Availability: newExecutionAvailabilityForTest(nil, nil, nil), Choices: newEmptyCompatibleSelectionFixture(),
 	})
 	// Occupy the sole image slot before invoking Responses so the next image
@@ -154,11 +154,11 @@ func TestOpenAIGatewayHandlerResponses_TextOnlyNotRejectedByImageConcurrency(t *
 			Event: logging.Event,
 		},
 		), gatewayhttp.SSEPingFormatNone, 0),
-		Config: &config.Config{Gateway: config.GatewayConfig{ImageConcurrency: config.ImageConcurrencyConfig{
+		Config: &config.Config{Gateway: config.GatewayConfig{Images: config.GatewayImagesConfig{Concurrency: config.ImageConcurrencyConfig{
 			Enabled:               true,
 			MaxConcurrentRequests: 1,
 			OverflowMode:          config.ImageConcurrencyOverflowModeReject,
-		}}},
+		}}}},
 		Images: &scheduler.ImageConcurrencyLimiter{}, Availability: newExecutionAvailabilityForTest(nil, nil, nil), Choices: newEmptyCompatibleSelectionFixture(),
 	})
 	// Occupy the sole image slot before invoking Responses so the next image
@@ -613,7 +613,7 @@ func TestOpenAIGatewayHandlerImages_ServerErrorFailsOverAndReturnsClearErrorWhen
 func TestMediaAssemblyKeepsReadAndStopBoundaries(t *testing.T) {
 	activity := &gatewayRequestActivity{Operations: lifecycle.NewOperations("media-entry-contract")}
 	common := provideOpenAIAttemptBindings(nil, nil, nil, nil, nil, nil, GatewayCompletionRecorders{}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	runtime := provideMediaRuntime(nil, nil, nil, nil, nil, common, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	runtime := provideMediaRuntime(nil, nil, nil, nil, nil, nil, common, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	media := provideMediaHTTP(runtime, activity)
 	auxiliary := provideAuxiliaryHTTP(runtime, activity)
 	for _, stopped := range []bool{false, true} {

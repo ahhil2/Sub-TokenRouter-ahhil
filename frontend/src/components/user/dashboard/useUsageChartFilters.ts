@@ -7,7 +7,15 @@ import { usageAPI, type TrendParams } from '@/api/usage'
 import type { SelectOption } from '@/components/common/Select.vue'
 import type { ModelStat, UsageRequestType } from '@/api/usage.types'
 import { requestTypeToLegacyStream } from '@/utils/usageRequestType'
+import { isTeamMissingError } from '@/utils/apiError'
 import { formatQueryTime, type UsageRange } from './usageChartData'
+import {
+  BILLING_MODE_ICONS,
+  BILLING_TYPE_ICONS,
+  COMPACTION_ICONS,
+  REQUEST_TYPE_ICONS,
+  withOptionIcons,
+} from '@/components/common/filterOptionIcons'
 
 // useUsageChartFilters.ts manages dashboard usage filters and the available key, group, and
 // model choices. Query parameters retain the distinction between an unrestricted null value
@@ -38,6 +46,7 @@ export interface UsageChartFilters {
 type NamedOption = {
   id: number // API record identity.
   name: string // Displayed selection label.
+  brand?: string // Group badge brand drawn as the filter-row icon.
 }
 
 // emptyFilters returns a fresh unrestricted filter object for initialization or reset.
@@ -50,14 +59,6 @@ const emptyFilters = (): UsageChartFilters => ({
   billing_mode: null,
   native_compaction_v2: null,
 })
-
-// isTeamMissing identifies responses that allow filter loading to continue with personal
-// keys. Other team failures propagate to the option loader and leave its previous candidates
-// available.
-const isTeamMissing = (error: any): boolean =>
-  error?.reason === 'TEAM_NOT_FOUND' ||
-  error?.reason === 'TEAM_MEMBERSHIP_REQUIRED' ||
-  error?.response?.status === 404
 
 // useUsageChartFilters creates dashboard query conditions and their localized candidate
 // lists during component setup. Personal and team keys are merged by ID, and team-bound
@@ -113,54 +114,86 @@ export function useUsageChartFilters() {
   ])
   const groupOptions = computed<SelectOption[]>(() => [
     { value: null, label: t('admin.usage.allGroups') },
-    ...groups.value.map((group) => ({ value: group.id, label: group.name })),
+    ...groups.value.map((group) => ({ value: group.id, label: group.name, brand: group.brand })),
   ])
-  const requestTypeOptions = computed<SelectOption[]>(() => [
-    { value: null, label: t('admin.usage.allTypes') },
-    { value: 'ws_v2', label: t('usage.ws') },
-    { value: 'live', label: t('usage.live') },
-    { value: 'stream', label: t('usage.stream') },
-    { value: 'sync', label: t('usage.sync') },
-  ])
-  const billingTypeOptions = computed<SelectOption[]>(() => [
-    { value: null, label: t('admin.usage.allBillingTypes') },
-    { value: 0, label: t('admin.usage.billingTypeBalance') },
-    { value: 1, label: t('admin.usage.billingTypeSubscription') },
-  ])
-  const billingModeOptions = computed<SelectOption[]>(() => [
-    { value: null, label: t('admin.usage.allBillingModes') },
-    { value: 'token', label: t('admin.usage.billingModeToken') },
-    { value: 'per_request', label: t('admin.usage.billingModePerRequest') },
-    { value: 'image', label: t('admin.usage.billingModeImage') },
-    { value: 'video', label: t('admin.usage.billingModeVideo') },
-  ])
-  const compactionOptions = computed<SelectOption[]>(() => [
-    { value: null, label: t('usage.allCompactions') },
-    { value: true, label: t('usage.nativeCompactionV2') },
-    { value: false, label: t('usage.legacyCompaction') },
-  ])
+  const requestTypeOptions = computed<SelectOption[]>(() =>
+    withOptionIcons(
+      [
+        { value: null, label: t('admin.usage.allTypes') },
+        { value: 'ws_v2', label: t('usage.ws') },
+        { value: 'live', label: t('usage.live') },
+        { value: 'stream', label: t('usage.stream') },
+        { value: 'sync', label: t('usage.sync') },
+      ],
+      REQUEST_TYPE_ICONS,
+    ),
+  )
+  const billingTypeOptions = computed<SelectOption[]>(() =>
+    withOptionIcons(
+      [
+        { value: null, label: t('admin.usage.allBillingTypes') },
+        { value: 0, label: t('admin.usage.billingTypeBalance') },
+        { value: 1, label: t('admin.usage.billingTypeSubscription') },
+      ],
+      BILLING_TYPE_ICONS,
+    ),
+  )
+  const billingModeOptions = computed<SelectOption[]>(() =>
+    withOptionIcons(
+      [
+        { value: null, label: t('admin.usage.allBillingModes') },
+        { value: 'token', label: t('admin.usage.billingModeToken') },
+        { value: 'per_request', label: t('admin.usage.billingModePerRequest') },
+        { value: 'image', label: t('admin.usage.billingModeImage') },
+        { value: 'video', label: t('admin.usage.billingModeVideo') },
+      ],
+      BILLING_MODE_ICONS,
+    ),
+  )
+  const compactionOptions = computed<SelectOption[]>(() =>
+    withOptionIcons(
+      [
+        { value: null, label: t('usage.allCompactions') },
+        { value: true, label: t('usage.nativeCompactionV2') },
+        { value: false, label: t('usage.legacyCompaction') },
+      ],
+      COMPACTION_ICONS,
+    ),
+  )
 
-  // loadKeyAndGroupOptions gathers personal keys, available groups, and optional team keys
-  // for the dashboard filters. A missing team allows personal results to proceed, while
-  // other request failures retain the existing option arrays. Keys and groups are merged by
-  // numeric identity so shared records appear once. Team key group names supplement the
-  // group candidates, allowing team-associated usage to remain selectable even when those
-  // groups are absent from the personal list.
-  const loadKeyAndGroupOptions = async () => {
+  // filterOptionsSeq orders overlapping key and group candidate loads so a slower older
+  // refresh cannot overwrite choices published by a newer account or locale load.
+  let filterOptionsSeq = 0
+
+  // loadTeamKeys starts team identity discovery and fetches team keys when membership exists.
+  // Expected missing-team responses resolve to an empty list, while unexpected failures reject
+  // so the caller retains previously published filter candidates.
+  const loadTeamKeys = async (): Promise<TeamAPIKey[]> => {
     try {
-      const [personalKeys, availableGroups] = await Promise.all([
+      await teamAPI.current()
+      return await teamAPI.keys()
+    } catch (error) {
+      // Missing team membership is expected for personal accounts, so personal choices can
+      // publish; other failures preserve the previous option collections.
+      if (isTeamMissingError(error)) return []
+      throw error
+    }
+  }
+
+  // loadKeyAndGroupOptions gathers personal keys, available groups, and optional team keys in
+  // parallel for the dashboard filters. Team identity starts alongside personal queries, while
+  // team keys wait for that identity check. A missing team allows personal results to proceed,
+  // and other request failures retain existing option arrays. Keys and groups are merged by
+  // numeric identity, with team key group names supplementing personal group choices.
+  const loadKeyAndGroupOptions = async () => {
+    const seq = ++filterOptionsSeq
+    try {
+      const [personalKeys, availableGroups, teamKeys] = await Promise.all([
         keysAPI.list(1, 100, { scope: 'personal' }),
         userGroupsAPI.getAvailable('personal', undefined, false),
+        loadTeamKeys(),
       ])
-      let teamKeys: TeamAPIKey[] = []
-      try {
-        await teamAPI.current()
-        teamKeys = await teamAPI.keys()
-      } catch (error) {
-        // Missing team membership is expected for personal accounts, so personal choices can
-        // publish; other failures preserve the previous option collections.
-        if (!isTeamMissing(error)) throw error
-      }
+      if (seq !== filterOptionsSeq) return
 
       const keyMap = new Map<number, NamedOption>()
       for (const key of [...personalKeys.items, ...teamKeys])
@@ -169,7 +202,7 @@ export function useUsageChartFilters() {
 
       const groupMap = new Map<number, NamedOption>()
       for (const group of availableGroups)
-        groupMap.set(group.id, { id: group.id, name: group.name })
+        groupMap.set(group.id, { id: group.id, name: group.name, brand: group.display_brand })
       for (const key of teamKeys) {
         if (key.group_id && key.group_name)
           groupMap.set(key.group_id, { id: key.group_id, name: key.group_name })

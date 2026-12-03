@@ -14,21 +14,21 @@
               />
             </div>
             <FilterDropdown :active-count="activeFilterCount" @reset="resetOrderFilters">
-              <FilterField :label="t('payment.orders.status')">
+              <FilterField icon="filter" :label="t('payment.orders.status')">
                 <Select
                   v-model="orderFilters.status"
                   :options="statusFilterOptions"
                   @change="loadOrders"
                 />
               </FilterField>
-              <FilterField :label="t('payment.orders.paymentMethod')">
+              <FilterField icon="filter" :label="t('payment.orders.paymentMethod')">
                 <Select
                   v-model="orderFilters.payment_type"
                   :options="paymentTypeFilterOptions"
                   @change="loadOrders"
                 />
               </FilterField>
-              <FilterField :label="t('payment.orders.orderType')">
+              <FilterField icon="filter" :label="t('payment.orders.orderType')">
                 <Select
                   v-model="orderFilters.order_type"
                   :options="orderTypeFilterOptions"

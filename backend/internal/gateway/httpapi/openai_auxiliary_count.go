@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -16,18 +17,18 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
-// openai_auxiliary_count.go executes Messages-compatible token counting
-// through OpenAI input_tokens or local compatibility estimates.
-// Messages-compatible counting converts Anthropic input to the Responses
-// counting format while retaining client, billing, and upstream model names in
-// preparation. Grok and CN targets instead estimate Anthropic input locally.
+// openai_auxiliary_count.go executes Messages-compatible token counting through
+// OpenAI input_tokens or local compatibility estimates. Messages-compatible
+// counting converts Anthropic input to the Responses counting format while
+// retaining client, billing, and upstream model names in preparation. Grok and
+// Kimi, Zhipu, and DeepSeek targets instead estimate Anthropic input locally.
 // Other targets send a controlled input_tokens request and return the count
 // using Anthropic's response shape, independently of generation completion.
 //
@@ -50,10 +51,10 @@ const (
 )
 
 // ForwardCountTokensAsAnthropic returns a Messages-compatible count using the
-// selected provider. Grok and CN targets estimate Anthropic input locally.
-// Other targets convert the body and map its model before credential resolution
-// and upstream counting; the upstream counter closes its response body before
-// returning.
+// selected provider. Grok and Kimi, Zhipu, and DeepSeek targets estimate
+// Anthropic input locally. Other targets convert the body and map its model
+// before credential resolution and upstream counting; the upstream counter
+// closes its response body before returning.
 //
 // OAuth incompatibility uses local estimation without reaching provider-health
 // updates. Unsupported API-key counting writes 404 and returns nil, while other
@@ -71,16 +72,16 @@ func (s *OpenAIAuxiliary) ForwardCountTokensAsAnthropic(
 		return fmt.Errorf("count_tokens: missing provider")
 	}
 
-	// Grok and CN counts use the local Anthropic estimator regardless of
-	// configured upstream protocol, leaving their inference transport and
-	// health state unused here.
-	if provider.View().IsCNProvider() || provider.View().IsGrok() {
+	// Compatible platforms other than OpenAI have no upstream count endpoint, so
+	// they use the local Anthropic estimator regardless of configured upstream
+	// protocol, leaving their inference transport and health state unused here.
+	if provider.View().IsOpenAICompatible() && !provider.View().IsOpenAI() {
 		estimated, err := tokenestimate.Anthropic(body)
 		if err != nil {
 			writeAnthropicCountTokensError(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
-			return fmt.Errorf("count_tokens: estimate cn provider input tokens: %w", err)
+			return fmt.Errorf("count_tokens: estimate compatible provider input tokens: %w", err)
 		}
-		logging.L().Debug("openai count_tokens: cn provider local estimate",
+		logging.L().Debug("openai count_tokens: compatible provider local estimate",
 			zap.Int64("provider_id", provider.Record.ID),
 			zap.Int("estimated_input_tokens", estimated),
 		)
@@ -90,13 +91,17 @@ func (s *OpenAIAuxiliary) ForwardCountTokensAsAnthropic(
 		return nil
 	}
 
-	prepared, err := gatewayprovider.PrepareAnthropicInputTokens(body, provider, defaultMappedModel)
+	var attrService *routing.ModelAttributeService
+	if s.Requests != nil && s.Requests.Readers != nil {
+		attrService = s.Requests.Readers.Attributes
+	}
+	prepared, err := gatewayprovider.PrepareAnthropicInputTokensWithAttributes(ctx, body, provider, defaultMappedModel, attrService)
 	if err != nil {
 		writeAnthropicCountTokensError(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return err
 	}
 
-	upstreamBody, err := wirejson.Marshal(prepared.Request)
+	upstreamBody, err := prepared.MarshalBody()
 	if err != nil {
 		writeAnthropicCountTokensError(c, http.StatusInternalServerError, "api_error", "Failed to build request")
 		return fmt.Errorf("marshal openai input_tokens body: %w", err)
@@ -132,6 +137,11 @@ func (s *OpenAIAuxiliary) ForwardCountTokensAsAnthropic(
 			return s.Requests.Transport.Do(req, proxyURL, provider.Record.ID, provider.Record.Concurrency)
 		},
 		TransportError: func(err error) error {
+			// Return client cancellation unwrapped before writing a 502 or Ops error
+			// so outer token-count handling marks client disconnect instead.
+			if errors.Is(err, context.Canceled) {
+				return err
+			}
 			safeErr := logredact.SanitizeUpstreamQueries(err.Error())
 			SetOpsUpstreamError(c, 0, safeErr, "")
 			AppendOpsUpstreamError(c, ops.OpsUpstreamErrorEvent{
@@ -244,7 +254,7 @@ func (s *OpenAIAuxiliary) buildInputTokensUpstreamRequest(
 ) (*http.Request, error) {
 	targetURL := openaiPlatformAPIInputTokensURL
 	if provider.Record.Type == capability.ProviderTypeAPIKey {
-		if baseURL := gatewayprovider.ExecutionProtocolTarget(provider).GetOpenAIBaseURL(); strings.TrimSpace(baseURL) != "" {
+		if baseURL := gatewayprovider.ExecutionProtocolTarget(provider).BaseURL(); strings.TrimSpace(baseURL) != "" {
 			validatedURL, err := s.Requests.ValidateBaseURL(baseURL)
 			if err != nil {
 				return nil, err
@@ -296,7 +306,7 @@ func writeOpenAIOAuthInputTokensFallback(c *gin.Context, provider *gatewayprovid
 	// count. Keep the minimum unless the prepared Responses estimator
 	// supplies positive evidence.
 	estimated := openAIInputTokensFallbackMinimum
-	if got, err := tokenestimate.Responses(prepared.Request); err == nil {
+	if got, err := prepared.EstimateLocal(); err == nil {
 		if got > 0 {
 			estimated = got
 		}

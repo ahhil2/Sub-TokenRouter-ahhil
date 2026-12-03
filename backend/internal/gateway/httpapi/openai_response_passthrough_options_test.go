@@ -26,7 +26,7 @@ import (
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/bridge"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	upstreamcore "github.com/TokenFlux/TokenRouter/internal/upstream"
@@ -156,9 +156,8 @@ func runPassthroughFlushTest(
 }
 
 // TestOpenAIStreamingPassthroughFlushesAtCompleteEventBoundaries supplies
-// content, comment and terminal frames. It checks exact downstream bytes,
-// three complete-frame flush lengths and returned usage for the fixture
-// stream.
+// content, comment and terminal frames. It checks comment removal, exact
+// business bytes, two complete-frame flush lengths and retained terminal usage.
 func TestOpenAIStreamingPassthroughFlushesAtCompleteEventBoundaries(t *testing.T) {
 	firstEvent := "event: response.output_text.delta\n" +
 		"id: event-1\n" +
@@ -173,11 +172,10 @@ func TestOpenAIStreamingPassthroughFlushesAtCompleteEventBoundaries(t *testing.T
 
 	require.NoError(t, err)
 	require.NotNil(t, result)
-	require.Equal(t, upstream, recorder.Body.String())
+	require.Equal(t, firstEvent+terminalEvent, recorder.Body.String())
 	require.Equal(t, []int{
 		len(firstEvent),
-		len(firstEvent) + len(heartbeat),
-		len(upstream),
+		len(firstEvent) + len(terminalEvent),
 	}, writer.flushBodyLengths)
 	require.Equal(t, 3, result.Usage.InputTokens)
 	require.Equal(t, 2, result.Usage.OutputTokens)
@@ -198,10 +196,11 @@ func TestOpenAIStreamingPassthroughKeepsPreamblePendingUntilFirstOutputBoundary(
 	_, recorder, writer, err := runPassthroughFlushTest(t, io.NopCloser(strings.NewReader(upstream)), -1)
 
 	require.NoError(t, err)
-	require.Equal(t, upstream, recorder.Body.String())
+	expectedPreamble := strings.ReplaceAll(preamble, ": waiting\n\n", "")
+	require.Equal(t, expectedPreamble+firstOutput+terminalEvent, recorder.Body.String())
 	require.Equal(t, []int{
-		len(preamble) + len(firstOutput),
-		len(upstream),
+		len(expectedPreamble) + len(firstOutput),
+		len(expectedPreamble) + len(firstOutput) + len(terminalEvent),
 	}, writer.flushBodyLengths)
 }
 
@@ -382,7 +381,7 @@ func TestOpenAIStreamingPassthroughNamespaceRestoreErrorFlushesWrittenResidualOn
 		io.NopCloser(strings.NewReader(writtenPrefix+overflowData)),
 		-1,
 		func(c *gin.Context) {
-			SetOpenAIResponsesNamespaceNames(c, map[string]bridge.ResponsesNamespaceName{
+			SetOpenAIResponsesNamespaceNames(c, map[string]openai.ResponsesNamespaceName{
 				"collaboration__spawn_agent": {Namespace: "collaboration", Name: "spawn_agent"},
 			})
 		},
@@ -898,7 +897,7 @@ func TestOpenAIGatewayService_OAuthPassthrough_NamespaceNonStreamingResponse(t *
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
 		Body:       io.NopCloser(strings.NewReader(`{"id":"resp_1","output":[{"type":"function_call","name":"collaboration__spawn_agent","call_id":"call_1","arguments":"{}"}],"usage":{"input_tokens":1,"output_tokens":1}}`)),
 	}
-	names := map[string]bridge.ResponsesNamespaceName{
+	names := map[string]openai.ResponsesNamespaceName{
 		"collaboration__spawn_agent": {Namespace: "collaboration", Name: "spawn_agent"},
 	}
 	SetOpenAIResponsesNamespaceNames(c, names)

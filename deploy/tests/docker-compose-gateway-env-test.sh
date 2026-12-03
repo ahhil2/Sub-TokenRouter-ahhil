@@ -1,10 +1,10 @@
 #!/bin/sh
 set -eu
 
-# docker-compose-gateway-env-test.sh checks gateway settings in the Compose
-# templates. Notification settings must reach the application when supplied and
-# remain unresolved when absent, so mounted YAML can configure them. Compose
-# configuration probes use fixture values and require no running containers.
+# docker-compose-gateway-env-test.sh checks the version 2 environment boundary
+# across Compose variants. Application settings must come from persisted YAML,
+# while setup credentials and reference-only secrets remain available to files
+# that explicitly name their environment sources.
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$repo_root"
@@ -12,7 +12,6 @@ cd "$repo_root"
 # These fixture paths hold extracted settings and synthetic Compose environment
 # files, with a shared cleanup trap covering normal completion and failures.
 fixture_dir=$(mktemp -d "${TMPDIR:-/tmp}/tokenrouter-gateway-env.XXXXXX")
-gateway_variables="$fixture_dir/gateway-variables"
 
 # cleanup removes this invocation's temporary configuration files and probe
 # results. It runs on normal exit or interruption, after the fixture directory
@@ -26,38 +25,23 @@ trap cleanup EXIT HUP INT TERM
 # override configured YAML, including a nonempty selected-user list.
 optional_gateway_variables='GATEWAY_CODEX_CLIENT_NOTIFICATIONS GATEWAY_CODEX_CLIENT_NOTIFICATION_USER_IDS'
 
-awk '
-  /^GATEWAY_[A-Z0-9_]+=/ {
-    separator = index($0, "=")
-    print substr($0, 1, separator - 1) "\t" substr($0, separator + 1)
-  }
-' deploy/.env.example > "$gateway_variables"
-
 for compose_file in \
   deploy/docker-compose.yml \
   deploy/docker-compose.local.yml \
   deploy/docker-compose.standalone.yml \
   deploy/docker-compose.dev.yml
 do
-  tab=$(printf '\t')
-  while IFS="$tab" read -r key value; do
-    # The example shows larger connection pools for tuned deployments. Templates
-    # retain backend defaults when operators have not supplied those tuning values.
-    case "$key" in
-      GATEWAY_MAX_CONNS_PER_HOST) value=1024 ;;
-      GATEWAY_MAX_IDLE_CONNS) value=2560 ;;
-      GATEWAY_MAX_IDLE_CONNS_PER_HOST) value=120 ;;
-    esac
-
-    expected=$(printf '      - %s=${%s:-%s}' "$key" "$key" "$value")
-    expected_count=$(grep -Fxc "$expected" "$compose_file" || true)
-    key_count=$(grep -Ec "^[[:space:]]*-[[:space:]]*${key}([[:space:]]*=.*)?[[:space:]]*$" "$compose_file" || true)
-    if [ "$expected_count" -ne 1 ] || [ "$key_count" -ne 1 ]; then
-      printf '%s must pass %s with the expected fallback exactly once\n' "$compose_file" "$key" >&2
+  if grep -E '^[[:space:]]*-[[:space:]]*(GATEWAY_|SECURITY_|DATABASE_MAX_|DATABASE_CONN_|REDIS_POOL_SIZE=|REDIS_MIN_IDLE_CONNS=|ENABLE_SERVER_TIMING=|PLUGINS_ENABLED=)' "$compose_file" | grep -Ev 'GATEWAY_CODEX_CLIENT_NOTIFICATIONS$|GATEWAY_CODEX_CLIENT_NOTIFICATION_USER_IDS$'; then
+    printf '%s still passes implicit application configuration\n' "$compose_file" >&2
+    exit 1
+  fi
+  for key in DATABASE_PASSWORD REDIS_PASSWORD JWT_SECRET TOTP_ENCRYPTION_KEY UPDATE_GITHUB_TOKEN PAYMENT_RESUME_SIGNING_KEY; do
+    count=$(grep -Ec "^[[:space:]]*-[[:space:]]*${key}=" "$compose_file" || true)
+    if [ "$count" -ne 1 ]; then
+      printf '%s must pass reference source %s exactly once\n' "$compose_file" "$key" >&2
       exit 1
     fi
-  done < "$gateway_variables"
-
+  done
   for key in $optional_gateway_variables
   do
     expected_count=$(grep -Fxc "      - $key" "$compose_file" || true)
@@ -68,6 +52,13 @@ do
     fi
   done
 done
+
+if grep -Eq '^(GATEWAY_|SECURITY_|DATABASE_MAX_|DATABASE_CONN_|REDIS_POOL_SIZE=|REDIS_MIN_IDLE_CONNS=|ENABLE_SERVER_TIMING=|PLUGINS_ENABLED=)' deploy/.env.example; then
+  printf '.env.example still documents implicit application overrides\n' >&2
+  exit 1
+fi
+
+printf 'docker compose configuration environment test passed\n'
 
 for key in $optional_gateway_variables
 do

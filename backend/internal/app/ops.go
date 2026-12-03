@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"log"
-	"os"
 	"runtime"
 	"runtime/debug"
 
@@ -47,7 +45,7 @@ import (
 // GOMAXPROCS, and queue creation is distinct from its lazy worker admission on
 // first enqueue.
 func provideOpsErrorQueue(manager *lifecycle.Manager) *ops.ErrorLogQueue {
-	q := ops.NewErrorLogQueue(ops.ErrorLogQueueOptions{Processors: func() int { return runtime.GOMAXPROCS(0) }, Logf: log.Printf, Stack: debug.Stack})
+	q := ops.NewErrorLogQueue(ops.ErrorLogQueueOptions{Processors: func() int { return runtime.GOMAXPROCS(0) }, Logf: func(format string, args ...any) { logger.LegacyPrintf("service.ops_error_queue", format, args...) }, Stack: debug.Stack})
 	// Error records may arrive through request and completion shutdown phases.
 	// Drain their owned queue before later shared storage closes at the registered cleanup level.
 	manager.Register(lifecycle.Hook{Name: "OpsErrorLogWorkers", StartOrder: 924, StopOrder: 76, Stop: q.Shutdown})
@@ -116,12 +114,12 @@ func provideOpsIngress(repo ops.OpsRepository, s *ops.OpsService) *ops.OpsIngres
 	return a
 }
 
-// provideReleaseClient captures release proxy policy and UPDATE_GITHUB_TOKEN
+// provideReleaseClient captures release proxy policy and the configured GitHub token
 // from process configuration. cfg is required; the selected
 // direct-on-proxy-error flag is passed to the release adapter for its request
 // behavior.
 func provideReleaseClient(cfg *config.Config) opsadapter.ReleaseClient {
-	return opsadapter.NewReleaseClient(opsadapter.ReleaseOptions{ProxyURL: cfg.Update.ProxyURL, AllowDirectOnProxyError: cfg.Security.ProxyFallback.AllowDirectOnError, GitHubToken: os.Getenv("UPDATE_GITHUB_TOKEN")})
+	return opsadapter.NewReleaseClient(opsadapter.ReleaseOptions{ProxyURL: cfg.OutboundProxy.URL, AllowDirectOnProxyError: cfg.OutboundProxy.AllowDirectOnError, GitHubToken: cfg.Update.GitHubToken})
 }
 
 // provideReleaseQuery binds cached release lookup with the running build
@@ -151,7 +149,6 @@ func provideOpsOptions(cfg *config.Config) *ops.Options {
 	o.Ops.Enabled = cfg.Ops.Enabled
 	o.Ops.Aggregation.Enabled = cfg.Ops.Aggregation.Enabled
 	o.Ops.Cleanup = ops.CleanupOptions(cfg.Ops.Cleanup)
-	o.Ops.MetricsCollectorCache = ops.MetricsCollectorCacheOptions(cfg.Ops.MetricsCollectorCache)
 	o.Database.MaxOpenConns = cfg.Database.MaxOpenConns
 	o.Redis.PoolSize = cfg.Redis.PoolSize
 	o.Log = ops.LogOptions{Level: cfg.Log.Level, Caller: cfg.Log.Caller, StacktraceLevel: cfg.Log.StacktraceLevel, Sampling: ops.SamplingOptions(cfg.Log.Sampling)}
@@ -177,5 +174,19 @@ func provideOpsObservationAccess() gatewayhttp.OpsObservationAccess {
 			_, rejected := middleware.GetIngressRejectReason(c)
 			return rejected
 		},
+	}
+}
+
+// provideOpsWSOptions copies validated process settings into the HTTP adapter.
+// The handler parses and owns its proxy prefixes, so its handshake policy is
+// isolated from other handlers and from the caller's configuration slice storage.
+func provideOpsWSOptions(cfg *config.Config) opshttp.OpsWSOptions {
+	value := cfg.Ops.WebSocket
+	return opshttp.OpsWSOptions{
+		TrustProxy:     value.TrustProxy,
+		TrustedProxies: value.TrustedProxies,
+		OriginPolicy:   value.OriginPolicy,
+		MaxConns:       value.MaxConns,
+		MaxConnsPerIP:  value.MaxConnsPerIP,
 	}
 }

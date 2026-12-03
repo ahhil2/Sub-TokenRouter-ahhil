@@ -250,9 +250,9 @@ async function prepareRequestedMessages(locale: LocaleCode): Promise<void> {
   } while (scopeCount !== requestedScopes.size)
 }
 
-// initI18n loads the current and default catalogs before applying document
-// language metadata. Call it in a browser before rendering translated content;
-// catalog failures reject initialization and leave document metadata unapplied.
+// initI18n loads the current and default catalogs without duplicate English loading
+// before applying document language metadata. Call it in a browser before rendering
+// translated content; catalog failures reject initialization and leave metadata unapplied.
 export async function initI18n(): Promise<void> {
   await loadRouteLocaleMessages(window.location.pathname)
   applyDocumentLocale(getLocale())
@@ -314,6 +314,7 @@ export async function setLocale(value: string, persistAccount = true): Promise<v
   const { useAppStore } = await import('@/stores/app')
   const { useAuthStore } = await import('@/stores/auth')
   const { useAdminSettingsStore } = await import('@/stores/adminSettings')
+  const { usePluginsStore } = await import('@/stores/plugins')
   if (generation !== switchGeneration) return
   const route = router.currentRoute.value
   const appStore = useAppStore()
@@ -323,7 +324,12 @@ export async function setLocale(value: string, persistAccount = true): Promise<v
     ...(appStore.cachedPublicSettings?.custom_menu_items ?? []),
     ...(authStore.isAdmin ? adminSettingsStore.customMenuItems : []),
   ]
-  document.title = resolveRouteDocumentTitle(route, appStore.siteName, customMenuItems)
+  document.title = resolveRouteDocumentTitle(
+    route,
+    appStore.siteName,
+    customMenuItems,
+    usePluginsStore().plugins,
+  )
   window.dispatchEvent(new CustomEvent('locale-changed', { detail: locale }))
   if (persistAccount && authStore.isAuthenticated) {
     const { apiClient } = await import('@/api/client')

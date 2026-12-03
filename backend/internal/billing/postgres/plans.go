@@ -31,8 +31,8 @@ import (
 // Ent.
 type PlanStore struct {
 	// entClient supplies plan reads and starts owned create/group/localization
-	// transactions. These methods use this client directly rather than joining an
-	// Ent transaction carried in context.
+	// transactions. GetPlan joins a context transaction; other methods use this
+	// client directly rather than a transaction carried in context.
 	entClient *dbent.Client // configured plan persistence client
 }
 
@@ -201,14 +201,18 @@ func (s *PlanStore) UpdatePlan(ctx context.Context, id int64, req billing.Update
 		client = tx.Client()
 	}
 
-	if req.GroupIDs != nil || req.GroupRateMultipliers != nil {
-		existing, err := client.SubscriptionPlan.Get(ctx, id)
+	var existing *dbent.SubscriptionPlan
+	if req.GroupIDs != nil || req.GroupRateMultipliers != nil || req.Price != nil || req.OriginalPrice.Present || req.Currency != nil {
+		var err error
+		existing, err = client.SubscriptionPlan.Get(ctx, id)
 		if err != nil {
 			// The reconciliation read collapses every repository failure to
 			// plan-not-found, including storage errors; callers cannot infer the
 			// underlying cause from this response.
 			return nil, apperror.NotFound("PLAN_NOT_FOUND", "subscription plan not found")
 		}
+	}
+	if req.GroupIDs != nil || req.GroupRateMultipliers != nil {
 		// A rate-only edit uses the existing group selection; copy its IDs for
 		// normalization and mirror rebuilding while retaining the original
 		// requested-field presence.
@@ -219,8 +223,30 @@ func (s *PlanStore) UpdatePlan(ctx context.Context, id int64, req billing.Update
 		if req.GroupRateMultipliers != nil {
 			rates = *req.GroupRateMultipliers
 		}
+		var err error
 		groupRates, err = billing.NormalizePlanGroupRateMultipliers(groupIDs, rates)
 		if err != nil {
+			return nil, err
+		}
+	}
+	if req.Price != nil || req.OriginalPrice.Present || req.Currency != nil {
+		effectiveCurrency := existing.Currency
+		if req.Currency != nil {
+			var err error
+			effectiveCurrency, err = billing.NormalizePlanCurrency(*req.Currency)
+			if err != nil {
+				return nil, err
+			}
+		}
+		effectivePrice := existing.Price
+		if req.Price != nil {
+			effectivePrice = *req.Price
+		}
+		effectiveOriginal := existing.OriginalPrice
+		if req.OriginalPrice.Present {
+			effectiveOriginal = req.OriginalPrice.Value
+		}
+		if err := billing.ValidatePlanCurrencyAmounts(effectiveCurrency, effectivePrice, effectiveOriginal); err != nil {
 			return nil, err
 		}
 	}
@@ -384,9 +410,11 @@ func (s *PlanStore) DeletePlan(ctx context.Context, id int64) error {
 
 // GetPlan returns the selected record converted to a billing plan. Every Ent
 // read error is mapped to PLAN_NOT_FOUND on this path, including database
-// failures, so callers receive that shared absence response.
+// failures, so callers receive that shared absence response. A context Ent
+// transaction selects its connection, preserving read-your-writes and avoiding
+// another pool checkout while a caller already owns a transaction.
 func (s *PlanStore) GetPlan(ctx context.Context, id int64) (*billing.SubscriptionPlan, error) {
-	plan, err := s.entClient.SubscriptionPlan.Get(ctx, id)
+	plan, err := clientFromContext(ctx, s.entClient).SubscriptionPlan.Get(ctx, id)
 	// This lookup converts every read failure into the public plan-not-found
 	// error, so the underlying database classification is absent from this
 	// result.

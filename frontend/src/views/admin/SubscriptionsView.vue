@@ -66,24 +66,18 @@
               </MotionTransition>
             </div>
 
-            <FilterDropdown
-              :active-count="activeFilterCount"
-              :columns="2"
-              @reset="resetSubscriptionFilters"
-            >
-              <FilterField :label="t('admin.subscriptions.columns.status')">
-                <Select
+            <FilterDropdown :active-count="activeFilterCount" @reset="resetSubscriptionFilters">
+              <FilterField :label="t('admin.subscriptions.columns.status')" icon="checkCircle">
+                <FilterOptions
                   v-model="filters.status"
                   :options="statusOptions"
-                  :placeholder="t('admin.subscriptions.allStatus')"
                   @change="applyFilters"
                 />
               </FilterField>
-              <FilterField :label="t('admin.subscriptions.form.group')">
-                <Select
+              <FilterField :label="t('admin.subscriptions.form.group')" icon="badge">
+                <FilterOptions
                   v-model="filters.plan_id"
                   :options="planOptions"
-                  :placeholder="t('admin.announcements.form.selectPackages')"
                   @change="applyFilters"
                 />
               </FilterField>
@@ -114,7 +108,8 @@
                 <div
                   v-if="showColumnDropdown"
                   :inert="!showColumnDropdown || undefined"
-                  class="dropdown right-0 z-50 mt-2 w-48 origin-top-right py-0"
+                  class="dropdown z-50 mt-2 origin-top-right py-0"
+                  :style="columnPanelStyle"
                 >
                   <div class="p-2">
                     <div class="mb-2 border-b border-gray-200 pb-2 dark:border-dark-600">
@@ -672,7 +667,7 @@
                 <router-link
                   to="/admin/groups"
                   @click="showGuideModal = false"
-                  class="inline-flex items-center gap-1 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
+                  class="inline-flex items-center gap-1 text-sm font-medium text-link"
                 >
                   {{ t('admin.subscriptions.guide.step1.link') }}
                   <Icon name="arrowRight" size="xs" />
@@ -753,6 +748,7 @@ import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
+import { useAnchoredPanel } from '@/composables/useAnchoredPanel'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import type { UserSubscription } from '@/api/subscriptions.types'
 import type { SubscriptionPlan } from '@/api/payment.types'
@@ -771,6 +767,8 @@ import UserAvatar from '@/components/common/UserAvatar.vue'
 import Select from '@/components/common/Select.vue'
 import FilterDropdown from '@/components/common/FilterDropdown.vue'
 import FilterField from '@/components/common/FilterField.vue'
+import FilterOptions from '@/components/common/FilterOptions.vue'
+import type { FilterOption } from '@/components/common/filterPanel'
 import Icon from '@/components/icons/Icon.vue'
 import {
   getRemainingDurationParts,
@@ -990,20 +988,23 @@ const columns = computed<Column[]>(() =>
   ),
 )
 
-// Column-settings visibility and its DOM reference support closing the menu when a
-// document click occurs outside it.
+// Column-settings visibility, its DOM reference, and clamped horizontal placement support
+// closing the menu on outside clicks and keeping it inside narrow viewports.
 const showColumnDropdown = ref(false)
 const columnDropdownRef = ref<HTMLElement | null>(null)
+const { panelStyle: columnPanelStyle } = useAnchoredPanel(columnDropdownRef, showColumnDropdown, {
+  widthRem: 12,
+})
 
 // Status choices include an unfiltered option and the supported subscription lifecycle
 // values used by server listing.
-const statusOptions = computed(() => [
+const statusOptions = computed<FilterOption[]>(() => [
   { value: '', label: t('admin.subscriptions.allStatus') },
-  { value: 'active', label: t('admin.subscriptions.status.active') },
-  { value: 'pending', label: t('admin.subscriptions.status.pending') },
-  { value: 'expired', label: t('admin.subscriptions.status.expired') },
-  { value: 'suspended', label: t('admin.subscriptions.status.suspended') },
-  { value: 'revoked', label: t('admin.subscriptions.status.revoked') },
+  { value: 'active', label: t('admin.subscriptions.status.active'), dot: 'green' },
+  { value: 'pending', label: t('admin.subscriptions.status.pending'), dot: 'brand' },
+  { value: 'expired', label: t('admin.subscriptions.status.expired'), dot: 'amber' },
+  { value: 'suspended', label: t('admin.subscriptions.status.suspended'), dot: 'red' },
+  { value: 'revoked', label: t('admin.subscriptions.status.revoked'), dot: 'gray' },
 ])
 
 // Subscription rows and plan choices load separately; abortController identifies the

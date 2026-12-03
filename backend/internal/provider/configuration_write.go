@@ -19,7 +19,7 @@ import (
 // that current record, applies requested patches, and reconciles quota windows
 // at the caller's captured time. Protocol normalization runs after secret
 // inheritance, with the current fingerprint seed taking priority over the
-// desired snapshot. A changed CN monitoring identity discards its observation.
+// desired snapshot. A changed upstream usage monitoring identity discards its observation.
 // Storage supplies the row lock and durable transaction; conditional and patch
 // updates require a ConfigurationWriter so a plain whole-record adapter cannot
 // silently weaken those requirements.
@@ -47,19 +47,6 @@ const (
 	ConfigParentProviderID                                   // credential parent identity
 	ConfigQuotaDimension                                     // provider usage dimension
 )
-
-// managedConfigurationExtraKeys names values owned by billing and maintenance
-// writers. Configuration replacement inherits each present value from the locked
-// current record and removes a desired value when the current record lacks it.
-var managedConfigurationExtraKeys = []string{
-	"display_order",
-	"quota_used", "quota_daily_used", "quota_daily_start", "quota_weekly_used", "quota_weekly_start",
-	"quota_monthly_used", "quota_monthly_start",
-	"grok_billing_snapshot", "grok_usage_snapshot", "grok_observed_models",
-	"qoder_quota_snapshot", "qoder_quota_updated_at",
-	"ollama_cloud_usage_session", "ollama_cloud_usage_auto_refresh", "ollama_cloud_usage_snapshot",
-	"cn_usage_monitor_snapshot", "model_rate_limits", "antigravity_quota_scopes", "antigravity_credits_overages",
-}
 
 // ConfigurationFields selects administrator-owned values during a locked
 // provider configuration merge.
@@ -126,7 +113,7 @@ type ConfigurationWriter interface {
 // retains the current valid fingerprint seed before consulting desired.
 //
 // Changing the Antigravity overages setting clears observations tied to its
-// prior state. Changing the CN monitoring fingerprint removes its saved
+// prior state. Changing the upstream usage monitoring fingerprint removes its saved
 // snapshot. The final CloneRecord isolates supported mutable data from both
 // inputs before storage receives the result.
 func ApplyConfigurationChange(current, desired *Record, change ConfigurationChange) (*Record, error) {
@@ -150,6 +137,11 @@ func ApplyConfigurationChange(current, desired *Record, change ConfigurationChan
 		out.Credentials = desired.Credentials
 		if change.CredentialPatch != nil {
 			out.Credentials = MergeCredentials(current.Credentials, CloneValues(change.CredentialPatch))
+			// Normalize patched effort_model_mapping values against the merged map
+			// so direct ConfigurationWriter callers cannot persist uncanonical effort keys.
+			if err := NormalizeEffortModelMappingCredentials(out.Credentials); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if change.Fields&ConfigExtra != 0 {
@@ -229,12 +221,7 @@ func ApplyConfigurationChange(current, desired *Record, change ConfigurationChan
 		// Consumption and maintenance observations may have advanced since desired
 		// was read. Restore their current values, including absence, before quota
 		// calculations interpret those retained counters and window starts.
-		for _, key := range managedConfigurationExtraKeys {
-			delete(out.Extra, key)
-			if v, ok := current.Extra[key]; ok {
-				out.Extra[key] = CloneValues(map[string]any{key: v})[key]
-			}
-		}
+		RestoreManagedConfigurationExtra(out.Extra, current.Extra)
 		for _, key := range change.PreserveExtraKeys {
 			delete(out.Extra, key)
 			if v, ok := current.Extra[key]; ok {
@@ -264,7 +251,7 @@ func ApplyConfigurationChange(current, desired *Record, change ConfigurationChan
 		// set. Keep the locked seed when present so editing routes cannot reset
 		// the provider identity used by outgoing fingerprinted requests.
 		ApplyLegacyProtocolPatch(out, change.CredentialInput, change.ProtocolExtra)
-		if err := NormalizeCNProviderCredentials(out, false); err != nil {
+		if err := NormalizeTextEndpointCredentials(out, false); err != nil {
 			return nil, err
 		}
 		if err := NormalizeOpenAIAPIKeyConfiguration(out); err != nil {
@@ -285,11 +272,11 @@ func ApplyConfigurationChange(current, desired *Record, change ConfigurationChan
 			out.Extra[CodexFingerprintSeedExtraKey] = seed
 		}
 	}
-	// CN observations identify credentials and transport. Once that identity
+	// Usage observations identify credentials and transport. Once that identity
 	// changes, a retained usage snapshot belongs to the former connection and
 	// must be removed before the merged configuration is returned.
-	if CNUsageMonitorIdentityFingerprint(current) != CNUsageMonitorIdentityFingerprint(out) {
-		delete(out.Extra, CNUsageMonitorSnapshotExtraKey)
+	if UsageMonitorIdentityFingerprint(current) != UsageMonitorIdentityFingerprint(out) {
+		delete(out.Extra, UsageMonitorSnapshotExtraKey)
 	}
 	if _, err := BalanceAlertConfiguration(out); err != nil {
 		return nil, err

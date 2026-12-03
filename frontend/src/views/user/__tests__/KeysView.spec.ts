@@ -3,12 +3,14 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
 import type { ApiKey } from '@/api/keys.types'
+import enDashboard from '@/i18n/locales/en/dashboard'
 import KeysView from '../KeysView.vue'
 
 // KeysView.spec.ts exercises the production key-management page with controlled API
 // responses and slot-preserving table and dialog substitutes. Tests cover persisted columns,
 // separate list and usage loading, owner restrictions, rotation, billing-group choices,
-// composite mappings, model redirects, and create or update payloads.
+// composite mappings, model redirects, and create or update payloads. Expiration
+// cases check what the form sends when a user enables, clears, or disables expiry.
 
 // Hoisted API and action spies share request state with the production page, while each case
 // supplies exact records and deferred promises for its behavior.
@@ -29,6 +31,7 @@ const {
   rotateKey,
   toggleStatus,
   replaceRoute,
+  routeQuery,
 } = vi.hoisted(() => ({
   listKeys: vi.fn(),
   getPublicSettings: vi.fn(),
@@ -46,6 +49,7 @@ const {
   rotateKey: vi.fn(),
   toggleStatus: vi.fn(),
   replaceRoute: vi.fn(),
+  routeQuery: { scope: 'personal' },
 }))
 
 // messages gives stable readable labels to table and form controls so tests can invoke user
@@ -68,6 +72,7 @@ const messages: Record<string, string> = {
   'keys.apiKeyLimitReached': 'API key limit reached',
   'keys.created': 'Created',
   'keys.expiresAt': 'Expires',
+  'keys.expirationDateHint': enDashboard.keys.expirationDateHint,
   'keys.group': 'Group',
   'keys.groupRequired': 'Group required',
   'keys.providerLabel': 'Provider',
@@ -83,6 +88,9 @@ const messages: Record<string, string> = {
   'keys.selectGroup': 'Select a group',
   'keys.forceClaude1hCache': 'Force Claude 1h cache',
   'keys.forceClaude1hCacheHint': 'Force Claude ephemeral prompt cache to 1h',
+  'keys.fastModePolicy.followRequestHint': enDashboard.keys.fastModePolicy.followRequestHint,
+  'keys.fastModePolicy.forceUltrafast': enDashboard.keys.fastModePolicy.forceUltrafast,
+  'keys.fastModePolicy.forceUltrafastHint': enDashboard.keys.fastModePolicy.forceUltrafastHint,
   'keys.composite.label': 'Composite key',
   'keys.composite.hint': 'Choose a group with a prefix/model ID.',
   'keys.composite.addMapping': 'Add group mapping',
@@ -188,7 +196,7 @@ vi.mock('@/composables/useBalanceDisplay', () => ({
 }))
 
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: { scope: 'personal' } }),
+  useRoute: () => ({ query: routeQuery }),
   useRouter: () => ({ replace: replaceRoute }),
 }))
 
@@ -459,6 +467,7 @@ const getButtonByText = (wrapper: VueWrapper, text: string) => {
 
 describe('user KeysView column settings', () => {
   beforeEach(() => {
+    routeQuery.scope = 'personal'
     localStorage.clear()
 
     listKeys.mockReset()
@@ -887,6 +896,71 @@ describe('user KeysView column settings', () => {
     expect(updateKey).toHaveBeenCalledWith(1, expect.objectContaining({ status: 'inactive' }))
   })
 
+  // Enabling expiration in either creation scope applies the 30-day default immediately.
+  // Saving the form without clicking a preset must carry that lifetime to the API.
+  it.each(['personal', 'team'])(
+    'creates a %s key with the default 30-day expiry',
+    async (scope) => {
+      routeQuery.scope = scope
+      getAvailableGroups.mockResolvedValue([{ id: 42, name: 'Test group', platform: 'openai' }])
+      vi.setSystemTime(new Date(2026, 0, 7, 12))
+      try {
+        const wrapper = await mountView()
+        await getButtonByText(wrapper, 'Create API Key').trigger('click')
+        await wrapper.get('[data-tour="key-form-name"]').setValue('expiring-key')
+        const groupSelect = wrapper
+          .findAllComponents({ name: 'Select' })
+          .find((select) => select.attributes('data-tour') === 'key-form-group')!
+        await groupSelect.vm.$emit('update:modelValue', 42)
+        await wrapper.get('#key-expiration').trigger('click')
+
+        expect(wrapper.get<HTMLInputElement>('input[type="datetime-local"]').element.value).toBe(
+          '2026-02-06T12:00',
+        )
+        await wrapper.get('form#key-form').trigger('submit')
+        await flushPromises()
+
+        expect(createKey).toHaveBeenCalledWith(
+          expect.objectContaining({ scope, group_id: 42, expires_in_days: 30 }),
+        )
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  // Clearing the date while expiration remains enabled blocks the update. The
+  // user can still explicitly remove the saved expiry by turning the switch off.
+  it('requires a date when editing a key with expiration enabled', async () => {
+    listKeys.mockResolvedValueOnce({
+      items: [{ ...createApiKey(), group_id: 42, expires_at: '2027-01-01T00:00:00Z' }],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    const wrapper = await mountView()
+    await getButtonByText(wrapper, 'Edit').trigger('click')
+    const expirationToggle = wrapper.get('#key-expiration')
+    const date = wrapper.get<HTMLInputElement>('input[type="datetime-local"]')
+    const initialDate = date.element.value
+    expect(initialDate).not.toBe('')
+
+    await expirationToggle.trigger('click')
+    await expirationToggle.trigger('click')
+    const reopenedDate = wrapper.get<HTMLInputElement>('input[type="datetime-local"]')
+    expect(reopenedDate.element.value).toBe(initialDate)
+    await reopenedDate.setValue('')
+    await wrapper.get('form#key-form').trigger('submit')
+    expect(showError).toHaveBeenCalledWith(enDashboard.keys.expirationDateHint)
+    expect(updateKey).not.toHaveBeenCalled()
+
+    await expirationToggle.trigger('click')
+    await wrapper.get('form#key-form').trigger('submit')
+    await flushPromises()
+    expect(updateKey).toHaveBeenCalledWith(1, expect.objectContaining({ expires_at: '' }))
+  })
+
   it('shows in-flight concurrency in a separate column after the group', async () => {
     const wrapper = await mountView()
 
@@ -1239,7 +1313,7 @@ describe('user KeysView column settings', () => {
     await wrapper.findComponent({ name: 'SearchInput' }).vm.$emit('search')
     await flushPromises()
 
-    const selects = wrapper.findAllComponents({ name: 'Select' })
+    const selects = wrapper.findAllComponents({ name: 'FilterOptions' })
     await selects[0].vm.$emit('update:modelValue', 42)
     await flushPromises()
     await selects[1].vm.$emit('update:modelValue', 'active')
@@ -1265,9 +1339,9 @@ describe('user KeysView column settings', () => {
     )
   })
 
-  // A new key selects a forced Fast policy with request-count caps. The test protects those
-  // policy and numeric limit values in the submitted creation payload.
-  it('submits the selected Fast mode policy when creating a key', async () => {
+  // A new key selects Ultrafast with request-count caps. The test checks the localized
+  // description and verifies that the policy and numeric caps reach the creation request.
+  it('describes and submits the Ultrafast policy when creating a key', async () => {
     getAvailableGroups.mockResolvedValueOnce([
       {
         id: 42,
@@ -1297,8 +1371,17 @@ describe('user KeysView column settings', () => {
     )
     expect(groupSelect).toBeDefined()
     expect(fastSelect).toBeDefined()
+    expect(fastSelect!.props('options')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ value: 'force_ultrafast', label: 'Force Ultrafast on' }),
+      ]),
+    )
+    expect(wrapper.get('#key-fast-mode-hint').text()).toContain('requested by the client')
     await groupSelect!.vm.$emit('update:modelValue', 42)
-    await fastSelect!.vm.$emit('update:modelValue', 'force_on')
+    await fastSelect!.vm.$emit('update:modelValue', 'force_ultrafast')
+    expect(wrapper.get('#key-fast-mode-hint').text()).toContain(
+      'OpenAI models with Ultrafast pricing',
+    )
     await wrapper.get('#key-concurrency-limit').setValue('2')
     await wrapper.get('#key-rpm-limit').setValue('30')
     await wrapper.get('form#key-form').trigger('submit')
@@ -1308,7 +1391,7 @@ describe('user KeysView column settings', () => {
       expect.objectContaining({
         name: 'fast-key',
         group_id: 42,
-        fast_mode_policy: 'force_on',
+        fast_mode_policy: 'force_ultrafast',
         concurrency_limit: 2,
         rpm_limit: 30,
       }),
@@ -1718,11 +1801,19 @@ describe('user KeysView column settings', () => {
     expect(updateKey).toHaveBeenCalledWith(1, expect.objectContaining({ model_mapping: {} }))
   })
 
-  // An existing key loads finite concurrency and RPM caps before the user enters zero. The
-  // test protects loading those values and submitting zero to remove both caps.
-  it('loads request limits and submits zero to remove them', async () => {
+  // An existing Ultrafast key loads finite concurrency and RPM caps. Submitting
+  // zero clears both caps and preserves the stored Ultrafast preference.
+  it('clears request limits without changing the saved Ultrafast policy', async () => {
     listKeys.mockResolvedValueOnce({
-      items: [{ ...createApiKey(), group_id: 42, concurrency_limit: 3, rpm_limit: 60 }],
+      items: [
+        {
+          ...createApiKey(),
+          group_id: 42,
+          fast_mode_policy: 'force_ultrafast',
+          concurrency_limit: 3,
+          rpm_limit: 60,
+        },
+      ],
       total: 1,
       page: 1,
       page_size: 20,
@@ -1730,6 +1821,9 @@ describe('user KeysView column settings', () => {
     })
     const wrapper = await mountView()
     await getButtonByText(wrapper, 'Edit').trigger('click')
+    expect(wrapper.get('#key-fast-mode-hint').text()).toContain(
+      'OpenAI models with Ultrafast pricing',
+    )
     expect((wrapper.get('#key-concurrency-limit').element as HTMLInputElement).value).toBe('3')
     expect((wrapper.get('#key-rpm-limit').element as HTMLInputElement).value).toBe('60')
     await wrapper.get('#key-concurrency-limit').setValue('0')
@@ -1738,7 +1832,11 @@ describe('user KeysView column settings', () => {
     await flushPromises()
     expect(updateKey).toHaveBeenCalledWith(
       1,
-      expect.objectContaining({ concurrency_limit: 0, rpm_limit: 0 }),
+      expect.objectContaining({
+        fast_mode_policy: 'force_ultrafast',
+        concurrency_limit: 0,
+        rpm_limit: 0,
+      }),
     )
   })
 

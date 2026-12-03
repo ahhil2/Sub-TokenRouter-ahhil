@@ -65,6 +65,11 @@ func ImageCacheReadTokens(v int) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldImageCacheReadTokens, v))
 }
 
+// RequestSource applies equality check predicate on the "request_source" field. It's identical to RequestSourceEQ.
+func RequestSource(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldRequestSource, v))
+}
+
 // UserID applies equality check predicate on the "user_id" field. It's identical to UserIDEQ.
 func UserID(v int64) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldUserID, v))
@@ -188,6 +193,16 @@ func CacheCreation5mTokens(v int) predicate.UsageLog {
 // CacheCreation1hTokens applies equality check predicate on the "cache_creation_1h_tokens" field. It's identical to CacheCreation1hTokensEQ.
 func CacheCreation1hTokens(v int) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldCacheCreation1hTokens, v))
+}
+
+// CacheCreation30mTokens applies equality check predicate on the "cache_creation_30m_tokens" field. It's identical to CacheCreation30mTokensEQ.
+func CacheCreation30mTokens(v int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldCacheCreation30mTokens, v))
+}
+
+// CacheCreation12hTokens applies equality check predicate on the "cache_creation_12h_tokens" field. It's identical to CacheCreation12hTokensEQ.
+func CacheCreation12hTokens(v int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldCacheCreation12hTokens, v))
 }
 
 // InputCost applies equality check predicate on the "input_cost" field. It's identical to InputCostEQ.
@@ -400,6 +415,81 @@ func ImageCacheReadTokensLTE(v int) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldLTE(FieldImageCacheReadTokens, v))
 }
 
+// RequestSourceEQ applies the EQ predicate on the "request_source" field.
+func RequestSourceEQ(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldRequestSource, v))
+}
+
+// RequestSourceNEQ applies the NEQ predicate on the "request_source" field.
+func RequestSourceNEQ(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNEQ(FieldRequestSource, v))
+}
+
+// RequestSourceIn applies the In predicate on the "request_source" field.
+func RequestSourceIn(vs ...string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIn(FieldRequestSource, vs...))
+}
+
+// RequestSourceNotIn applies the NotIn predicate on the "request_source" field.
+func RequestSourceNotIn(vs ...string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotIn(FieldRequestSource, vs...))
+}
+
+// RequestSourceGT applies the GT predicate on the "request_source" field.
+func RequestSourceGT(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGT(FieldRequestSource, v))
+}
+
+// RequestSourceGTE applies the GTE predicate on the "request_source" field.
+func RequestSourceGTE(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGTE(FieldRequestSource, v))
+}
+
+// RequestSourceLT applies the LT predicate on the "request_source" field.
+func RequestSourceLT(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLT(FieldRequestSource, v))
+}
+
+// RequestSourceLTE applies the LTE predicate on the "request_source" field.
+func RequestSourceLTE(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLTE(FieldRequestSource, v))
+}
+
+// RequestSourceContains applies the Contains predicate on the "request_source" field.
+func RequestSourceContains(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldContains(FieldRequestSource, v))
+}
+
+// RequestSourceHasPrefix applies the HasPrefix predicate on the "request_source" field.
+func RequestSourceHasPrefix(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldHasPrefix(FieldRequestSource, v))
+}
+
+// RequestSourceHasSuffix applies the HasSuffix predicate on the "request_source" field.
+func RequestSourceHasSuffix(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldHasSuffix(FieldRequestSource, v))
+}
+
+// RequestSourceEqualFold applies the EqualFold predicate on the "request_source" field.
+func RequestSourceEqualFold(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEqualFold(FieldRequestSource, v))
+}
+
+// RequestSourceContainsFold applies the ContainsFold predicate on the "request_source" field.
+func RequestSourceContainsFold(v string) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldContainsFold(FieldRequestSource, v))
+}
+
+// SystemUsageIsNil applies the IsNil predicate on the "system_usage" field.
+func SystemUsageIsNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIsNull(FieldSystemUsage))
+}
+
+// SystemUsageNotNil applies the NotNil predicate on the "system_usage" field.
+func SystemUsageNotNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotNull(FieldSystemUsage))
+}
+
 // UserIDEQ applies the EQ predicate on the "user_id" field.
 func UserIDEQ(v int64) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldEQ(FieldUserID, v))
@@ -418,6 +508,16 @@ func UserIDIn(vs ...int64) predicate.UsageLog {
 // UserIDNotIn applies the NotIn predicate on the "user_id" field.
 func UserIDNotIn(vs ...int64) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldNotIn(FieldUserID, vs...))
+}
+
+// UserIDIsNil applies the IsNil predicate on the "user_id" field.
+func UserIDIsNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIsNull(FieldUserID))
+}
+
+// UserIDNotNil applies the NotNil predicate on the "user_id" field.
+func UserIDNotNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotNull(FieldUserID))
 }
 
 // BillingUserIDEQ applies the EQ predicate on the "billing_user_id" field.
@@ -518,6 +618,16 @@ func APIKeyIDIn(vs ...int64) predicate.UsageLog {
 // APIKeyIDNotIn applies the NotIn predicate on the "api_key_id" field.
 func APIKeyIDNotIn(vs ...int64) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldNotIn(FieldAPIKeyID, vs...))
+}
+
+// APIKeyIDIsNil applies the IsNil predicate on the "api_key_id" field.
+func APIKeyIDIsNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIsNull(FieldAPIKeyID))
+}
+
+// APIKeyIDNotNil applies the NotNil predicate on the "api_key_id" field.
+func APIKeyIDNotNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotNull(FieldAPIKeyID))
 }
 
 // ProviderIDEQ applies the EQ predicate on the "provider_id" field.
@@ -1628,6 +1738,126 @@ func CacheCreation1hTokensLT(v int) predicate.UsageLog {
 // CacheCreation1hTokensLTE applies the LTE predicate on the "cache_creation_1h_tokens" field.
 func CacheCreation1hTokensLTE(v int) predicate.UsageLog {
 	return predicate.UsageLog(sql.FieldLTE(FieldCacheCreation1hTokens, v))
+}
+
+// CacheCreation30mTokensEQ applies the EQ predicate on the "cache_creation_30m_tokens" field.
+func CacheCreation30mTokensEQ(v int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldCacheCreation30mTokens, v))
+}
+
+// CacheCreation30mTokensNEQ applies the NEQ predicate on the "cache_creation_30m_tokens" field.
+func CacheCreation30mTokensNEQ(v int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNEQ(FieldCacheCreation30mTokens, v))
+}
+
+// CacheCreation30mTokensIn applies the In predicate on the "cache_creation_30m_tokens" field.
+func CacheCreation30mTokensIn(vs ...int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIn(FieldCacheCreation30mTokens, vs...))
+}
+
+// CacheCreation30mTokensNotIn applies the NotIn predicate on the "cache_creation_30m_tokens" field.
+func CacheCreation30mTokensNotIn(vs ...int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotIn(FieldCacheCreation30mTokens, vs...))
+}
+
+// CacheCreation30mTokensGT applies the GT predicate on the "cache_creation_30m_tokens" field.
+func CacheCreation30mTokensGT(v int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGT(FieldCacheCreation30mTokens, v))
+}
+
+// CacheCreation30mTokensGTE applies the GTE predicate on the "cache_creation_30m_tokens" field.
+func CacheCreation30mTokensGTE(v int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGTE(FieldCacheCreation30mTokens, v))
+}
+
+// CacheCreation30mTokensLT applies the LT predicate on the "cache_creation_30m_tokens" field.
+func CacheCreation30mTokensLT(v int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLT(FieldCacheCreation30mTokens, v))
+}
+
+// CacheCreation30mTokensLTE applies the LTE predicate on the "cache_creation_30m_tokens" field.
+func CacheCreation30mTokensLTE(v int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLTE(FieldCacheCreation30mTokens, v))
+}
+
+// CacheCreation30mTokensIsNil applies the IsNil predicate on the "cache_creation_30m_tokens" field.
+func CacheCreation30mTokensIsNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIsNull(FieldCacheCreation30mTokens))
+}
+
+// CacheCreation30mTokensNotNil applies the NotNil predicate on the "cache_creation_30m_tokens" field.
+func CacheCreation30mTokensNotNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotNull(FieldCacheCreation30mTokens))
+}
+
+// CacheCreation12hTokensEQ applies the EQ predicate on the "cache_creation_12h_tokens" field.
+func CacheCreation12hTokensEQ(v int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldEQ(FieldCacheCreation12hTokens, v))
+}
+
+// CacheCreation12hTokensNEQ applies the NEQ predicate on the "cache_creation_12h_tokens" field.
+func CacheCreation12hTokensNEQ(v int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNEQ(FieldCacheCreation12hTokens, v))
+}
+
+// CacheCreation12hTokensIn applies the In predicate on the "cache_creation_12h_tokens" field.
+func CacheCreation12hTokensIn(vs ...int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIn(FieldCacheCreation12hTokens, vs...))
+}
+
+// CacheCreation12hTokensNotIn applies the NotIn predicate on the "cache_creation_12h_tokens" field.
+func CacheCreation12hTokensNotIn(vs ...int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotIn(FieldCacheCreation12hTokens, vs...))
+}
+
+// CacheCreation12hTokensGT applies the GT predicate on the "cache_creation_12h_tokens" field.
+func CacheCreation12hTokensGT(v int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGT(FieldCacheCreation12hTokens, v))
+}
+
+// CacheCreation12hTokensGTE applies the GTE predicate on the "cache_creation_12h_tokens" field.
+func CacheCreation12hTokensGTE(v int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldGTE(FieldCacheCreation12hTokens, v))
+}
+
+// CacheCreation12hTokensLT applies the LT predicate on the "cache_creation_12h_tokens" field.
+func CacheCreation12hTokensLT(v int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLT(FieldCacheCreation12hTokens, v))
+}
+
+// CacheCreation12hTokensLTE applies the LTE predicate on the "cache_creation_12h_tokens" field.
+func CacheCreation12hTokensLTE(v int) predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldLTE(FieldCacheCreation12hTokens, v))
+}
+
+// CacheCreation12hTokensIsNil applies the IsNil predicate on the "cache_creation_12h_tokens" field.
+func CacheCreation12hTokensIsNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIsNull(FieldCacheCreation12hTokens))
+}
+
+// CacheCreation12hTokensNotNil applies the NotNil predicate on the "cache_creation_12h_tokens" field.
+func CacheCreation12hTokensNotNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotNull(FieldCacheCreation12hTokens))
+}
+
+// CacheWriteAnomalyIsNil applies the IsNil predicate on the "cache_write_anomaly" field.
+func CacheWriteAnomalyIsNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIsNull(FieldCacheWriteAnomaly))
+}
+
+// CacheWriteAnomalyNotNil applies the NotNil predicate on the "cache_write_anomaly" field.
+func CacheWriteAnomalyNotNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotNull(FieldCacheWriteAnomaly))
+}
+
+// ProtocolConversionIsNil applies the IsNil predicate on the "protocol_conversion" field.
+func ProtocolConversionIsNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldIsNull(FieldProtocolConversion))
+}
+
+// ProtocolConversionNotNil applies the NotNil predicate on the "protocol_conversion" field.
+func ProtocolConversionNotNil() predicate.UsageLog {
+	return predicate.UsageLog(sql.FieldNotNull(FieldProtocolConversion))
 }
 
 // InputCostEQ applies the EQ predicate on the "input_cost" field.

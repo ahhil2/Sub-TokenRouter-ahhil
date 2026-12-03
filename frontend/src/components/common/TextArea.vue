@@ -13,10 +13,11 @@
         :required="required"
         :placeholder="placeholderText"
         :readonly="readonly"
+        :maxlength="maxlength"
         :rows="rows"
         :class="[
           'input w-full min-h-[80px] transition duration-normal resize-y',
-          error ? 'input-error ring-2 ring-red-500/20' : '',
+          error ? 'input-error' : '',
           disabled ? 'cursor-not-allowed bg-gray-100 opacity-60 dark:bg-dark-900' : '',
         ]"
         @input="onInput"
@@ -52,6 +53,7 @@ interface Props {
   disabled?: boolean // Disables user control interaction.
   required?: boolean // Native required validation flag.
   readonly?: boolean // Native read-only input flag.
+  maxlength?: number // Native maximum text length.
   // Error text replaces the hint and applies error styling when nonempty; empty or
   // omitted errors permit the hint to remain visible.
   error?: string

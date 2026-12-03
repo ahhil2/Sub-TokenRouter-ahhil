@@ -230,7 +230,7 @@ func (s *Compatible) selectProviderForModelWithExclusionsForRouting(ctx context.
 		platform = forced
 	}
 	ctx = s.withCandidatePolicy(ctx, groupID, sessionHash)
-	core, scope := (&compatiblePicker{service: s}).platformSelector()
+	core, scope := (&compatiblePicker{service: s}).platformSelectorForContext(ctx)
 	selected, err := core.SelectBasicOnly(ctx, schedulercore.PlatformSelectionInput{GroupID: groupID, Platform: platform, SessionHash: sessionHash, RequestedModel: requestedModel, RoutingModel: routingModel, ExcludedIDs: excludedIDs, RequireCompact: requireCompact, StickyProviderID: stickyProviderID, RequiredCapability: requiredCapability})
 	return scope.oldProvider(selected), err
 }
@@ -266,7 +266,7 @@ func (s *Compatible) selectProviderWithLoadAwarenessForRouting(ctx context.Conte
 		platform = forced
 	}
 	ctx = s.withCandidatePolicy(ctx, groupID, sessionHash)
-	core, scope := (&compatiblePicker{service: s}).platformSelector()
+	core, scope := (&compatiblePicker{service: s}).platformSelectorForContext(ctx)
 	selected, err := core.SelectBasic(ctx, schedulercore.PlatformSelectionInput{GroupID: groupID, Platform: platform, SessionHash: sessionHash, RequestedModel: requestedModel, RoutingModel: routingModel, ExcludedIDs: excludedIDs, RequireCompact: requireCompact, RequiredCapability: requiredCapability})
 	return scope.restore(selected), err
 }
@@ -323,6 +323,7 @@ func (s *Compatible) resolveFreshSchedulableOpenAIProvider(ctx context.Context, 
 	if provider == nil {
 		return nil
 	}
+	resetChatToolObservation(ctx, provider.Record.ID, chatToolFresh)
 	platform = strings.TrimSpace(platform)
 
 	fresh := provider
@@ -344,13 +345,17 @@ func (s *Compatible) resolveFreshSchedulableOpenAIProvider(ctx context.Context, 
 	}) {
 		return nil
 	}
-	if s.isOpenAIProviderRequestRuntimeBlocked(fresh, requestedModel) {
+	if s.isOpenAIProviderRequestRuntimeBlocked(ctx, fresh, requestedModel) {
 		return nil
 	}
 	if s.isOpenAIProviderBlockedBySchedulingThreshold(ctx, fresh) {
 		return nil
 	}
 	if s.isOpenAIProxyStreamQuarantined(ctx, fresh) {
+		return nil
+	}
+	state, _ := ctx.Value(candidatePolicyKey{}).(candidatePolicy)
+	if s.chatToolEligibilityReason(ctx, fresh, state.groupID, requestedModel, requireCompact, chatToolFresh) != "" {
 		return nil
 	}
 	return fresh
@@ -386,6 +391,7 @@ func (s *Compatible) recheckSelectedOpenAIProviderFromDB(ctx context.Context, pr
 	if provider == nil {
 		return nil
 	}
+	resetChatToolObservation(ctx, provider.Record.ID, chatToolRechecked)
 	platform = strings.TrimSpace(platform)
 	if s.schedulerSnapshot == nil || s.providerRepo == nil {
 		if !s.openAIProviderMatchesSchedulingGroup(provider, groupID) {
@@ -406,6 +412,9 @@ func (s *Compatible) recheckSelectedOpenAIProviderFromDB(ctx context.Context, pr
 			return nil
 		}
 		if s.isOpenAIProxyStreamQuarantined(ctx, provider) {
+			return nil
+		}
+		if s.chatToolEligibilityReason(ctx, provider, groupID, requestedModel, requireCompact, chatToolRechecked) != "" {
 			return nil
 		}
 		return provider
@@ -431,13 +440,16 @@ func (s *Compatible) recheckSelectedOpenAIProviderFromDB(ctx context.Context, pr
 	}) {
 		return nil
 	}
-	if s.isOpenAIProviderRequestRuntimeBlocked(latest, requestedModel) {
+	if s.isOpenAIProviderRequestRuntimeBlocked(ctx, latest, requestedModel) {
 		return nil
 	}
 	if s.isOpenAIProviderBlockedBySchedulingThreshold(ctx, latest) {
 		return nil
 	}
 	if s.isOpenAIProxyStreamQuarantined(ctx, latest) {
+		return nil
+	}
+	if s.chatToolEligibilityReason(ctx, latest, groupID, requestedModel, requireCompact, chatToolRechecked) != "" {
 		return nil
 	}
 	return latest

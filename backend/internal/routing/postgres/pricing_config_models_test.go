@@ -24,8 +24,8 @@ import (
 // time-pricing entries alongside their nullable price and multiplier columns.
 var configPricingTimeColumns = []string{
 	"id", "pricing_config_id", "models", "billing_mode", "price_multiplier", "fast_mode_multiplier", "fast_multiplier", "flex_multiplier", "max_reasoning_effort_multiplier",
-	"input_price", "output_price", "cache_write_price", "cache_write_1h_price", "cache_read_price", "image_input_price", "image_output_price",
-	"per_request_price", "time_pricing", "created_at", "updated_at", "independent_pricing",
+	"input_price", "output_price", "cache_write_price", "cache_write_5m_price", "cache_write_1h_price", "cache_write_30m_price", "cache_write_12h_price", "cache_read_price", "image_input_price", "image_output_price",
+	"per_request_price", "time_pricing", "reference_model", "created_at", "updated_at", "independent_pricing",
 }
 
 // TestEscapeLike supplies literal backslashes, SQL wildcard characters, and
@@ -138,12 +138,12 @@ func TestIsUniqueViolation(t *testing.T) {
 func TestConfigPricingTimeRoundTrip(t *testing.T) {
 	repo, mock := newConfigPricingTimeRepo(t)
 	created := time.Date(2026, 8, 17, 0, 0, 0, 0, time.UTC)
-	mock.ExpectQuery(`(?s)SELECT .*per_request_price, time_pricing, created_at, updated_at.*FROM pricing_config_model_pricing.*pricing_config_id = \$1`).
+	mock.ExpectQuery(`(?s)SELECT .*per_request_price, time_pricing, reference_model, created_at, updated_at.*FROM pricing_config_model_pricing.*pricing_config_id = \$1`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows(configPricingTimeColumns).AddRow(
 			int64(11), int64(7), `["gpt-5"]`, routing.BillingModeToken, nil, nil, nil, nil, nil,
-			nil, nil, nil, nil, nil, nil, nil, nil, `{"timezone":"Asia/Shanghai","periods":[{"start_time":"09:00","end_time":"12:00","multiplier":2}]}`,
-			created, created, false,
+			nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, `{"timezone":"Asia/Shanghai","periods":[{"start_time":"09:00","end_time":"12:00","multiplier":2}]}`,
+			"", created, created, false,
 		))
 	mock.ExpectQuery(`SELECT id, pricing_id, min_tokens, max_tokens, tier_label`).
 		WithArgs(sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id"}))
@@ -171,26 +171,29 @@ func TestConfigPricingTimeCreateWritesJSON(t *testing.T) {
 			Periods:  []routing.TimePricingPeriod{{StartTime: "09:00", EndTime: "12:00", Multiplier: 2}},
 		},
 	}
-	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO pricing_config_model_pricing (pricing_config_id, models, billing_mode, price_multiplier, fast_mode_multiplier, fast_multiplier, flex_multiplier, max_reasoning_effort_multiplier, input_price, output_price, cache_write_price, cache_write_1h_price, cache_read_price, image_input_price, image_output_price, per_request_price, time_pricing, independent_pricing)")).
-		WithArgs(int64(7), []byte(`["gpt-5"]`), routing.BillingModeToken, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, `{"timezone":"Asia/Shanghai","periods":[{"start_time":"09:00","end_time":"12:00","multiplier":2}]}`, false).
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO pricing_config_model_pricing (pricing_config_id, models, billing_mode, price_multiplier, fast_mode_multiplier, fast_multiplier, flex_multiplier, max_reasoning_effort_multiplier, input_price, output_price, cache_write_price, cache_write_5m_price, cache_write_1h_price, cache_write_30m_price, cache_write_12h_price, cache_read_price, image_input_price, image_output_price, per_request_price, time_pricing, reference_model, independent_pricing)")).
+		WithArgs(int64(7), []byte(`["gpt-5"]`), routing.BillingModeToken, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, `{"timezone":"Asia/Shanghai","periods":[{"start_time":"09:00","end_time":"12:00","multiplier":2}]}`, "", false).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(int64(11), time.Time{}, time.Time{}))
 
 	require.NoError(t, repo.CreateModelPricing(context.Background(), pricing))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+// TestConfigIndependentPricingPersistence updates an independent media card with
+// the expanded cache-price columns. Reading the saved row must preserve its
+// customer pricing flag and numeric unit amount.
 func TestConfigIndependentPricingPersistence(t *testing.T) {
 	repo, mock := newConfigPricingTimeRepo(t)
 	price := 0.065
 	entry := &routing.ModelPricingEntry{ID: 11, Models: []string{"custom-image"}, BillingMode: routing.BillingModePerRequest, PerRequestPrice: &price, IndependentPricing: true}
-	mock.ExpectExec(`(?s)UPDATE pricing_config_model_pricing.*independent_pricing = \$18.*WHERE id = \$17`).
-		WithArgs([]byte(`["custom-image"]`), routing.BillingModePerRequest, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, price, nil, int64(11), true).
+	mock.ExpectExec(`(?s)UPDATE pricing_config_model_pricing.*independent_pricing = \$22.*WHERE id = \$19`).
+		WithArgs([]byte(`["custom-image"]`), routing.BillingModePerRequest, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, price, nil, int64(11), "", nil, true).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, repo.UpdateModelPricing(context.Background(), entry))
 	mock.ExpectQuery(`(?s)SELECT .*independent_pricing.*FROM pricing_config_model_pricing`).
 		WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows(configPricingTimeColumns).AddRow(
 		int64(11), int64(7), `["custom-image"]`, routing.BillingModePerRequest, nil, nil, nil, nil, nil,
-		nil, nil, nil, nil, nil, nil, nil, price, nil, time.Time{}, time.Time{}, true,
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, price, nil, "", time.Time{}, time.Time{}, true,
 	))
 	mock.ExpectQuery(`SELECT id, pricing_id, min_tokens, max_tokens, tier_label`).
 		WithArgs(sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id"}))

@@ -55,14 +55,19 @@ describe('feature route guard', () => {
   // response when it arrives.
   it('waits for the first public-settings request before deciding payment access', async () => {
     const deferred = createDeferred<{ payment_enabled: boolean }>()
+    const requested = createDeferred<void>()
     appStore.fetchPublicSettings.mockImplementation(async () => {
+      requested.resolve()
       const settings = await deferred.promise
       appStore.cachedPublicSettings = settings
       appStore.publicSettingsLoaded = true
       return settings
     })
     const { navigation, next } = runGuard('/purchase')
-    await vi.waitFor(() => expect(appStore.fetchPublicSettings).toHaveBeenCalledTimes(1))
+    // Observe the request starting before resolving it, so concurrent test workers
+    // cannot turn a slow route import into an artificial polling timeout.
+    await requested.promise
+    expect(appStore.fetchPublicSettings).toHaveBeenCalledTimes(1)
     expect(next).not.toHaveBeenCalled()
     deferred.resolve({ payment_enabled: true })
     await navigation

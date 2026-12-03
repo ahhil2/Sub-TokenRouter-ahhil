@@ -92,16 +92,17 @@ type ForwardResult struct {
 	Duration                 time.Duration       // elapsed turn execution duration
 	// Timings records upstream content independently of downstream commitment.
 	// Completion clones the observations before a later turn can reuse mutable request state.
-	Timings            *timing.Performance // frozen exchange performance observations
-	ClientDisconnect   bool                // downstream client disconnected marker
-	ImageCount         int                 // observed generated image count
-	ImageFrameCount    int                 // encoded output frame billing units
-	ImageSize          string              // image billing size tier
-	ImageInputSize     string              // input image size label
-	ImageOutputSize    string              // selected output image size
-	ImageOutputSizes   []string            // observed output image sizes
-	ImageSizeSource    string              // image size observation source
-	ImageSizeBreakdown map[string]int      // output counts by image size
+	Timings            *timing.Performance           // frozen exchange performance observations
+	ProtocolConversion *telemetry.ProtocolConversion // bounded protocol transformation diagnostics
+	ClientDisconnect   bool                          // downstream client disconnected marker
+	ImageCount         int                           // observed generated image count
+	ImageFrameCount    int                           // encoded output frame billing units
+	ImageSize          string                        // image billing size tier
+	ImageInputSize     string                        // input image size label
+	ImageOutputSize    string                        // selected output image size
+	ImageOutputSizes   []string                      // observed output image sizes
+	ImageSizeSource    string                        // image size observation source
+	ImageSizeBreakdown map[string]int                // output counts by image size
 	// WSReplayInput and WSReplayInputExists retain normalized ordinary history,
 	// including explicit empty input. WSProviderFailoverReplayInput keeps the
 	// bridge's separate output history used to build a self-contained
@@ -166,6 +167,12 @@ type ConnLease interface {
 	// ConnID returns the identifier used by response and session connection
 	// affinity.
 	ConnID() string
+	// Reused reports whether pool acquisition delivered an existing idle
+	// connection rather than dialing a fresh socket for this lease.
+	Reused() bool
+	// IsHealthy reports whether this lease remains unreleased and has not
+	// asynchronously observed local or peer closure while idle.
+	IsHealthy() bool
 	// MarkBroken makes the acquired transport unavailable for reuse after a
 	// failed turn. The OpenAI binding evicts and closes it during this call;
 	// ingress still releases its lease ownership afterward.
@@ -360,10 +367,12 @@ type IngressPort interface {
 	// OpenPool prepares the provider pool from the first normalized request and
 	// connection configuration.
 	OpenPool(ClientPayload) error
-	// Acquire obtains a provider connection using the turn's affinity and recovery
-	// options. Ingress owns eventual release and requests a fresh connection only
-	// after checking replay eligibility and strict continuation requirements.
-	Acquire(IngressAcquireOptions) (ConnLease, error)
+	// Acquire obtains a provider connection for this turn and optional preferred
+	// ID. Force requires continuation affinity, forceNew skips idle socket reuse
+	// after a pre-execution transport failure, and allowRecovery permits
+	// returning AcquireRecoveryError for the session's single credential recovery
+	// path.
+	Acquire(int, string, bool, bool, bool) (ConnLease, error)
 	// RecoverAcquire repairs provider identity after a marked dial failure under
 	// the control context. Ingress sets its one-recovery flag before invoking this
 	// method and retries acquisition only when recovery succeeds.

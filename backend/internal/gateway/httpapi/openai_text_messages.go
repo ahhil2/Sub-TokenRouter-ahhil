@@ -15,6 +15,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
 )
 
@@ -103,6 +104,7 @@ func (h *OpenAITextHandler) Messages(c *gin.Context) {
 			return
 		}
 		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to read request body")
+		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", RequestBodyReadErrorMessage(err))
 		return
 	}
 	if len(body) == 0 {
@@ -110,9 +112,9 @@ func (h *OpenAITextHandler) Messages(c *gin.Context) {
 		return
 	}
 
-	if !gjson.ValidBytes(body) {
-		LogRequestBodyParseFailure(reqLog, body, nil)
-		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
+	if err := wirejson.ValidateRequestObject(body); err != nil {
+		LogRequestBodyParseFailure(reqLog, body, err)
+		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", RequestBodyParseErrorMessage(err))
 		return
 	}
 	// Replace user prompts before model resolution, moderation, and session hashing so later steps share the
@@ -160,6 +162,19 @@ func (h *OpenAITextHandler) Messages(c *gin.Context) {
 		return
 	}
 
+	// Preview the bound OpenAI group effort policy without mutating body so
+	// provider effort_model_mapping and selection observe downgraded or mapped
+	// efforts while conversion still applies over-limit rejection and audit capture.
+	effortSourceBody := body
+	if policyBody, changed, policyErr := requeststate.ApplyOpenAIReasoningEffortPolicyFromContext(c.Request.Context(), body); policyErr == nil && changed {
+		effortSourceBody = policyBody
+	}
+	// Capture request effort before planning so provider effort_model_mapping
+	// rules participate in route resolution and selection.
+	c.Request = c.Request.WithContext(requeststate.WithRoutingReasoningEffort(
+		c.Request.Context(),
+		requeststate.ExtractRoutingReasoningEffort(effortSourceBody, protocol.ProtocolAnthropicMessages),
+	))
 	// Plan from admitted canonical input after moderation. Retain the group
 	// model for provider rules while the original model remains available for client attribution.
 	groupMappingMsgRoutePlan := h.backend.Plan(c.Request.Context(), apiKey, reqModel)

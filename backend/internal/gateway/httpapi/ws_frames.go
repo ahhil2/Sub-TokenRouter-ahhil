@@ -18,8 +18,10 @@ import (
 
 // The interface assertion checks that the transport adapter covers ingress
 // frame writes and close operations in addition to controlled client reads.
-var _ gatewayws.ClientSocket = WSClientFrames{}
-var _ gatewayws.FirstMessageConn = WSClientFrames{}
+var (
+	_ gatewayws.ClientSocket     = WSClientFrames{}
+	_ gatewayws.FirstMessageConn = WSClientFrames{}
+)
 
 // WSClientFrames adapts coder/websocket frame and close enums to gateway integers.
 type WSClientFrames struct {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,6 +34,60 @@ import (
 // Provider name reads use the IDs selected by the request service and include
 // soft-deleted rows because those providers still identify retained attempts.
 
+// Request-record SQL constants define diagnostic usage lookup, single-row and
+// multi-row snapshot upsert conflict resolution, and batch size limits.
+const (
+	findUsageSQL = `WITH selected_usage AS MATERIALIZED (
+ SELECT id,created_at FROM (
+  SELECT id,created_at,user_id,team_id FROM usage_logs WHERE request_id=ANY($1::text[])
+  UNION
+  SELECT id,created_at,user_id,team_id FROM usage_logs WHERE NOT $5 AND upstream_request_id=$4
+  UNION
+  SELECT id,created_at,user_id,team_id FROM usage_logs
+   WHERE system_usage IS NOT NULL AND system_usage->>'parent_request_id'=$4
+ ) matches
+ WHERE ($3 OR user_id=$2 OR team_id IN
+  (SELECT team_id FROM team_memberships WHERE user_id=$2 AND role='owner' AND left_at IS NULL))
+ ORDER BY created_at DESC LIMIT 101
+)
+SELECT u.id,COALESCE(u.request_id,''),u.created_at,COALESCE(u.user_id,0),COALESCE(u.team_id,0),COALESCE(u.api_key_id,0),
+ COALESCE(u.requested_model,u.model),u.input_tokens,u.output_tokens,u.actual_cost,u.duration_ms,u.timings,u.request_source,u.system_usage,
+ CASE WHEN u.system_usage->>'cost_state' = 'unknown' THEN NULL ELSE COALESCE(u.provider_stats_cost,u.total_cost)*COALESCE(u.provider_rate_multiplier,1) END,
+ u.protocol_conversion, COALESCE(u.image_count,0),COALESCE(u.image_output_tokens,0),COALESCE(u.video_count,0),u.billing_mode,COALESCE(u.request_type,0)
+ FROM selected_usage JOIN usage_logs u ON u.id=selected_usage.id
+ ORDER BY selected_usage.created_at DESC`
+
+	requestRecordInsertPrefixSQL = `INSERT INTO request_records
+ (request_id,parent_request_id,user_id,team_id,started_at,updated_at,aliases,record,revision)
+ VALUES`
+
+	requestRecordUpsertConflictSQL = `
+ ON CONFLICT(request_id) DO UPDATE SET parent_request_id=COALESCE(NULLIF(request_records.parent_request_id,''),EXCLUDED.parent_request_id),
+ user_id=COALESCE(NULLIF(EXCLUDED.user_id,0),request_records.user_id),team_id=COALESCE(NULLIF(EXCLUDED.team_id,0),request_records.team_id),updated_at=EXCLUDED.updated_at,revision=EXCLUDED.revision,
+ aliases=ARRAY(SELECT DISTINCT unnest(request_records.aliases || EXCLUDED.aliases)),
+ record=(request_records.record || (EXCLUDED.record - 'started_at' - 'aliases')) || jsonb_build_object(
+ 'started_at', request_records.record->'started_at',
+ 'parent_request_id', COALESCE(NULLIF(request_records.parent_request_id,''),EXCLUDED.parent_request_id),
+ 'aliases', (SELECT COALESCE(jsonb_agg(DISTINCT item),'[]'::jsonb) FROM jsonb_array_elements(COALESCE(request_records.record->'aliases','[]'::jsonb) || COALESCE(EXCLUDED.record->'aliases','[]'::jsonb)) item),
+ 'state', CASE WHEN request_records.record->>'state' IN ('failed','canceled') OR (EXCLUDED.record->>'state'='running' AND request_records.record ? 'finished_at') THEN request_records.record->>'state' ELSE EXCLUDED.record->>'state' END)
+ WHERE request_records.revision < EXCLUDED.revision`
+
+	singleRequestRecordUpsertSQL = requestRecordInsertPrefixSQL + `($1,$2,$3,$4,$5,$6,$7,$8,$9)` + requestRecordUpsertConflictSQL
+
+	requestRecordMaxMultiRowBatch = 256
+	requestRecordMaxIDBytes       = 64
+	requestRecordBoundColsPerRow  = 9
+	requestRecordCleanupBatchSize = 10000
+)
+
+// preparedRequestRecord holds pre-encoded JSON and external aliases built
+// outside the database transaction before upsert execution.
+type preparedRequestRecord struct {
+	record  telemetry.RequestRecord // normalized request snapshot
+	aliases []string                // external non-related alias values
+	body    []byte                  // serialized JSONB snapshot payload
+}
+
 // Store persists versioned request snapshots and reads retained
 // ownership-filtered diagnostic records.
 type Store struct {
@@ -47,48 +102,29 @@ type Store struct {
 // request-record draining has finished.
 func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 
-// Save writes all supplied snapshots in one transaction and commits after every
-// encoded upsert succeeds. Callers provide normalized records with increasing
-// UpdatedAt values; UnixNano supplies the revision so submicrosecond updates
-// remain distinguishable in PostgreSQL.
+// Save pre-encodes all supplied snapshots outside the transaction, then writes
+// them atomically and commits after every upsert succeeds. Batches of 2..256
+// records with distinct, trimmed, bounded IDs execute as one parameterized
+// multi-row INSERT ... ON CONFLICT statement; other inputs use a prepared
+// per-row loop inside the transaction.
 //
 // A request's existing start and nonempty parent survive updates, and
 // relational ownership keeps previous values when incoming IDs are zero. JSON
 // merges aliases and protects saved failed or canceled state, while a running
 // update cannot replace a finished state's value. Older or equal revisions are
 // ignored. Encoding errors and SQLSTATE class 22 from upsert execution wrap
-// ErrInvalidRecord; setup and commit failures propagate. Deferred rollback or
-// statement-close errors do not replace the selected result.
+// ErrInvalidRecord (SQLSTATE class 21 is never classified as invalid content);
+// setup and commit failures propagate.
 func (s *Store) Save(ctx context.Context, records []telemetry.RequestRecord) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+	if len(records) == 0 {
+		return nil
 	}
-	// Rollback any transaction that exits before commit; suppress the deferred
-	// rollback result so the encode, execution, or commit outcome remains
-	// authoritative.
-	defer func() { _ = tx.Rollback() }()
-	// Use nanosecond revision comparison to reject stale updates while SQL retains
-	// start and parent identity and merges aliases within the same upsert.
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO request_records
- (request_id,parent_request_id,user_id,team_id,started_at,updated_at,aliases,record,revision)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
- ON CONFLICT(request_id) DO UPDATE SET parent_request_id=COALESCE(NULLIF(request_records.parent_request_id,''),EXCLUDED.parent_request_id),
- user_id=COALESCE(NULLIF(EXCLUDED.user_id,0),request_records.user_id),team_id=COALESCE(NULLIF(EXCLUDED.team_id,0),request_records.team_id),updated_at=EXCLUDED.updated_at,revision=EXCLUDED.revision,
- aliases=ARRAY(SELECT DISTINCT unnest(request_records.aliases || EXCLUDED.aliases)),
- record=(request_records.record || (EXCLUDED.record - 'started_at' - 'aliases')) || jsonb_build_object(
- 'started_at', request_records.record->'started_at',
- 'parent_request_id', COALESCE(NULLIF(request_records.parent_request_id,''),EXCLUDED.parent_request_id),
- 'aliases', (SELECT COALESCE(jsonb_agg(DISTINCT item),'[]'::jsonb) FROM jsonb_array_elements(COALESCE(request_records.record->'aliases','[]'::jsonb) || COALESCE(EXCLUDED.record->'aliases','[]'::jsonb)) item),
- 'state', CASE WHEN request_records.record->>'state' IN ('failed','canceled') OR (EXCLUDED.record->>'state'='running' AND request_records.record ? 'finished_at') THEN request_records.record->>'state' ELSE EXCLUDED.record->>'state' END)
- WHERE request_records.revision < EXCLUDED.revision`)
-	if err != nil {
-		return err
-	}
-	// Release the transaction statement after all upserts, suppressing close
-	// errors so they do not replace the selected transaction result.
-	defer func() { _ = stmt.Close() }()
-	for _, record := range records {
+
+	// Pre-encode JSON and filter external aliases before opening a transaction so
+	// CPU serialization never extends PostgreSQL transaction lifetime and invalid
+	// JSON fails without acquiring a connection.
+	prepared := make([]preparedRequestRecord, len(records))
+	for i, record := range records {
 		body, err := json.Marshal(record)
 		if err != nil {
 			return fmt.Errorf("%w: %w", requestlog.ErrInvalidRecord, err)
@@ -102,20 +138,121 @@ func (s *Store) Save(ctx context.Context, records []telemetry.RequestRecord) err
 				aliases = append(aliases, alias.Value)
 			}
 		}
+		prepared[i] = preparedRequestRecord{
+			record:  record,
+			aliases: aliases,
+			body:    body,
+		}
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	// Rollback any transaction that exits before commit; suppress the deferred
+	// rollback result so the execution or commit outcome remains authoritative.
+	defer func() { _ = tx.Rollback() }()
+
+	if canMultiRowUpsertRequestRecords(prepared) {
+		query, args := buildMultiRowRequestRecordUpsertSQL(prepared)
+		if _, err = tx.ExecContext(ctx, query, args...); err != nil {
+			return classifyRequestRecordExecError(err)
+		}
+		return tx.Commit()
+	}
+
+	// Use nanosecond revision comparison to reject stale updates while SQL retains
+	// start and parent identity and merges aliases within the same upsert.
+	stmt, err := tx.PrepareContext(ctx, singleRequestRecordUpsertSQL)
+	if err != nil {
+		return err
+	}
+	// Release the transaction statement after all upserts, suppressing close
+	// errors so they do not replace the selected transaction result.
+	defer func() { _ = stmt.Close() }()
+	for _, item := range prepared {
+		record := item.record
 		if _, err = stmt.ExecContext(ctx, record.RequestID, record.ParentRequestID, record.UserID, record.TeamID,
-			record.StartedAt, record.UpdatedAt, pq.Array(aliases), body, record.UpdatedAt.UnixNano()); err != nil {
-			// Classify PostgreSQL data exceptions as permanent content errors so
-			// Service.Flush can retry records separately and discard only a confirmed
-			// invalid version.
-			if pgErr, ok := errors.AsType[*pq.Error](err); ok && pgErr.Code.Class() == "22" {
-				return fmt.Errorf("%w: %w", requestlog.ErrInvalidRecord, err)
-			}
-			return err
+			record.StartedAt, record.UpdatedAt, pq.Array(item.aliases), item.body, record.UpdatedAt.UnixNano()); err != nil {
+			return classifyRequestRecordExecError(err)
 		}
 	}
 	// Commit after every upsert succeeded so a failed record cannot leave earlier
 	// members of this snapshot batch persisted by this transaction.
 	return tx.Commit()
+}
+
+// canMultiRowUpsertRequestRecords reports whether prepared snapshots can share
+// one multi-row ON CONFLICT statement without hitting parameter limits or
+// duplicate-target-row SQLSTATE 21000 errors.
+func canMultiRowUpsertRequestRecords(prepared []preparedRequestRecord) bool {
+	if len(prepared) < 2 || len(prepared) > requestRecordMaxMultiRowBatch {
+		return false
+	}
+	seen := make(map[string]struct{}, len(prepared))
+	for _, item := range prepared {
+		id := item.record.RequestID
+		if id == "" || len(id) > requestRecordMaxIDBytes || strings.TrimRight(id, " ") != id {
+			return false
+		}
+		if _, exists := seen[id]; exists {
+			return false
+		}
+		seen[id] = struct{}{}
+	}
+	return true
+}
+
+// buildMultiRowRequestRecordUpsertSQL constructs one parameterized multi-row
+// INSERT ... ON CONFLICT statement and argument slice for prepared snapshots.
+func buildMultiRowRequestRecordUpsertSQL(prepared []preparedRequestRecord) (string, []any) {
+	buf := make([]byte, 0, len(requestRecordInsertPrefixSQL)+len(requestRecordUpsertConflictSQL)+len(prepared)*48)
+	buf = append(buf, requestRecordInsertPrefixSQL...)
+
+	args := make([]any, 0, len(prepared)*requestRecordBoundColsPerRow)
+	param := int64(1)
+	for rowIdx, item := range prepared {
+		if rowIdx > 0 {
+			buf = append(buf, ',')
+		}
+		buf = append(buf, '(')
+		for col := range requestRecordBoundColsPerRow {
+			if col > 0 {
+				buf = append(buf, ',')
+			}
+			buf = append(buf, '$')
+			buf = strconv.AppendInt(buf, param, 10)
+			param++
+		}
+		buf = append(buf, ')')
+		record := item.record
+		args = append(args,
+			record.RequestID,
+			record.ParentRequestID,
+			record.UserID,
+			record.TeamID,
+			record.StartedAt,
+			record.UpdatedAt,
+			pq.Array(item.aliases),
+			item.body,
+			record.UpdatedAt.UnixNano(),
+		)
+	}
+	buf = append(buf, requestRecordUpsertConflictSQL...)
+	return string(buf), args
+}
+
+// classifyRequestRecordExecError wraps PostgreSQL SQLSTATE class 22 data
+// exceptions with ErrInvalidRecord so Service.Flush isolates and discards only
+// confirmed malformed records, leaving class 21 and transient errors retryable.
+func classifyRequestRecordExecError(err error) error {
+	// Classify only SQLSTATE class 22 data exceptions as permanent content
+	// errors; cardinality violations (class 21) and connection errors stay
+	// retryable so Service.Flush falls back to per-record saves without dropping data.
+	if pgErr, ok := errors.AsType[*pq.Error](err); ok && pgErr.Code.Class() == "22" {
+		return fmt.Errorf("%w: %w", requestlog.ErrInvalidRecord, err)
+	}
+	return err
 }
 
 // Find resolves id once, then reads accessible summaries and retained
@@ -232,15 +369,17 @@ func (s *Store) FindProviderNames(ctx context.Context, ids []int64) (map[int64]s
 // request ID and usage_recorded state, which does not establish HTTP success.
 // Requested model wins when nonnull. ensureDetail leaves its input index
 // unchanged, so repeated historical rows without a stored summary can create
-// separate details. UsageLog derives average output TPS from each retained
-// exchange and its media categories, matching the usage-list response.
+// separate details. The parent-run branch explicitly requires system metadata
+// to match the partial parent index used for internal-request searches.
+//
+// Matching branches union narrow rows containing the usage primary key, keeping
+// different charges with the same request ID distinct. Ownership filtering and
+// the shared newest-row limit precede payload retrieval in one SQL snapshot.
+// Materializing that bounded selection prevents the payload join from widening
+// the lookup, while sorting after the union keeps a missing parent-index
+// statistic from favoring a full time-index scan within a limited branch.
 func (s *Store) findUsage(ctx context.Context, ids []string, searchID string, userID int64, admin, exact bool, result *[]requestlog.Detail, index map[string]int) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,COALESCE(request_id,''),created_at,user_id,COALESCE(team_id,0),api_key_id,
- COALESCE(requested_model,model),input_tokens,output_tokens,actual_cost,duration_ms,timings,
- COALESCE(image_count,0),COALESCE(image_output_tokens,0),COALESCE(video_count,0),billing_mode,COALESCE(request_type,0)
- FROM usage_logs WHERE (request_id = ANY($1::text[]) OR (NOT $5 AND upstream_request_id=$4))
- AND ($3 OR user_id=$2 OR team_id IN (SELECT team_id FROM team_memberships WHERE user_id=$2 AND role='owner' AND left_at IS NULL))
- ORDER BY created_at DESC LIMIT 101`, pq.Array(ids), userID, admin, searchID, exact)
+	rows, err := s.db.QueryContext(ctx, findUsageSQL, pq.Array(ids), userID, admin, searchID, exact)
 	if err != nil {
 		return err
 	}
@@ -253,10 +392,30 @@ func (s *Store) findUsage(ctx context.Context, ids []string, searchID string, us
 		var sample usage.UsageLog
 		var timingsJSON []byte
 		var usageDuration sql.NullInt64
+		var systemJSON []byte
+		var providerCost sql.NullFloat64
+		var conversionJSON []byte
 		if err = rows.Scan(&item.ID, &record.RequestID, &record.StartedAt, &record.UserID, &record.TeamID, &record.APIKeyID,
-			&item.Model, &item.InputTokens, &item.OutputTokens, &item.ActualCost, &usageDuration, &timingsJSON,
+			&item.Model, &item.InputTokens, &item.OutputTokens, &item.ActualCost, &usageDuration, &timingsJSON, &item.RequestSource, &systemJSON, &providerCost, &conversionJSON,
 			&sample.ImageCount, &sample.ImageOutputTokens, &sample.VideoCount, &sample.BillingMode, &sample.RequestType); err != nil {
 			return err
+		}
+		if admin && providerCost.Valid {
+			item.ProviderCost = &providerCost.Float64
+		}
+		if admin && len(conversionJSON) > 0 && string(conversionJSON) != "null" {
+			var decoded telemetry.ProtocolConversion
+			if err := json.Unmarshal(conversionJSON, &decoded); err == nil {
+				item.ProtocolConversion = telemetry.NormalizeProtocolConversion(&decoded)
+			}
+		}
+		if len(systemJSON) > 0 {
+			if err := json.Unmarshal(systemJSON, &item.SystemUsage); err != nil {
+				return err
+			}
+			if item.SystemUsage != nil {
+				record.ParentRequestID = item.SystemUsage.ParentRequestID
+			}
 		}
 		if len(timingsJSON) > 0 {
 			if err := json.Unmarshal(timingsJSON, &item.Timings); err != nil {
@@ -285,13 +444,15 @@ func (s *Store) findUsage(ctx context.Context, ids []string, searchID string, us
 //
 // Rows with a stored indexed summary add references without replacing that
 // summary's state. Missing summaries create Legacy failed details using the
-// saved request ID or client-ID fallback and the error status. The shared index
-// is not extended by ensureDetail, so multiple retained rows for an absent
-// summary can append multiple inferred details. Scan and row iteration errors
-// propagate.
+// saved request ID or client-ID fallback and the client HTTP status. The error
+// reference retains its logical classification even without an HTTP response.
+// With no indexed summary, separate retained rows can append separate inferred
+// details. Scan and row iteration errors propagate.
 func (s *Store) findErrors(ctx context.Context, ids []string, userID int64, admin, exact bool, result *[]requestlog.Detail, index map[string]int) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT id,COALESCE(NULLIF(request_id,''),client_request_id,''),created_at,
- COALESCE(user_id,0),COALESCE(api_key_id,0),COALESCE(model,''),COALESCE(status_code,0),COALESCE(error_phase,'')
+ COALESCE(user_id,0),COALESCE(api_key_id,0),COALESCE(model,''),
+ COALESCE(ops_client_http_status(client_status_code,status_code,legacy_client_status),0),
+ COALESCE(status_code,0),COALESCE(error_phase,'')
  FROM ops_error_logs WHERE (request_id = ANY($1::text[]) OR (NOT $4 AND client_request_id = ANY($1::text[])))
  AND ($3 OR user_id=$2) ORDER BY created_at DESC LIMIT 101`, pq.Array(ids), userID, admin, exact)
 	if err != nil {
@@ -303,7 +464,11 @@ func (s *Store) findErrors(ctx context.Context, ids []string, userID int64, admi
 	for rows.Next() {
 		var record telemetry.RequestRecord
 		var failure requestlog.Failure
-		if err = rows.Scan(&failure.ID, &record.RequestID, &record.StartedAt, &record.UserID, &record.APIKeyID, &record.Model, &failure.Status, &failure.Phase); err != nil {
+		if err = rows.Scan(
+			&failure.ID, &record.RequestID, &record.StartedAt,
+			&record.UserID, &record.APIKeyID, &record.Model,
+			&failure.Status, &failure.LogicalStatus, &failure.Phase,
+		); err != nil {
 			return err
 		}
 		record.State = "failed"
@@ -378,22 +543,32 @@ func ensureDetail(result *[]requestlog.Detail, index map[string]int, record tele
 // diagnostic tables retain their own lifetimes.
 func (s *Store) Cleanup(ctx context.Context, cutoff time.Time) error {
 	for {
-		// Commit each deletion batch independently so context or storage failure
-		// stops subsequent work while earlier summary removals remain applied.
-		result, err := s.db.ExecContext(ctx, `DELETE FROM request_records WHERE request_id IN
-        (SELECT request_id FROM request_records WHERE started_at<$1 ORDER BY started_at LIMIT 10000)`, cutoff)
-		if err != nil {
-			return fmt.Errorf("delete expired requests: %w", err)
-		}
-		count, err := result.RowsAffected()
+		more, err := s.CleanupBatch(ctx, cutoff)
 		if err != nil {
 			return err
 		}
-		// Stop when this statement removed fewer than its batch limit.
-		if count < 10000 {
+		if !more {
 			return nil
 		}
 	}
+}
+
+// CleanupBatch deletes up to ten thousand summaries with started_at strictly
+// before cutoff in one independent statement and reports whether the batch
+// limit was reached so callers can interleave pending flushes before continuing.
+func (s *Store) CleanupBatch(ctx context.Context, cutoff time.Time) (bool, error) {
+	// Commit each deletion batch independently so context or storage failure
+	// stops subsequent work while earlier summary removals remain applied.
+	result, err := s.db.ExecContext(ctx, `DELETE FROM request_records WHERE request_id IN
+        (SELECT request_id FROM request_records WHERE started_at<$1 ORDER BY started_at LIMIT 10000)`, cutoff)
+	if err != nil {
+		return false, fmt.Errorf("delete expired requests: %w", err)
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return count >= requestRecordCleanupBatchSize, nil
 }
 
 // findTasks updates details in place from currently visible creative and

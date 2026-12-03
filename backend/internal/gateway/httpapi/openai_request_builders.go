@@ -6,23 +6,25 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	forward "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
-	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
 // openai_request_builders.go builds Responses requests with selected targets,
-// model attributes and identity callbacks.
-// Responses builders resolve the selected provider's protocol target before
-// adding credentials and caller metadata. Ordinary and passthrough requests
-// share dynamic identity, session, and header callbacks; the upstream builders
-// apply them in order, while this adapter applies model attributes and native
-// CN normalization.
+// model attributes and identity callbacks. Responses builders resolve the
+// selected provider's protocol target before adding credentials and caller
+// metadata. Ordinary and passthrough requests share dynamic identity, session,
+// and header callbacks; the upstream builders apply them in order, while this
+// adapter applies model attributes and native Kimi, Zhipu, and DeepSeek
+// normalization.
 
 // Target supplies deferred Responses URL selection for the current execution
 // provider. OAuth and eligible setup-token providers choose Codex; API-key
@@ -34,14 +36,15 @@ func (s *OpenAIRequests) Target(c *gin.Context, a *gatewayprovider.ExecutionProv
 	return forward.RequestTargetOptions{
 		OAuthTarget: oauth, APIKey: a.Record.Type == capability.ProviderTypeAPIKey, DefaultURL: OpenaiPlatformAPIURL, CodexURL: ChatgptCodexURL,
 		BaseURL: func() string {
-			base := gatewayprovider.ExecutionProtocolTarget(a).GetOpenAIBaseURL()
-			// Native CN Responses use their protocol-specific base
-			// when unified or adaptive routing is configured, so
-			// generic OpenAI addressing cannot mask it.
-			if _, unified := a.Record.Credentials[provider.UpstreamProtocolsKey]; gatewayprovider.ExecutionProtocolTarget(a).UsesNativeCNResponses() && (unified || gatewayprovider.ExecutionProtocolTarget(a).IsAdaptiveAPIProtocol()) {
-				base = gatewayprovider.ExecutionProtocolTarget(a).GetCNProtocolBaseURL(provider.APIProtocolResponses)
+			target := gatewayprovider.ExecutionProtocolTarget(a)
+			// Legacy adaptive Kimi, Zhipu, and DeepSeek calls can reach the
+			// Responses builder before an operation protocol is attached.
+			// Preserve its Responses slot selection while BaseURL owns
+			// platform-specific address resolution.
+			if target.UsesStatelessResponses() {
+				target.Protocol = capability.ProtocolOpenAIResponses
 			}
-			return base
+			return target.BaseURL()
 		}, Validate: s.ValidateBaseURL, FromBase: func(base string) string { return forward.ResponsesEndpoint(a.Record.Platform, base) }, AppendSuffix: func(base string) string {
 			return openai.AppendResponsesPathSuffix(base, OpenAIResponsesRequestPathSuffix(c))
 		},
@@ -54,6 +57,14 @@ func (s *OpenAIRequests) Target(c *gin.Context, a *gatewayprovider.ExecutionProv
 // state; provider overrides, OpenCode sessions, beta capabilities, and routing
 // diagnostics use their final inputs.
 func (s *OpenAIRequests) ResponseOptions(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, token, targetURL string, isCodexCLI bool, routerMatch ...egress.TLSFingerprintRouterMatchResult) openai.ResponsesRequestOptions {
+	return s.responseOptions(ctx, c, provider, token, targetURL, isCodexCLI, "http", routerMatch...)
+}
+
+// responseOptions binds synchronous header-building callbacks for transport on
+// this HTTP attempt while sharing one final-body model/service_tier lookup across
+// RoutingHint and Diagnostics.
+func (s *OpenAIRequests) responseOptions(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, token, targetURL string, isCodexCLI bool, transport string, routerMatch ...egress.TLSFingerprintRouterMatchResult) openai.ResponsesRequestOptions {
+	routingHint, diagnostics := BindOpenAIHTTPRoutingCallbacks(ctx, provider, transport)
 	return openai.ResponsesRequestOptions{
 		URL: targetURL, ForwardHeaders: func() http.Header { return c.Request.Header },
 		Authenticate: func(ctx context.Context) (http.Header, error) {
@@ -82,39 +93,40 @@ func (s *OpenAIRequests) ResponseOptions(ctx context.Context, c *gin.Context, pr
 		},
 		ApplyFingerprint: func(headers http.Header) { ApplyStagedCodexFingerprintHeaders(c, provider.View(), headers) },
 		OverrideHeaders:  gatewayprovider.BindExecutionHeaders(provider),
-		OpenCodeSession:  func(headers http.Header) { ApplyOpenCodeSessionHeader(c, provider, targetURL, headers) },
+		FinalizeProviderHeaders: func(headers http.Header) {
+			gatewayprovider.FinalizeRequestHeaders(provider, targetURL, clientHeaderReader(c), headers)
+		},
 		BetaFeatures: func(headers http.Header) {
 			ApplyOpenAICodexBetaFeatures(c, provider != nil && provider.View().IsOpenAIOAuthLike(), headers)
 		},
-		RoutingHint: func(headers http.Header, body []byte) { SetOpenAICodexRoutingHintFromBody(headers, provider, body) },
-		Diagnostics: func(headers http.Header, body []byte) {
-			LogOpenAIRoutingDiagnosticsFromBody(ctx, provider, "http", headers, body, "not_applicable")
-		},
+		RoutingHint: routingHint,
+		Diagnostics: diagnostics,
 	}
 }
 
 // Build constructs an ordinary Responses request for the selected provider.
 // Model attribute preparation may fail before target construction. The
-// delegated builder records the selected endpoint, normalizes native CN input,
-// and applies request-specific headers using c and the supplied execution
-// context.
+// delegated builder records the selected endpoint, normalizes Kimi and DeepSeek
+// input, and applies request-specific headers using c and the supplied
+// execution context.
 func (s *OpenAIRequests) Build(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, body []byte, token string, isStream bool, promptCacheKey string, isCodexCLI bool, routerMatch ...egress.TLSFingerprintRouterMatchResult) (*http.Request, error) {
 	var err error
 	body, err = s.applyModelAttributes(ctx, provider, body, "openai_responses")
 	if err != nil {
 		return nil, err
 	}
+	body = stripOpenAIWireEffortIfMatched(ctx, c, provider, body, protocol.ProtocolOpenAIResponses)
 	return forward.BuildResponsesRequest(ctx, body, promptCacheKey, s.Target(c, provider, false), func(path string) { SetActualOpenAIUpstreamEndpoint(c, path) }, func(b []byte) []byte {
-		return forward.NormalizeCNResponsesBody(provider != nil && gatewayprovider.ExecutionProtocolTarget(provider).UsesNativeCNResponses(), b)
+		return forward.NormalizeStatelessResponsesBody(provider != nil && gatewayprovider.ExecutionProtocolTarget(provider).UsesStatelessResponses(), b)
 	}, func(target string) openai.ResponsesRequestOptions {
 		return s.ResponseOptions(ctx, c, provider, token, target, isCodexCLI, routerMatch...)
 	})
 }
 
 // BuildPassthrough constructs a Responses request with the passthrough header
-// policy. It applies model attributes and native CN normalization before the
-// upstream builder. Absent inbound request headers become nil; timeout
-// forwarding uses startup permission, and user-agent selection receives
+// policy. It applies model attributes and Kimi and DeepSeek normalization
+// before the upstream builder. Absent inbound request headers become nil;
+// timeout forwarding uses startup permission, and user-agent selection receives
 // passthrough mode for the current provider.
 func (s *OpenAIRequests) BuildPassthrough(
 	ctx context.Context,
@@ -129,10 +141,11 @@ func (s *OpenAIRequests) BuildPassthrough(
 	if err != nil {
 		return nil, err
 	}
+	body = stripOpenAIWireEffortIfMatched(ctx, c, provider, body, protocol.ProtocolOpenAIResponses)
 	return forward.BuildPassthroughRequest(ctx, body, s.Target(c, provider, true), func(b []byte) []byte {
-		return forward.NormalizeCNResponsesBody(provider != nil && gatewayprovider.ExecutionProtocolTarget(provider).UsesNativeCNResponses(), b)
+		return forward.NormalizeStatelessResponsesBody(provider != nil && gatewayprovider.ExecutionProtocolTarget(provider).UsesStatelessResponses(), b)
 	}, func(target string) openai.PassthroughRequestOptions {
-		options := s.ResponseOptions(ctx, c, provider, token, target, false, routerMatch...)
+		options := s.responseOptions(ctx, c, provider, token, target, false, "http_passthrough", routerMatch...)
 		// Passthrough can be built without inbound headers; a nil
 		// source leaves authentication and required upstream headers to
 		// the request builder callbacks.
@@ -143,9 +156,6 @@ func (s *OpenAIRequests) BuildPassthrough(
 			return c.Request.Header
 		}
 		options.ApplyUserAgent = func(req *http.Request) { s.ApplyUserAgent(ctx, c, provider, req, true, routerMatch...) }
-		options.Diagnostics = func(headers http.Header, body []byte) {
-			LogOpenAIRoutingDiagnosticsFromBody(ctx, provider, "http_passthrough", headers, body, "not_applicable")
-		}
 		return openai.PassthroughRequestOptions{
 			ResponsesRequestOptions: options,
 			AllowTimeoutHeaders:     s.AllowTimeoutHeaders,
@@ -158,6 +168,34 @@ func (s *OpenAIRequests) BuildPassthrough(
 			},
 		}
 	})
+}
+
+// stripOpenAIWireEffortIfMatched removes wire effort fields from outbound
+// OpenAI-family or native Anthropic request bytes when the provider enables
+// effort_model_mapping_strip_effort and an effort-scoped model rule matched
+// this request. Route plan models are consulted first so already-rewritten
+// bodies still evaluate against the pre-mapping request model.
+func stripOpenAIWireEffortIfMatched(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, body []byte, wireProtocol protocol.ProtocolID) []byte {
+	if provider == nil || len(body) == 0 {
+		return body
+	}
+	model := ""
+	if plan, ok := requeststate.RoutePlanFromContext(ctx); ok {
+		model = plan.Models().GroupMappedModel
+		if model == "" {
+			model = plan.Models().RequestedModel
+		}
+	}
+	if model == "" && c != nil {
+		model = ErrorRequestModel(c)
+	}
+	if model == "" {
+		model = gjson.GetBytes(body, "model").String()
+	}
+	if !gatewayprovider.ExecutionModelPolicy(provider).ShouldStripWireEffort(ctx, model) {
+		return body
+	}
+	return requeststate.StripWireReasoningEffort(body, wireProtocol)
 }
 
 // isOpenAIPassthroughAllowedRequestHeader reports whether a lowercase header

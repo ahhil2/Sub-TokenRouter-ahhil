@@ -43,9 +43,9 @@ import (
 // independent service objects over those shared durable records.
 func newIntervalAuth(client *dbent.Client, db *sql.DB) (*identity.AuthService, *identitytestkit.SettingsReaders) {
 	cfg := &config.Config{}
-	cfg.JWT.Secret = "registration-interval-fixture"
-	cfg.JWT.ExpireHour = 1
-	cfg.Default.UserConcurrency = 1
+	cfg.Auth.JWT.Secret = "registration-interval-fixture"
+	cfg.Auth.JWT.AccessTokenTTLMinutes = 60
+	cfg.UserDefaults.Concurrency = 1
 	readers := identitytestkit.Settings(settingspostgres.NewSettingRepository(client), cfg)
 	auth := identitytestkit.Auth(client, &identity.AuthDependencies{Users: identitypostgres.NewUserStoreWithSQL(client, db), Settings: readers, Options: identitytestkit.AuthOptions(cfg)})
 	return auth, readers

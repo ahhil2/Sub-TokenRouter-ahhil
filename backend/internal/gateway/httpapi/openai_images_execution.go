@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -174,6 +175,13 @@ func (s *OpenAIImagesExecutor) forwardOpenAIImagesAPIKey(
 		return nil, err
 	}
 
+	// Match Accept to the selected upstream mode while keeping client delivery independent.
+	if mode.UpstreamStream(parsed.Stream) {
+		upstreamReq.Header.Set("Accept", "text/event-stream")
+	} else {
+		upstreamReq.Header.Set("Accept", "application/json")
+	}
+
 	proxyURL := ""
 	if provider.Record.ProxyID != nil && provider.Record.Proxy != nil {
 		proxyURL = provider.Record.Proxy.URL()
@@ -181,6 +189,8 @@ func (s *OpenAIImagesExecutor) forwardOpenAIImagesAPIKey(
 
 	options := s.Output.ImageOptions(c)
 	options.ExpectedGIF = parsed.OutputFormat == "gif"
+	// Native streaming clients consume encoded image frames after protected URL downloads.
+	options.RequireBase64 = parsed.Stream
 	options.ExpectedImages = parsed.N
 	download := s.imageBackfillOptions(provider)
 	options.FetchImage = func(rawURL string) (string, error) {
@@ -219,6 +229,11 @@ func (s *OpenAIImagesExecutor) forwardOpenAIImagesAPIKey(
 		},
 
 		TransportError: func(err error) error {
+			// Return client cancellation unwrapped so outer image handling recognizes
+			// disconnection instead of recording an upstream request error or 502.
+			if errors.Is(err, context.Canceled) {
+				return err
+			}
 			safeErr := logredact.SanitizeUpstreamQueries(err.Error())
 			SetOpsUpstreamError(c, 0, safeErr, "")
 			AppendOpsUpstreamError(c, ops.OpsUpstreamErrorEvent{

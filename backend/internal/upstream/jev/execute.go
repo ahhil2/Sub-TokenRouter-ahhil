@@ -6,10 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
@@ -44,6 +41,12 @@ type Target struct {
 	// model name.
 	URL, Model string
 	Token      string `json:"-"` // provider API credential
+	// ContentType describes the supplied Body, including its multipart boundary.
+	// Empty means application/json for existing scheduled and administrator probes.
+	ContentType string
+	// ImagesOptIn carries an explicitly supplied image header before provider
+	// overrides. Empty leaves experimental image support disabled by this caller.
+	ImagesOptIn string
 	// ReadLimit bounds buffered response bytes. Nonpositive values select
 	// sixteen MiB; the read reserves an extra byte to detect an oversized
 	// body. Callers keep positive limits below MaxInt64 so that size probe
@@ -55,7 +58,7 @@ type Target struct {
 	// was acquired.
 	Enter func() (func(), error)
 	// ApplyHeaders optionally edits the outbound headers after Bearer and
-	// JSON headers are set, so permitted overrides use the caller's policy.
+	// content and explicit image headers are set, so overrides use the caller's policy.
 	ApplyHeaders func(http.Header)
 	// Do sends the request. A nil error supplies a nonnil response with a
 	// usable body, which Execute closes after bounded reading and output.
@@ -103,28 +106,6 @@ func EndpointURL(base, endpoint string) string {
 	return httpclient.BuildOpenAIEndpointURL(base, "/v1/"+endpoint)
 }
 
-// RetryAfterResetTime interprets Retry-After as positive finite seconds or a
-// future HTTP date relative to now. Invalid, nonpositive, and duration-sized
-// overflow values return nil; numeric fractions convert to nanoseconds with
-// fractional nanoseconds truncated.
-func RetryAfterResetTime(headers http.Header, now time.Time) *time.Time {
-	raw := strings.TrimSpace(headers.Get("Retry-After"))
-	if seconds, err := strconv.ParseFloat(raw, 64); err == nil {
-		if math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 || seconds >= float64(math.MaxInt64)/float64(time.Second) {
-			return nil
-		}
-		// Convert the finite seconds delay to nanoseconds after the
-		// range check; fractional nanoseconds truncate when forming the
-		// duration used by cooldown consumers.
-		reset := now.Add(time.Duration(seconds * float64(time.Second)))
-		return &reset
-	}
-	if reset, err := http.ParseTime(raw); err == nil && reset.After(now) {
-		return &reset
-	}
-	return nil
-}
-
 // Execute validates and buffers one SystemOne answer, then returns execution,
 // model, and usage observations even when downstream delivery fails. It
 // requires a configured Target with a successful Do response containing a
@@ -147,7 +128,11 @@ func (Executor) Execute(ctx context.Context, input upstream.AttemptInput, sink u
 	if !ok || target == nil || target.Do == nil || input.Protocol != protocol.ProtocolSystemOne {
 		return result, errors.New("SystemOne target is not configured")
 	}
-	request, err := systemone.ParseRequest(input.Body)
+	contentType := target.ContentType
+	if contentType == "" {
+		contentType = "application/json"
+	}
+	request, err := systemone.ParsePayload(input.Body, contentType)
 	if err != nil {
 		return result, err
 	}
@@ -171,8 +156,11 @@ func (Executor) Execute(ctx context.Context, input upstream.AttemptInput, sink u
 		return result, err
 	}
 	req.Header.Set("Authorization", "Bearer "+target.Token)
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Accept", "application/json")
+	if target.ImagesOptIn != "" {
+		req.Header.Set(systemone.ImagesHeader, target.ImagesOptIn)
+	}
 	if target.ApplyHeaders != nil {
 		target.ApplyHeaders(req.Header)
 	}

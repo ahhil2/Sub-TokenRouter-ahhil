@@ -18,9 +18,23 @@ import {
 // points; route files may load the provider entry component through its exact path.
 export const PRIVATE_MODULES = [
   {
+    directory: 'src/views/admin/plugins/',
+    owners: [],
+    entries: [
+      'src/views/admin/plugins/PluginsView.vue',
+      'src/views/admin/plugins/PluginDetailView.vue',
+      'src/views/admin/plugins/PluginSourcesView.vue',
+    ],
+  },
+  {
     directory: 'src/views/admin/providers/',
     owners: [],
     entries: ['src/views/admin/providers/ProvidersView.vue'],
+  },
+  {
+    directory: 'src/views/admin/groups/',
+    owners: ['src/views/admin/GroupsView.vue'],
+    entries: [],
   },
   {
     directory: 'src/views/admin/settings/',
@@ -41,11 +55,46 @@ export const PRIVATE_MODULES = [
     entries: [],
   },
   {
-    directory: 'src/views/user/batch-image/',
-    owners: [
-      'src/views/user/BatchImageGuideView.vue',
-      'src/views/user/__tests__/BatchImageGuideView.cache.spec.ts',
+    directory: 'src/views/admin/ops/',
+    owners: [],
+    entries: ['src/views/admin/ops/OpsDashboard.vue'],
+  },
+  {
+    directory: 'src/views/admin/orders/',
+    owners: [],
+    entries: [
+      'src/views/admin/orders/AdminPaymentDashboardView.vue',
+      'src/views/admin/orders/AdminOrdersView.vue',
+      'src/views/admin/orders/AdminPaymentPlansView.vue',
     ],
+  },
+  {
+    directory: 'src/views/admin/affiliates/',
+    owners: [],
+    entries: [
+      'src/views/admin/affiliates/AdminAffiliateInvitesView.vue',
+      'src/views/admin/affiliates/AdminAffiliateRebatesView.vue',
+      'src/views/admin/affiliates/AdminAffiliateTransfersView.vue',
+    ],
+  },
+  {
+    directory: 'src/views/admin/mcp/',
+    owners: ['src/views/admin/McpManagementView.vue'],
+    entries: [],
+  },
+  {
+    directory: 'src/views/admin/proxies/',
+    owners: ['src/views/admin/ProxiesView.vue'],
+    entries: [],
+  },
+  {
+    directory: 'src/views/home/',
+    owners: ['src/views/HomeView.vue'],
+    entries: [],
+  },
+  {
+    directory: 'src/views/user/keys/',
+    owners: ['src/views/user/KeysView.vue'],
     entries: [],
   },
 ]
@@ -65,6 +114,12 @@ export const IMPORT_EXCEPTIONS = [
   {
     importer: 'src/utils/__tests__/typesafe.spec.ts',
     target: 'src/views/admin/providers/testing/providerTestProtocols',
+  },
+  // The cross-page platform catalog spec verifies Ops filter options alongside
+  // GroupsView and SubscriptionsView without exposing Ops internals to pages.
+  {
+    importer: 'src/views/admin/__tests__/platformFilterCatalogUsage.spec.ts',
+    target: 'src/views/admin/ops/platformOptions',
   },
 ]
 
@@ -95,15 +150,18 @@ export function importViolation(importer, target) {
     return null
   if (
     importer.startsWith('src/api/') &&
-    /^(?:src\/(?:components|views|stores|router|composables))(?:\/|$)/.test(target)
+    /^(?:src\/(?:components|views|stores|router|composables|pluginHost))(?:\/|$)/.test(target)
   ) {
-    return 'API modules cannot import UI, store, router, or composable modules.'
+    return 'API modules cannot import UI, store, router, composable, or plugin host modules.'
   }
-  if (importer.startsWith('src/components/') && /^src\/views(?:\/|$)/.test(target)) {
-    return 'Components cannot import page implementations.'
+  if (importer.startsWith('src/components/') && /^src\/(?:views|pluginHost)(?:\/|$)/.test(target)) {
+    return 'Components cannot import page or plugin host implementations.'
   }
   if (importer.startsWith('src/composables/') && /^src\/components(?:\/|$)/.test(target)) {
     return 'Shared composables cannot import component implementations.'
+  }
+  if (importer.startsWith('src/pluginHost/') && /^src\/views(?:\/|$)/.test(target)) {
+    return 'The plugin host cannot import page implementations.'
   }
   for (const module of PRIVATE_MODULES) {
     if (

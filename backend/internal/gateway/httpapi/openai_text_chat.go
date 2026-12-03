@@ -14,18 +14,20 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
 )
 
 // openai_text_chat.go admits Chat Completions requests and prepares their
 // routing and session identities.
-// Chat admission validates stream and tier before provider execution, and
-// rejects group-mapped image models before moderation. Prompt replacement
-// occurs before model policy and session derivation so later checks use the
-// rewritten client body, while logs and client errors retain the original
-// requested model.
+// Chat admission validates stream and tier before provider execution. Prompt
+// replacement occurs before model policy and session derivation so later
+// checks use the rewritten client body, while logs and client errors retain
+// the original requested model. Image-only eligibility uses the final provider
+// model during selection.
 //
-// Group route mapping is resolved before moderation in this entry. User
+// Group route mapping and function-tool use are captured before moderation. User
 // admission can wait and start output, so eligibility is checked afterward and
 // its rejection uses the resulting started flag. Provider affinity, explicit
 // session isolation and upstream prompt-cache seeds are then derived
@@ -38,9 +40,9 @@ import (
 // prompt replacement, model/group resolution, effort policy and strict
 // stream/tier validation prepare the canonical request.
 //
-// The group-mapped model determines the Chat image-family rejection before
-// moderation, while the client model remains in observations and execution
-// attribution. After user-slot waiting, Eligibility runs the configured
+// Request context retains function-tool use for candidate checks after each
+// provider's model mapping. Observations and execution attribution keep the
+// client model. After user-slot waiting, Eligibility runs the configured
 // funding admission and its normal RPM path. Session affinity and cache seeds
 // are distinct from explicit isolation identity, and cyber/session rejection
 // stops before Execute. Returned request and slot cleanup remain deferred
@@ -93,6 +95,7 @@ func (h *OpenAITextHandler) ChatCompletions(c *gin.Context) {
 			return
 		}
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to read request body")
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", RequestBodyReadErrorMessage(err))
 		return
 	}
 	if len(body) == 0 {
@@ -100,11 +103,14 @@ func (h *OpenAITextHandler) ChatCompletions(c *gin.Context) {
 		return
 	}
 
-	if !gjson.ValidBytes(body) {
-		LogRequestBodyParseFailure(reqLog, body, nil)
-		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
+	if err := wirejson.ValidateRequestObject(body); err != nil {
+		LogRequestBodyParseFailure(reqLog, body, err)
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", RequestBodyParseErrorMessage(err))
 		return
 	}
+	// Release cached validation entries once ingress validation finishes so
+	// streaming execution retains no admission memo state.
+
 	// Replace user prompts before model resolution, moderation, and session hashing so later steps share the
 	// rewritten body.
 	body = h.prompt.ApplyUserPromptReplacementToBody(c.Request.Context(), body, "chat_completions")
@@ -136,8 +142,17 @@ func (h *OpenAITextHandler) ChatCompletions(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
-	// Use group-mapped model G for Chat endpoint capability checks and client model R for logs and errors.
-	// Pass the current group and mapped model to the execution plan.
+	// Capture function-tool use once so candidate filtering can check the final
+	// provider route without parsing the body again after model mapping.
+	if protocolopenai.ChatUsesFunctionTools(body) {
+		c.Request = c.Request.WithContext(requeststate.WithChatFunctionTools(c.Request.Context()))
+	}
+	// Capture the post-policy request effort before planning so provider
+	// effort_model_mapping rules participate in route resolution and selection.
+	c.Request = c.Request.WithContext(requeststate.WithRoutingReasoningEffort(
+		c.Request.Context(),
+		requeststate.ExtractRoutingReasoningEffort(body, protocol.ProtocolOpenAIChatCompletions),
+	))
 	groupMappingRoutePlan := h.backend.Plan(c.Request.Context(), apiKey, reqModel)
 	groupMapping := groupMappingRoutePlan.Mapping()
 	h.backend.BindPlan(c, groupMappingRoutePlan)

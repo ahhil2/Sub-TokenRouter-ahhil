@@ -11,7 +11,6 @@ import (
 	"github.com/tidwall/sjson"
 
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/bridge"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
@@ -52,10 +51,13 @@ type NonStreamOptions struct {
 	// upstream JSON media type. These prepared flags control distinct buffered
 	// response decisions within the same attempt.
 	OAuthProvider, GrokCompact, PreserveContentType bool
-	ReadBody                                        func(io.Reader) ([]byte, error) // required complete body reader
-	ObserveTier                                     func([]byte)                    // required raw processing-tier observer
-	ObserveSSE                                      func(string)                    // required buffered stream observer
-	ConvertCompact                                  func([]byte) ([]byte, error)    // required Grok compact converter
+	// OnResponseID optionally records a nonblank extracted response identifier
+	// before buffered response bytes are written to the downstream client.
+	OnResponseID   func(string)
+	ReadBody       func(io.Reader) ([]byte, error) // required complete body reader
+	ObserveTier    func([]byte)                    // required raw processing-tier observer
+	ObserveSSE     func(string)                    // required buffered stream observer
+	ConvertCompact func([]byte) ([]byte, error)    // required Grok compact converter
 	// RestoreClientTools restores Grok client tools, RestoreOpenAITools restores
 	// OpenAI client tools, and RestoreNamespace restores namespace identity.
 	// They run in that order on one response before final tool-name restoration.
@@ -160,19 +162,32 @@ func ReadNonStreamingResponse(ctx context.Context, resp *http.Response, c *upstr
 		}
 	}
 
+	responseID := wire.ExtractOpenAIResponseIDFromJSONBytes(body)
+	// Publish response ownership before writing HTTP body bytes so a client that
+	// closes and continues immediately upon reading JSON sees the stored binding.
+	if options.OnResponseID != nil {
+		if trimmedID := strings.TrimSpace(responseID); trimmedID != "" {
+			options.OnResponseID(trimmedID)
+		}
+	}
+	body, _ = StripOpenAISafetyReviewForClient(body)
 	if !options.WriteCompactBridge(resp.StatusCode, body) {
 		c.Data(resp.StatusCode, contentType, body)
 	}
 
+	searchCount := 0
+	if options.CountJSONSearch != nil {
+		searchCount = options.CountJSONSearch(body)
+	}
 	return &NonStreamingResult{
 		Served: wire.ResponseBodyHasVisibleOutput(body),
 
 		Usage:            usage,
-		ResponseID:       wire.ExtractOpenAIResponseIDFromJSONBytes(body),
+		ResponseID:       responseID,
 		ImageCount:       wire.CountOpenAIResponseImageOutputsFromJSONBytes(body),
 		ImageFrameCount:  wire.CountOpenAIImageFramesFromJSON(body),
 		ImageOutputSizes: wire.CollectOpenAIResponseImageOutputSizesFromJSONBytes(body),
-		SearchCount:      options.CountJSONSearch(body),
+		SearchCount:      searchCount,
 	}, nil
 }
 
@@ -220,7 +235,7 @@ func ReadSSEAsJSON(ctx context.Context, resp *http.Response, c *upstream.OutputC
 		// output from accumulated delta events so the client gets full content.
 		// gjson Array() returns empty slice for null, missing, or empty arrays.
 		if len(gjson.GetBytes(finalResponse, "output").Array()) == 0 {
-			if outputJSON, reconstructed := bridge.ReconstructResponseOutputFromSSE(bodyText); reconstructed {
+			if outputJSON, reconstructed := wire.ReconstructResponseOutputFromSSE(bodyText); reconstructed {
 				// Optional reconstruction keeps the terminal response when patching fails,
 				// so usage and other final metadata remain available instead of losing the whole result.
 				if patched, err := sjson.SetRawBytes(finalResponse, "output", outputJSON); err == nil {
@@ -269,6 +284,15 @@ func ReadSSEAsJSON(ctx context.Context, resp *http.Response, c *upstream.OutputC
 			contentType = "text/event-stream"
 		}
 	}
+	responseID := wire.ExtractOpenAIResponseIDFromJSONBytes(body)
+	// Publish response ownership before writing buffered SSE/JSON bytes so an
+	// immediate follow-up continuation cannot race post-delivery bookkeeping.
+	if options.OnResponseID != nil {
+		if trimmedID := strings.TrimSpace(responseID); trimmedID != "" {
+			options.OnResponseID(trimmedID)
+		}
+	}
+	body, _ = StripOpenAISafetyReviewForClient(body)
 	if !options.WriteCompactBridge(resp.StatusCode, body) {
 		c.Data(resp.StatusCode, contentType, body)
 	}
@@ -280,15 +304,19 @@ func ReadSSEAsJSON(ctx context.Context, resp *http.Response, c *upstream.OutputC
 		}
 	})
 
+	sseSearchCount := 0
+	if options.CountSSESearch != nil {
+		sseSearchCount = options.CountSSESearch(bodyText)
+	}
 	return &NonStreamingResult{
 		Served: served,
 
 		Usage:            usage,
-		ResponseID:       wire.ExtractOpenAIResponseIDFromJSONBytes(body),
+		ResponseID:       responseID,
 		ImageCount:       wire.CountOpenAIImageOutputsFromSSEBody(bodyText),
 		ImageFrameCount:  wire.CountOpenAIImageFramesFromSSE(bodyText),
 		ImageOutputSizes: wire.CollectOpenAIImageOutputSizesFromSSEBody(bodyText),
-		SearchCount:      options.CountSSESearch(bodyText),
+		SearchCount:      sseSearchCount,
 	}, nil
 }
 

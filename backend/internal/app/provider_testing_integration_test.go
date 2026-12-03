@@ -4,27 +4,32 @@ package app
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 
 	"github.com/TokenFlux/TokenRouter/internal/app/lifecycle"
 	"github.com/TokenFlux/TokenRouter/internal/config"
-	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
+	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
+	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	providerhttp "github.com/TokenFlux/TokenRouter/internal/provider/httpapi"
+	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	providerpostgres "github.com/TokenFlux/TokenRouter/internal/provider/postgres"
+	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/qoder"
 )
 
 // provider_testing_integration_test.go verifies persisted credentials and dispatch through
@@ -32,40 +37,6 @@ import (
 // platform's stream shape, letting the scenario check its request path and
 // selected provider alongside typed test-start and successful completion
 // events.
-
-// nativeProviderTestTransport records platform test requests and serves a
-// configured stream body.
-type nativeProviderTestTransport struct {
-	body string // configured platform stream
-	// requests and ids are appended together for each Do invocation. Sequential
-	// subtests inspect the corresponding indexes after platform Test returns, retaining each supplied request pointer.
-	requests []*http.Request // captured upstream requests
-	ids      []int64         // captured provider identities
-}
-
-// probeAttributeRepository supplies group-specific profiles for assembled provider tests.
-type probeAttributeRepository struct {
-	routing.ModelAttributeRepository // unused profile management operations
-	// config changes between platform cases to restrict the same declaration to
-	// that platform's endpoint. Each resolution reads a detached profile copy.
-	config *routing.ModelAttributeConfig
-	groups []int64 // observed profile lookup identifiers
-}
-
-// Do records the request and provider ID before returning the configured
-// stream. The caller closes the owned response body, while proxy and
-// concurrency inputs are ignored by this sequential platform-test fixture.
-func (f *nativeProviderTestTransport) Do(req *http.Request, _ string, id int64, _ int) (*http.Response, error) {
-	f.requests = append(f.requests, req)
-	f.ids = append(f.ids, id)
-	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(f.body))}, nil
-}
-
-// DoWithTLS delegates the configured platform test exchange while ignoring TLS
-// profile.
-func (f *nativeProviderTestTransport) DoWithTLS(req *http.Request, proxy string, id int64, concurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
-	return f.Do(req, proxy, id, concurrency)
-}
 
 // TestNativeProviderTestAssembly runs OpenAI, Gemini, Anthropic, and Kimi tests
 // against stored API-Key providers. It checks construction performs no
@@ -76,7 +47,7 @@ func TestNativeProviderTestAssembly(t *testing.T) {
 	store := providerpostgres.NewProviderStore(f.client, f.db, providerpostgres.ProviderStoreOptions{})
 	transport := &nativeProviderTestTransport{}
 	manager := lifecycle.New()
-	core := NewProviderTestsForTest(store, nil, nil, nil, nil, transport, &config.Config{}, nil, nil, nil, nil, manager, nil, nil)
+	core := NewProviderTestsForTest(store, nil, nil, nil, nil, transport, &config.Config{}, nil, nil, nil, nil, manager, nil, nil, nil)
 	require.Empty(t, transport.requests, "构造不请求供应商")
 	for _, test := range []struct {
 		platform, model, path, body string // platform: tested provider platform; model: requested test model; path: expected upstream path; body: supplied protocol stream
@@ -109,23 +80,6 @@ func TestNativeProviderTestAssembly(t *testing.T) {
 	require.NoError(t, manager.Stop(ctx))
 }
 
-// ForGroup supplies group 59's profile, fails group 61, and rejects output in 62.
-// Other groups inherit catalogue defaults, allowing each test to observe isolated overrides.
-func (r *probeAttributeRepository) ForGroup(_ context.Context, groupID int64) (*routing.ModelAttributeConfig, error) {
-	r.groups = append(r.groups, groupID)
-	if groupID == 61 {
-		return nil, errors.New("profile storage unavailable")
-	}
-	if groupID == 62 {
-		empty := []string{}
-		return &routing.ModelAttributeConfig{Status: "active", Rules: []routing.ModelAttributeRule{{Models: []string{"*"}, Attributes: modelcatalog.Attributes{OutputModalities: &empty}}}}, nil
-	}
-	if groupID == 59 {
-		return r.config, nil
-	}
-	return nil, nil
-}
-
 // TestProviderTestAssemblyUsesGroupAttributes exercises manual and automatic probes for unknown mapped models.
 // API-key and OAuth probes admit the configured image group; absent, rejected,
 // or unreadable output declarations stop before upstream traffic reaches transport.
@@ -138,7 +92,7 @@ func TestProviderTestAssemblyUsesGroupAttributes(t *testing.T) {
 	outputs := []string{"image"}
 	repo := &probeAttributeRepository{config: &routing.ModelAttributeConfig{Status: "active", Rules: []routing.ModelAttributeRule{{Models: []string{"custom-image-final"}, Attributes: modelcatalog.Attributes{OutputModalities: &outputs}}}}}
 	attributes := &routing.ModelAttributeService{Repo: repo, Catalog: routing.ModelAttributeCatalog{View: testkit.OfflineView}}
-	core := provideProviderTests(store, nil, nil, &provider.GrokTokenSource{}, nil, transport, &config.Config{}, nil, nil, nil, nil, manager, nil, attributes)
+	core := provideProviderTests(store, nil, nil, &provider.GrokTokenSource{}, nil, transport, &config.Config{}, nil, nil, nil, nil, manager, nil, attributes, nil)
 	for _, credential := range []struct {
 		platform string // selected platform executor
 		kind     string // provider credential kind
@@ -217,7 +171,7 @@ func TestProviderTestAssemblyMatchesTextAttributeProtocol(t *testing.T) {
 	repo := &probeAttributeRepository{config: &routing.ModelAttributeConfig{Status: "active", Rules: []routing.ModelAttributeRule{{Models: []string{"custom-text-final"}, Attributes: modelcatalog.Attributes{OutputModalities: &outputs}}}}}
 	attributes := &routing.ModelAttributeService{Repo: repo, Catalog: routing.ModelAttributeCatalog{View: testkit.OfflineView}}
 	transport := &nativeProviderTestTransport{}
-	core := provideProviderTests(store, nil, nil, nil, nil, transport, &config.Config{}, nil, nil, nil, nil, manager, nil, attributes)
+	core := provideProviderTests(store, nil, nil, nil, nil, transport, &config.Config{}, nil, nil, nil, nil, manager, nil, attributes, nil)
 	for _, tc := range []struct {
 		name      string                 // selected routing scenario
 		mode      provider.TextRouteMode // configured upstream text mode
@@ -271,7 +225,7 @@ func TestProviderTestAssemblyExecutesGroupProtocolRoutes(t *testing.T) {
 	disabled := false
 	repo := &probeAttributeRepository{config: &routing.ModelAttributeConfig{Status: "active", Rules: []routing.ModelAttributeRule{{Models: []string{"final-model"}, Attributes: modelcatalog.Attributes{OutputModalities: &outputs, Temperature: &disabled, TopP: &disabled}}}}}
 	attributes := &routing.ModelAttributeService{Repo: repo, Catalog: routing.ModelAttributeCatalog{View: testkit.OfflineView}}
-	core := provideProviderTests(store, nil, nil, nil, nil, transport, &config.Config{}, nil, nil, nil, nil, manager, nil, attributes)
+	core := provideProviderTests(store, nil, nil, nil, nil, transport, &config.Config{}, nil, nil, nil, nil, manager, nil, attributes, nil)
 	for _, tc := range []struct {
 		name     string // route scenario name
 		platform string // provider platform identity
@@ -343,5 +297,59 @@ func TestProviderTestAssemblyExecutesGroupProtocolRoutes(t *testing.T) {
 			require.Contains(t, result.ErrorMessage, "MODEL_ATTRIBUTES_UNAVAILABLE")
 			require.Empty(t, transport.requests)
 		})
+	}
+}
+
+// TestQoderAttributeRoutesAcrossPreviewProbeAndGateway loads one saved account and
+// sends its readable alias through the assembled probe and gateway. The signed
+// native payloads must carry the same model key and protocol-scoped input limit
+// shown in the group preview, including requests entering through Responses.
+func TestQoderAttributeRoutesAcrossPreviewProbeAndGateway(t *testing.T) {
+	f := newDatabaseFixture(t)
+	store := providerpostgres.NewProviderStore(f.client, f.db, providerpostgres.ProviderStoreOptions{})
+	credentials := map[string]any{"site": "cn", "uid": "fixture", "machine_id": "fixture-machine", "security_oauth_token": "fixture-token", "organization_id": "fixture-org"}
+	identity := provider.QoderCatalogIdentity(&provider.Record{Platform: "qoder", Type: "cosy", Credentials: credentials})
+	row, err := f.client.Provider.Create().SetName("catalog-route").SetPlatform("qoder").SetType("cosy").SetCredentials(credentials).SetExtra(map[string]any{
+		provider.QoderCatalogExtraKey: map[string]any{"identity": identity, "version": "publication", "fetched_at": time.Now(), "models": []map[string]any{{"key": "native", "name": "Account Model", "alias": "public-name", "enabled": true, "input_limit": 1000000, "context_windows": []int{200000, 1000000}}}},
+	}).Save(t.Context())
+	require.NoError(t, err)
+	record, err := store.GetByID(t.Context(), row.ID)
+	require.NoError(t, err)
+	rule := routing.ModelAttributeRule{Models: []string{"native"}, Match: &routing.ModelAttributeMatch{ClientProtocol: "openai_responses", UpstreamProtocol: "qoder_chat"}, Attributes: modelcatalog.Attributes{InputLimit: new(128000)}}
+	profile := &routing.ModelAttributeConfig{Status: "active", Rules: []routing.ModelAttributeRule{rule}}
+	attrs := &routing.ModelAttributeService{Repo: &probeAttributeRepository{config: profile}, Catalog: routing.ModelAttributeCatalog{View: testkit.OfflineView}}
+	const groupID = 59
+	ctx := requeststate.WithGroup(t.Context(), &routing.Group{ID: groupID})
+	target := record.ModelAttributeRoute("public-name", "openai_responses", "qoder_chat")
+	preview, err := attrs.Preview(ctx, groupID, []modelrules.Target{target}, profile)
+	require.NoError(t, err)
+	require.Len(t, preview, 1)
+	require.Equal(t, new(128000), preview[0].Attributes.InputLimit)
+	transport := &nativeProviderTestTransport{body: "data: " + `{"body":"{\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}"}` + "\n\ndata: [DONE]\n\n"}
+	manager := lifecycle.New()
+	t.Cleanup(func() { require.NoError(t, manager.Stop(context.Background())) })
+	probes := provideProviderTests(store, nil, nil, nil, nil, transport, &config.Config{}, nil, nil, nil, nil, manager, nil, attrs, nil)
+	recorder := httptest.NewRecorder()
+	err = probes.Test(ctx, provider.TestRequest{ProviderID: row.ID, GroupID: groupID, Model: "public-name", Prompt: "test", ProtocolRoute: provider.TestProtocolRoute{ClientProtocol: protocol.ProtocolOpenAIResponses, UpstreamProtocol: protocol.ProtocolQoderChat}}, providerhttp.NewTestEventSink(recorder))
+	require.NoError(t, err, recorder.Body.String())
+	tokens := provideradapter.NewQoderTokenProvider(qoder.SessionBuilder{})
+	tokens.SetHTTPUpstream(transport, nil)
+	t.Cleanup(func() { require.NoError(t, tokens.StopContext(context.Background())) })
+	runtime := gatewayprovider.NewQoderRuntime(gatewayprovider.QoderRuntimeOptions{Attributes: attrs, Transport: transport, Tokens: tokens})
+	body, err := json.Marshal(map[string]any{"model": "public-name", "input": "test"})
+	require.NoError(t, err)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
+	_, err = (&gatewayhttp.UnifiedTextExecutor{Qoder: runtime}).Responses(ctx, c, &gatewayprovider.ExecutionProvider{Record: *record}, body)
+	require.NoError(t, err)
+	require.Len(t, transport.requests, 2)
+	for _, request := range transport.requests {
+		raw, err := io.ReadAll(request.Body)
+		require.NoError(t, err)
+		payload, err := qoder.Decode(string(raw))
+		require.NoError(t, err)
+		require.Equal(t, preview[0].Target.Model, gjson.GetBytes(payload, "model_config.key").String())
+		require.EqualValues(t, *preview[0].Attributes.InputLimit, gjson.GetBytes(payload, "model_config.max_input_tokens").Int())
+		require.EqualValues(t, *preview[0].Attributes.InputLimit, gjson.GetBytes(payload, "parameters.context_length").Int())
 	}
 }

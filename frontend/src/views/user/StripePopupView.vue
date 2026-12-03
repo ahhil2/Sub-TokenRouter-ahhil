@@ -56,7 +56,6 @@
 </template>
 
 <script setup lang="ts">
-import { getLocale } from '@/i18n'
 import { vContentReveal } from '@/directives/contentReveal'
 import Icon from '@/components/icons/Icon.vue'
 
@@ -65,7 +64,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { extractI18nErrorMessage } from '@/utils/apiError'
 import { isMobileDevice } from '@/utils/device'
-import { buildApiUrl } from '@/api/client'
+import { getPopupOrderStatus } from '@/api/payment'
 
 /**
  * StripePopupView.vue initializes a wallet checkout after a same-origin opener supplies
@@ -278,19 +277,7 @@ async function pollOrderStatus() {
   if (pollInFlight) return
   pollInFlight = true
   try {
-    // The popup reads auth_token when polling because its direct order fetch needs the same
-    // authenticated context as the opener.
-    const token = localStorage.getItem('auth_token') || ''
-    const res = await fetch(buildApiUrl(`/payment/orders/${orderId}`), {
-      headers: {
-        'Accept-Language': getLocale(),
-        ...(token ? { Authorization: 'Bearer ' + token } : {}),
-      },
-      credentials: 'include',
-    })
-    if (!res.ok) return
-    const data = await res.json()
-    const status = data?.data?.status
+    const status = await getPopupOrderStatus(orderId)
     if (status === 'PROCESSING') {
       hint.value = t('payment.result.processing')
       startPolling(PROCESSING_POLL_INTERVAL_MS)

@@ -1,7 +1,8 @@
-import { defineComponent, nextTick, reactive } from 'vue'
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { defineComponent, nextTick, reactive, ref } from 'vue'
+import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ModelMarketplaceView from '../ModelMarketplaceView.vue'
+import * as marketplaceCatalog from '@/utils/marketplaceCatalog'
 import { modelIconData } from '@/utils/modelIconData'
 import type { MarketplaceGroup, MarketplaceModelPricing } from '@/api/marketplace.types'
 
@@ -22,6 +23,14 @@ const copyToClipboard = vi.hoisted(() => vi.fn())
 vi.mock('@/api/marketplace', () => ({
   getAvailableMarketplaceModels,
   getMarketplaceModels,
+}))
+
+// routeState is the current route; tests set its `q` query before mounting the page.
+const routeState = reactive({ path: '/models', query: {} as Record<string, string> })
+
+vi.mock('vue-router', async () => ({
+  ...(await vi.importActual<typeof import('vue-router')>('vue-router')),
+  useRoute: () => routeState,
 }))
 
 vi.mock('@/composables/useClipboard', () => ({
@@ -59,19 +68,28 @@ vi.mock('@/composables/useTheme', () => ({
   useTheme: () => ({ isDark: { value: true }, toggleTheme: vi.fn() }),
 }))
 
+// balanceUnitState exposes a mutable unit ref so individual tests can verify
+// formatted currency labels while sharing the default Chinese unit across suites.
+const balanceUnitState = ref('点')
+
 vi.mock('@/composables/useBalanceDisplay', () => ({
   // useBalanceDisplay fixes the unit name so price assertions remain deterministic.
   useBalanceDisplay: () => ({
-    balanceUnitName: { value: '点' },
+    balanceUnitName: balanceUnitState,
   }),
 }))
+
+// localeState exposes a reactive locale ref so computed search and pricing caches
+// track language changes without a separate manual generation counter.
+const localeState = ref('zh-CN')
 
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
   return {
     ...actual,
-    // useI18n provides observable translation arguments for group pricing labels.
+    // useI18n provides observable translation arguments and reactive locale state.
     useI18n: () => ({
+      locale: localeState,
       // t exposes multiplier and discount arguments for the three pricing messages.
       // Omitted parameters produce empty interpolation text for those keys, while
       // every other key is returned unchanged for assertions.
@@ -93,39 +111,6 @@ vi.mock('vue-i18n', async () => {
       },
     }),
   }
-})
-
-// SelectStub renders each option as an actionable button and emits both selected
-// value events expected by the marketplace filters, retaining original option values.
-const SelectStub = defineComponent({
-  name: 'TokenSelectStub',
-  props: {
-    // Current selected option value.
-    modelValue: {
-      type: [String, Number, Boolean, null],
-      default: null,
-    },
-    // Available option records with labels and values; omission produces no selectable buttons.
-    options: {
-      type: Array,
-      default: () => [],
-    },
-  },
-  // Selection publishes the model value, then the change event with its option record.
-  emits: ['update:modelValue', 'change'],
-  template: `
-    <div class="select-stub">
-      <button
-        v-for="option in options"
-        :key="String(option.value)"
-        type="button"
-        :data-testid="'select-option-' + String(option.value)"
-        @click="$emit('update:modelValue', option.value); $emit('change', option.value, option)"
-      >
-        {{ option.label }}
-      </button>
-    </div>
-  `,
 })
 
 // SearchInputStub forwards native input text immediately through the model event
@@ -233,6 +218,19 @@ function marketplaceModel(
   }
 }
 
+// chooseFilterOption opens the toolbar filter panel when it is closed and clicks the
+// option row with the given value inside the named field. The marketplace panel has three
+// fields, so every field is expanded and no heading needs a click.
+async function chooseFilterOption(wrapper: VueWrapper, fieldLabel: string, value: string) {
+  const trigger = wrapper.get('button[aria-label="common.filter"]')
+  if (trigger.attributes('aria-expanded') !== 'true') await trigger.trigger('click')
+  const field = wrapper
+    .findAll('section')
+    .find((section) => section.get('button').text() === fieldLabel)
+  expect(field).toBeDefined()
+  await field!.get(`[role="option"][data-value="${value}"]`).trigger('click')
+}
+
 // mountMarketplace mounts the real catalog page with inert layout collaborators.
 // Filter substitutes retain user events, while model cards remain real components.
 // The helper drains pending promises before returning the wrapper to its caller.
@@ -247,7 +245,6 @@ async function mountMarketplace() {
         LocaleSwitcher: { template: '<span />' },
         GroupCapacityBadge: { template: '<span data-testid="group-capacity" />' },
         SearchInput: SearchInputStub,
-        Select: SelectStub,
       },
     },
   })
@@ -267,6 +264,9 @@ function visibleTooltips() {
 describe('ModelMarketplaceView', () => {
   beforeEach(() => {
     localStorage.clear()
+    balanceUnitState.value = '点'
+    localeState.value = 'zh-CN'
+    routeState.query = {}
     authState.isAuthenticated = true
     authState.user = { id: 7 }
     getAvailableMarketplaceModels.mockReset()
@@ -320,7 +320,7 @@ describe('ModelMarketplaceView', () => {
       '0.2500 点 marketplace.perRequest',
     )
 
-    await wrapper.get('[data-testid="select-option-per_request"]').trigger('click')
+    await wrapper.get('[role="option"][data-value="per_request"]').trigger('click')
     expect(wrapper.findAll('article').map((card) => card.get('h3').text())).toEqual([
       'Paid Video',
       'Free Video',
@@ -328,7 +328,7 @@ describe('ModelMarketplaceView', () => {
     const requestSidebarOption = wrapper.get('[data-pricing-mode="per_request"]')
     expect(requestSidebarOption.attributes('aria-pressed')).toBe('true')
 
-    await wrapper.get('[data-testid="select-option-unpriced"]').trigger('click')
+    await wrapper.get('[role="option"][data-value="unpriced"]').trigger('click')
     expect(wrapper.findAll('article').map((card) => card.get('h3').text())).toEqual([
       'Missing Video',
     ])
@@ -340,9 +340,59 @@ describe('ModelMarketplaceView', () => {
       'Free Video',
     ])
 
-    await wrapper.get('[data-testid="select-option-token"]').trigger('click')
+    await wrapper.get('[role="option"][data-value="token"]').trigger('click')
     expect(wrapper.findAll('article').map((card) => card.get('h3').text())).toEqual(['Text Model'])
     wrapper.unmount()
+  })
+
+  // The global search palette opens the page with q set to a model ID. The page applies it
+  // as the search text, scrolls to that model's first card, and highlights every group's
+  // copy of the model, while other models are filtered out. Re-triggering q while cards
+  // are already flashing batches class removal with a single forced reflow instead of
+  // reading offsetWidth per card.
+  it('applies the q query and highlights the requested model without per-card reflow thrashing', async () => {
+    const scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+    let offsetWidthReads = 0
+    const originalOffsetWidth = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'offsetWidth',
+    )
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+      configurable: true,
+      get() {
+        offsetWidthReads++
+        return 240
+      },
+    })
+
+    try {
+      routeState.query = { q: 'gpt-5.5' }
+      const wrapper = await mountMarketplace()
+
+      expect(
+        (wrapper.get('[data-testid="marketplace-search"]').element as HTMLInputElement).value,
+      ).toBe('gpt-5.5')
+      const cards = wrapper.findAll('[data-model-id="gpt-5.5"]')
+      expect(cards).toHaveLength(4)
+      expect(cards.every((card) => card.classes('marketplace-card-flash'))).toBe(true)
+      expect(offsetWidthReads).toBe(0)
+      expect(scrollIntoView).toHaveBeenCalledOnce()
+      expect(wrapper.find('[data-model-id="legacy-unpriced"]').exists()).toBe(false)
+
+      routeState.query = { q: ' ' }
+      await nextTick()
+      routeState.query = { q: 'gpt-5.5' }
+      await flushPromises()
+      await nextTick()
+
+      expect(offsetWidthReads).toBe(1)
+      expect(cards.every((card) => card.classes('marketplace-card-flash'))).toBe(true)
+    } finally {
+      if (originalOffsetWidth) {
+        Object.defineProperty(HTMLElement.prototype, 'offsetWidth', originalOffsetWidth)
+      }
+    }
   })
 
   // Guest browsing stays on the public endpoint even though personal browsing exists.
@@ -384,7 +434,7 @@ describe('ModelMarketplaceView', () => {
     expect(wrapper.findAll('[data-testid="marketplace-group-section"]')).toHaveLength(1)
     expect(wrapper.get('[data-testid="group-exclusive-tag"]').text()).toBe('marketplace.exclusive')
     await wrapper.get('[data-testid="marketplace-search"]').setValue('')
-    await wrapper.get('[data-testid="select-option-2"]').trigger('click')
+    await chooseFilterOption(wrapper, 'marketplace.filterGroup', '2')
     expect(wrapper.findAll('[data-testid="marketplace-group-section"]')).toHaveLength(1)
     expect(wrapper.get('[data-testid="group-exclusive-tag"]').exists()).toBe(true)
   })
@@ -426,7 +476,7 @@ describe('ModelMarketplaceView', () => {
       { ...marketplaceFixture()[0], is_exclusive: true },
     ])
     const wrapper = await mountMarketplace()
-    await wrapper.get('[data-testid="select-option-1"]').trigger('click')
+    await chooseFilterOption(wrapper, 'marketplace.filterGroup', '1')
     let resolveNew!: (groups: MarketplaceGroup[]) => void
     getAvailableMarketplaceModels.mockImplementationOnce(
       () =>
@@ -636,7 +686,7 @@ describe('ModelMarketplaceView', () => {
     expect(card.text()).toContain('0.0324')
     expect(card.text()).toContain('marketplace.perSecond')
     expect(card.text()).not.toContain('marketplace.perImage')
-    expect(wrapper.get('[data-testid="select-option-video"]').exists()).toBe(true)
+    expect(wrapper.get('[role="option"][data-value="video"]').exists()).toBe(true)
   })
 
   // An authorized group includes a model with independent prices and a group multiplier.
@@ -689,8 +739,8 @@ describe('ModelMarketplaceView', () => {
       'true',
     )
     expect(wrapper.get('[data-testid="marketplace-group-section"]').text()).toContain('Claude')
-    expect(wrapper.find('[data-testid="select-option-1"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="select-option-2"]').exists()).toBe(true)
+    expect(wrapper.find('[role="option"][data-value="1"]').exists()).toBe(false)
+    expect(wrapper.find('[role="option"][data-value="2"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -710,7 +760,7 @@ describe('ModelMarketplaceView', () => {
       wrapper.get('[data-testid="marketplace-group-section"]').findAll('article'),
     ).toHaveLength(1)
 
-    await wrapper.get('[data-testid="select-option-token"]').trigger('click')
+    await wrapper.get('[role="option"][data-value="token"]').trigger('click')
     expect(sidebar.get('[data-pricing-mode="token"]').attributes('aria-pressed')).toBe('true')
     expect(wrapper.text()).toContain('marketplace.emptyTitle')
     expect(sidebar.exists()).toBe(true)
@@ -1080,6 +1130,159 @@ describe('ModelMarketplaceView', () => {
       'false',
     )
   })
+
+  // Typing into the search input updates results immediately on each keystroke while
+  // reusing precomputed lowercase index terms and keeping collapsed pricing panels
+  // unmounted across visible cards.
+  it('filters immediately per keystroke using prebuilt search terms and keeps collapsed pricing unmounted', async () => {
+    const fixture = marketplaceFixture()
+    fixture[0].models.push({
+      ...marketplaceModel('claude-4-sonnet', 'Claude 4 Sonnet', tokenPricing),
+      attributes: { search_terms: ['Anthropic Flagship'] },
+    })
+    getAvailableMarketplaceModels.mockResolvedValueOnce(fixture)
+
+    const wrapper = await mountMarketplace()
+    expect(wrapper.findAll('[data-testid="pricing-rows"]')).toHaveLength(0)
+
+    const searchInput = wrapper.get('[data-testid="marketplace-search"]')
+    const toLowerCaseSpy = vi.spyOn(String.prototype, 'toLowerCase')
+    toLowerCaseSpy.mockClear()
+
+    await searchInput.setValue('Flagship')
+    const normalizedDuringKeystroke = new Set(toLowerCaseSpy.mock.instances.map(String))
+    toLowerCaseSpy.mockRestore()
+
+    expect(normalizedDuringKeystroke.has('Flagship')).toBe(true)
+    for (const catalogText of [
+      'Plus',
+      'OpenAI',
+      'gpt-5.5',
+      'GPT 5.5',
+      'claude-4-sonnet',
+      'Claude 4 Sonnet',
+      'Anthropic Flagship',
+    ]) {
+      expect(normalizedDuringKeystroke.has(catalogText)).toBe(false)
+    }
+    expect(wrapper.findAll('[data-model-id="claude-4-sonnet"]')).toHaveLength(1)
+    expect(wrapper.findAll('[data-model-id="gpt-5.5"]')).toHaveLength(0)
+  })
+
+  // Switching the interface language updates locale.value and dispatches locale-changed
+  // while the filter dropdown remains mounted. The catalog index must rebuild at most once
+  // for the existing catalog while awaiting the replacement response, then once when the
+  // replacement catalog resolves.
+  it('rebuilds the search index once per catalog and locale state across language switches', async () => {
+    const brandSourceSpy = vi.spyOn(marketplaceCatalog, 'groupBrandSource')
+    try {
+      await mountMarketplace()
+      expect(brandSourceSpy).toHaveBeenCalledTimes(4)
+
+      brandSourceSpy.mockClear()
+      let resolveReload!: (groups: MarketplaceGroup[]) => void
+      getAvailableMarketplaceModels.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveReload = resolve
+          }),
+      )
+
+      localeState.value = 'en-US'
+      window.dispatchEvent(new Event('locale-changed'))
+      await flushPromises()
+      await nextTick()
+
+      expect(brandSourceSpy).toHaveBeenCalledTimes(4)
+
+      resolveReload(marketplaceFixture())
+      await flushPromises()
+      await nextTick()
+
+      expect(brandSourceSpy).toHaveBeenCalledTimes(8)
+    } finally {
+      brandSourceSpy.mockRestore()
+    }
+  })
+
+  // Expanding a priced card in en-US, selecting fast mode, and switching the runtime
+  // default locale to de-DE via languagechange updates both the card summary and the
+  // expanded detail rows in lockstep, preserves the selected tier across collapse and
+  // re-expand, and constructs zero extra Intl.NumberFormat instances during search typing.
+  it('synchronizes card summaries and expanded pricing details on languagechange without per-keystroke formatter construction', async () => {
+    const OriginalNumberFormat = Intl.NumberFormat
+    let activeDefaultLocale = 'en-US'
+    const numberFormatSpy = vi
+      .spyOn(Intl, 'NumberFormat')
+      .mockImplementation(function (locales, options) {
+        return new OriginalNumberFormat(locales ?? activeDefaultLocale, options)
+      })
+
+    try {
+      balanceUnitState.value = 'Credits'
+      getAvailableMarketplaceModels.mockResolvedValueOnce([
+        marketplaceGroup(1, 'Plus', [
+          marketplaceModel('gpt-5.5', 'GPT 5.5', {
+            pricing_mode: 'token',
+            price_status: 'priced',
+            input_price_per_token: 0.0012345,
+            fast_input_price_per_token: 0.0012345,
+            fast_output_price_per_token: 0.0023455,
+          }),
+        ]),
+      ])
+
+      const wrapper = await mountMarketplace()
+      const card = wrapper.get('[data-model-id="gpt-5.5"]')
+      expect(card.get('dl').text()).toContain('1,234.50 Credits')
+
+      await card.get('[data-testid="model-pricing-toggle"]').trigger('click')
+      await nextTick()
+
+      const fastSwitch = card.get('[data-testid="pricing-fast-switch"]')
+      await fastSwitch.findAll('button')[1].trigger('click')
+      await nextTick()
+
+      expect(card.get('[data-testid="pricing-rows"]').text()).toContain('marketplace.fastInput')
+      expect(card.get('[data-testid="pricing-rows"]').text()).toContain('1,234.50 Credits')
+      expect(card.get('[data-testid="pricing-rows"]').text()).toContain('2,345.50 Credits')
+
+      const countBeforeTyping = numberFormatSpy.mock.calls.length
+      const searchInput = wrapper.get('[data-testid="marketplace-search"]')
+      await searchInput.setValue('g')
+      await searchInput.setValue('gp')
+      await searchInput.setValue('gpt')
+      expect(numberFormatSpy.mock.calls.length).toBe(countBeforeTyping)
+
+      activeDefaultLocale = 'de-DE'
+      window.dispatchEvent(new Event('languagechange'))
+      await nextTick()
+
+      const updatedCard = wrapper.get('[data-model-id="gpt-5.5"]')
+      expect(updatedCard.get('dl').text()).toContain('1.234,50 Credits')
+      expect(updatedCard.get('dl').text()).not.toContain('1,234.50 Credits')
+      expect(updatedCard.get('[data-testid="pricing-rows"]').text()).toContain(
+        'marketplace.fastInput',
+      )
+      expect(updatedCard.get('[data-testid="pricing-rows"]').text()).toContain('1.234,50 Credits')
+      expect(updatedCard.get('[data-testid="pricing-rows"]').text()).toContain('2.345,50 Credits')
+      expect(updatedCard.get('[data-testid="pricing-rows"]').text()).not.toContain(
+        '1,234.50 Credits',
+      )
+
+      await updatedCard.get('[data-testid="model-pricing-toggle"]').trigger('click')
+      await nextTick()
+      await updatedCard.get('[data-testid="model-pricing-toggle"]').trigger('click')
+      await nextTick()
+
+      expect(updatedCard.get('[data-testid="pricing-rows"]').text()).toContain(
+        'marketplace.fastInput',
+      )
+      expect(updatedCard.get('[data-testid="pricing-rows"]').text()).toContain('1.234,50 Credits')
+    } finally {
+      numberFormatSpy.mockRestore()
+    }
+  })
 })
 
 // Public model cards display a custom video quote alongside a token-priced model.
@@ -1098,7 +1301,7 @@ it('shows and filters custom video prices', async () => {
   const wrapper = await mountMarketplace()
   expect(wrapper.text()).toContain('768p')
   expect(wrapper.text()).toContain('marketplace.perSecond')
-  await wrapper.get('[data-testid="select-option-video"]').trigger('click')
+  await chooseFilterOption(wrapper, 'marketplace.filterPricingMode', 'video')
   expect(wrapper.text()).toContain('Custom Video')
   expect(wrapper.text()).not.toContain('Text Model')
   wrapper.unmount()

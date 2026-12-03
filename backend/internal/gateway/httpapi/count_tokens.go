@@ -17,6 +17,7 @@ import (
 	textflow "github.com/TokenFlux/TokenRouter/internal/gateway/text"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/server/clientip"
 	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
@@ -138,7 +139,7 @@ func (h *CountTokensHandler) CountTokens(c *gin.Context) {
 		if httpx.AbortCanceledRequest(c, err) {
 			return
 		}
-		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to read request body")
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", RequestBodyReadErrorMessage(err))
 		return
 	}
 
@@ -148,6 +149,11 @@ func (h *CountTokensHandler) CountTokens(c *gin.Context) {
 	}
 
 	h.backend.ObserveRequest(c, "", false)
+	if err := wirejson.ValidateRequestObject(body); err != nil {
+		LogRequestBodyParseFailure(reqLog, body, err)
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", RequestBodyParseErrorMessage(err))
+		return
+	}
 
 	// Apply prompt replacement before parsing so count forwarding and session
 	// hashing receive the same prepared bytes, rather than mixing client and replaced input.

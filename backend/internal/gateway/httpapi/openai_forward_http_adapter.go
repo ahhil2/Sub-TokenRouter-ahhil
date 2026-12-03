@@ -1,18 +1,17 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/TokenFlux/TokenRouter/internal/gateway/compact"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	forward "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
-	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	openaicore "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
@@ -48,25 +47,32 @@ import (
 // ErrorResponse. Client-tool stream wrapping uses any positive configured line
 // limit, independently of Configured. Response ownership and usage snapshots
 // are delegated after the runner observes their corresponding output; body
-// closure and retry ordering stay with RunHTTP.
+// closure and retry ordering stay with RunHTTP. Streaming sinks record provider
+// header ownership at application, independently of earlier codec preparation.
 func (s *OpenAIResponsesExecutor) nativeForwardHTTPOptions(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, input forward.HTTPInput, exchange openai.HTTPExchangeOptions, retryEncrypted func([]byte) ([]byte, bool, error), markLineage func([]byte)) forward.HTTPOptions {
+	imageDriverError := func(status int, body []byte) *openai.OpenAIImagesUpstreamError {
+		if !input.OAuth || !input.ImageMainModelAdapted {
+			return nil
+		}
+		return openai.OpenAIImagesMainModelError(status, body, input.UpstreamModel, input.ImageBillingModel)
+	}
+	sink := NewResponseSink(c)
+	if input.Stream {
+		sink = s.Output.streamSink(c, provider)
+	}
 	return forward.HTTPOptions{
-		Exchange: exchange, Sink: NewResponseSink(c),
+		Exchange: exchange, Sink: sink,
 		StreamOptions: func() openai.StreamOptions {
 			return s.Output.StreamOptions(ctx, c, provider, input.ReasoningEffortValue)
 		},
 		NonStreamOptions: func() openai.NonStreamOptions { return s.Output.NonStreamOptions(ctx, c, provider) },
 		ReadErrorBody:    s.Output.ReadErrorBody,
 		IsAgentIdentity:  func(ctx context.Context) bool { return s.Requests.Identity.UsesAgentIdentity(ctx, provider) },
-		InvalidAgentTask: openai.IsAgentTaskInvalidHTTPResponse,
 		RecoverAgentTask: func(ctx context.Context) error {
 			return s.Requests.Identity.Recover(ctx, provider, provider.View().GetCredential("task_id"))
 		},
 		RedactErrorBody: func(ctx context.Context, body []byte) []byte {
 			return s.Requests.Identity.Redact(ctx, provider, body)
-		},
-		ErrorDetails: func(body []byte) (string, string) {
-			return logredact.SanitizeUpstreamQueries(strings.TrimSpace(upstream.ExtractErrorMessage(body))), upstream.ExtractErrorCode(body)
 		},
 		RetryEncrypted: retryEncrypted, MarkInvalidLineage: markLineage,
 		CompactRetry: func(body []byte, status int, message string, payload []byte, tried bool) ([]byte, string, bool) {
@@ -75,17 +81,14 @@ func (s *OpenAIResponsesExecutor) nativeForwardHTTPOptions(ctx context.Context, 
 		CompactRetryObserved: func(resp *http.Response, payload []byte, message string) {
 			s.Text.Compact.Observe(c, provider, resp, payload, message, false)
 		},
-		CompactSignal: func(err error) (forward.CompactFailure, bool) {
-			signal, ok := compact.AsFailure(err)
-			if !ok {
-				return forward.CompactFailure{}, false
-			}
-			return forward.CompactFailure{Message: signal.Message, Payload: signal.Payload}, true
-		},
 		CompactErrorResponse: func(resp *http.Response, signal forward.CompactFailure) (*http.Response, []byte) {
 			return CompactFallbackErrorResponse(resp, &compact.Failure{Message: signal.Message, Payload: signal.Payload})
 		},
-		ShouldFailover: gatewayprovider.ShouldFailoverOpenAIResponse,
+		ShouldFailover: func(status int, message string, body []byte) bool {
+			// Driver rejection requires a configuration change. Stop recovery before health
+			// policy can classify it as an unavailable image tool or retry another account.
+			return imageDriverError(status, body) == nil && gatewayprovider.ShouldFailoverOpenAIResponse(status, message, body)
+		},
 		HTTPFailover: func(resp *http.Response, payload []byte, message, model string) error {
 			detail := ""
 			if s.Output.Options.LogUpstreamErrorBody {
@@ -110,19 +113,39 @@ func (s *OpenAIResponsesExecutor) nativeForwardHTTPOptions(ctx context.Context, 
 			return (gatewayprovider.OpenAIFailoverPolicy{Health: s.Output.Health}).NewProviderFailure(provider, resp.StatusCode, resp.Header, payload, message, disabled, !disabled && provider.View().IsPoolMode() && (provider.View().IsPoolModeRetryableStatus(resp.StatusCode) || openai.IsOpenAITransientProcessingError(resp.StatusCode, message, payload)))
 		},
 		ErrorResponse: func(resp *http.Response, body []byte, model string) error {
+			if input.OAuth && input.ImageMainModelAdapted {
+				// The runner supplies request bytes here and leaves rejected upstream bytes
+				// in a replay reader. Restore that reader for ordinary error presentation.
+				payload := s.Output.ReadErrorBody(resp)
+				resp.Body = io.NopCloser(bytes.NewReader(payload))
+				if driverErr := imageDriverError(resp.StatusCode, payload); driverErr != nil {
+					SetOpsUpstreamError(c, resp.StatusCode, driverErr.Message, "")
+					status, kind, message, _ := ApplyErrorPassthroughRule(
+						c, provider.Record.Platform, resp.StatusCode, payload,
+						driverErr.StatusCode, driverErr.ErrorType, driverErr.Message,
+					)
+					// Rules control final presentation while the returned failure keeps its
+					// classification. Actual commitment, including heartbeats, determines framing.
+					message = logredact.SanitizeUpstreamQueries(message)
+					MarkResponseCommitted(c)
+					DefaultOpenAIErrorOutput().WriteStreamingErrorWithCode(
+						c, status, kind, driverErr.Code, message, c.Writer.Written(), false,
+					)
+					return driverErr
+				}
+			}
 			_, err := s.Output.ResponseError(ctx, resp, c, provider, body, model)
 			return err
 		},
-		ErrorSchedulingModel: gatewayprovider.ErrorSchedulingModel,
 		WrapResponseBody: func(resp *http.Response) {
-			if mapping, ok := OpenAIResponsesClientToolMapping(c); ok && openai.IsEventStreamResponse(resp.Header) {
+			if toolMap, ok := OpenAIResponsesClientToolMap(c); ok && openai.IsEventStreamResponse(resp.Header) {
 				limit := OpenAIResponseDefaultMaxLineSize
 				if s.Output.Options.MaxLineSize > 0 {
 					limit = s.Output.Options.MaxLineSize
 				}
-				// A request mapping identifies lowered client tools. Restore its SSE
-				// nodes while preserving response-body cleanup through the wrapper's Close.
-				resp.Body = upstream.NewResponsesClientToolStreamBody(resp.Body, mapping, limit)
+				// Restore lowered client-tool SSE events through convert.NewResponsesToolStream
+				// while preserving underlying response-body cleanup through Close.
+				resp.Body = upstream.NewResponsesToolStreamBody(resp.Body, toolMap, limit)
 			}
 		},
 		BindResponseOwner: func(ctx context.Context, id string) { s.Output.BindResponseProvider(ctx, c, provider, id) },
@@ -134,10 +157,6 @@ func (s *OpenAIResponsesExecutor) nativeForwardHTTPOptions(ctx context.Context, 
 		ObserveUpstreamModel: func(model string) { SetOpsUpstreamModel(c, model) },
 		ObservedServiceTier:  func() string { return ObservedUpstreamResponseServiceTier(c) },
 		ResolvedServiceTier:  func(tier *string) *string { return ResolvedOpenAIUpstreamServiceTier(c, tier) },
-		ExtractServiceTier:   requeststate.ExtractOpenAIServiceTierFromBody,
-		Log: func(format string, args ...any) {
-			logging.LegacyPrintf("service.openai_gateway", format, args...)
-		},
 	}
 }
 

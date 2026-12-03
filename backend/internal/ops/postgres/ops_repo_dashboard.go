@@ -17,11 +17,10 @@ import (
 // ops_repo_dashboard.go builds dashboard overviews from raw observations or
 // covered hourly aggregates and raw fragments.
 // Dashboard counts and latency samples are separate observations, so a latency
-// query can time out while counts remain usable. Local deadline expiry,
-// including PostgreSQL query-cancellation errors, produces missing latency
-// values; a timed-out rate query uses whole-window estimates for that rate.
-// Successfully observed rates remain available, including zero. Cancellation of
-// the parent request still rejects the response. Raw statements execute
+// query can exhaust its own budget while the request remains usable. That
+// deadline leaves latency unavailable and can replace nonpositive current or
+// peak rates with whole-window estimates in raw overviews. Caller cancellation
+// and other latency errors still reject the query. Raw statements execute
 // independently and do not provide one shared snapshot.
 //
 // Automatic selection reads covered stable UTC hours with raw fragments around
@@ -40,6 +39,12 @@ import (
 const (
 	opsRawLatencyQueryTimeout = 2 * time.Second         // raw latency child budget
 	opsRawPeakQueryTimeout    = 1500 * time.Millisecond // raw peak child budget
+)
+
+// errOpsRawLatencyTimeout allows both dashboard paths to omit latency when its
+// own budget expires while the parent request is still active.
+var (
+	errOpsRawLatencyTimeout = errors.New("raw dashboard latency query exceeded its budget")
 )
 
 // opsDashboardPartial holds additive counts and approximate latency summaries
@@ -172,16 +177,12 @@ func (r *Store) GetDashboardOverview(ctx context.Context, filter *ops.OpsDashboa
 // and nonnil filter. Usage and error counts execute separately, and
 // zero-or-negative window seconds select one second for average-rate division.
 //
-// Latency and peak queries have child budgets. Local deadline errors and
-// their PostgreSQL cancellation response permit degraded results while the
-// parent remains active; parent cancellation and other errors reject the
-// response. A latency timeout produces absent measurements, and a timed-out
-// rate query can use an estimate: current rates use averages and peaks use the
-// greater of current and average. Successful rates, including zero, remain
-// their observed values even when another measurement times out. Current uses
-// the minute before end independently of start. Ratios divide by success plus
-// SLA errors and round to four decimals, with zero denominators yielding zero
-// and no upper clamp.
+// Latency and peak queries have child budgets. Exhausting the latency budget
+// leaves measurements absent while the parent request is still active. Any
+// rate query timeout replaces that unavailable measurement with its
+// estimate. Successful zero rates remain zero even when latency times out. Current uses the minute before end independently of
+// start. Ratios divide by success plus SLA errors and round to four decimals,
+// with zero denominators yielding zero and no upper clamp.
 func (r *Store) getDashboardOverviewRaw(ctx context.Context, filter *ops.OpsDashboardFilter) (*ops.OpsDashboardOverview, error) {
 	start := filter.StartTime.UTC()
 	end := filter.EndTime.UTC()
@@ -191,19 +192,13 @@ func (r *Store) getDashboardOverviewRaw(ctx context.Context, filter *ops.OpsDash
 		return nil, err
 	}
 
-	// Use a child latency budget and release it after querying. Recognized
-	// deadline failure leaves counts available, while missing measurements remain
-	// absent for consumers.
-	latencyCtx, cancelLatency := context.WithTimeout(ctx, opsRawLatencyQueryTimeout)
-	duration, ttft, _, err := r.queryUsageLatency(latencyCtx, filter, start, end)
-	cancelLatency()
+	duration, ttft, _, err := r.queryUsageLatency(ctx, filter, start, end)
 	if err != nil {
-		if isQueryTimeoutErr(ctx, latencyCtx, err) {
-			duration = ops.OpsPercentiles{}
-			ttft = ops.OpsPercentiles{}
-		} else {
+		if err != errOpsRawLatencyTimeout {
 			return nil, err
 		}
+		// Keep counts and continue building the overview. The missing measurements
+		// stay empty, and the rate calculations can use the existing estimates.
 	}
 
 	errorTotal, businessLimited, errorCountSLA, upstreamExcl, upstream429, upstream529, err := r.queryErrorCounts(ctx, filter, start, end)
@@ -842,7 +837,7 @@ func aggregateHourlyRows(rows []opsHourlyMetricsRow) opsDashboardPartial {
 
 // queryRawPartial combines raw usage counts, latency measurements, and error
 // categories for one segment using separate statements. A usable Store and
-// nonnil filter are required. Recognized latency deadline errors leave counts
+// nonnil filter are required. Exhausting the latency budget leaves counts
 // available while returning absent duration/TTFT measurements and zero
 // TTFT sample weight.
 //
@@ -857,23 +852,11 @@ func (r *Store) queryRawPartial(ctx context.Context, filter *ops.OpsDashboardFil
 		return nil, err
 	}
 
-	// Use a child latency budget and release it after querying. Recognized
-	// deadline failure leaves counts available, while missing measurements remain
-	// absent for consumers.
-	latencyCtx, cancelLatency := context.WithTimeout(ctx, opsRawLatencyQueryTimeout)
-	duration, ttft, ttftSampleCount, err := r.queryUsageLatency(latencyCtx, filter, start, end)
-	cancelLatency()
-	if err != nil {
-		if isQueryTimeoutErr(ctx, latencyCtx, err) {
-			// A recognized latency deadline discards unavailable measurement values and
-			// their TTFT weight. Counts already read remain usable for this
-			// segment's additive totals.
-			duration = ops.OpsPercentiles{}
-			ttft = ops.OpsPercentiles{}
-			ttftSampleCount = 0
-		} else {
-			return nil, err
-		}
+	// A segment that exhausts the latency budget still contributes its counts.
+	// The empty measurements and zero TTFT weight leave other segments' summaries usable.
+	duration, ttft, ttftSampleCount, err := r.queryUsageLatency(ctx, filter, start, end)
+	if err != nil && err != errOpsRawLatencyTimeout {
+		return nil, err
 	}
 
 	errorTotal, businessLimited, errorCountSLA, upstreamExcl, upstream429, upstream529, err := r.queryErrorCounts(ctx, filter, start, end)
@@ -903,7 +886,7 @@ func (r *Store) queryRawPartial(ctx context.Context, filter *ops.OpsDashboardFil
 func (r *Store) rawOpsDataExists(ctx context.Context, filter *ops.OpsDashboardFilter, start, end time.Time) (bool, error) {
 	{
 		join, where, args, _ := buildUsageWhere(filter, start, end, 1)
-		q := `SELECT EXISTS(SELECT 1 FROM usage_logs ul ` + join + ` ` + where + ` LIMIT 1)`
+		q := `SELECT EXISTS(SELECT 1 FROM (SELECT * FROM usage_logs WHERE request_source = 'user') ul ` + join + ` ` + where + ` LIMIT 1)`
 		var exists bool
 		if err := r.db.QueryRowContext(ctx, q, args...).Scan(&exists); err != nil {
 			return false, err
@@ -1046,7 +1029,7 @@ func (r *Store) queryUsageCounts(ctx context.Context, filter *ops.OpsDashboardFi
 SELECT
   COALESCE(COUNT(*), 0) AS success_count,
   COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) AS token_consumed
-FROM usage_logs ul
+FROM (SELECT * FROM usage_logs WHERE request_source = 'user') ul
 ` + join + `
 ` + where
 
@@ -1067,40 +1050,37 @@ FROM usage_logs ul
 // still contributes.
 //
 // Percentiles and means are rounded into newly allocated native-int pointers,
-// preserving absence as nil. Maximum SQL integers narrow unchecked to native
-// int. The returned sample count weights TTFT summaries when combining
-// raw fragments with saved hours; query failure rejects all measurements. The
-// caller owns its cancellation and any optional latency child budget. A
-// materialized sample set evaluates the timing expression once per row; array
-// percentiles compute each metric's four thresholds in one ordered aggregate.
+// preserving absence as nil. The returned sample count weights TTFT summaries
+// when combining raw fragments with saved hours. If the query reaches its own
+// deadline while the parent remains active, errOpsRawLatencyTimeout accompanies
+// empty summaries and a zero sample count. Other query failures are returned
+// to the caller.
 func (r *Store) queryUsageLatency(ctx context.Context, filter *ops.OpsDashboardFilter, start, end time.Time) (duration ops.OpsPercentiles, ttft ops.OpsPercentiles, ttftSampleCount int64, err error) {
 	join, where, args, _ := buildUsageWhere(filter, start, end, 1)
-	// Materialize each derived latency once before ordered aggregates consume it.
-	// PostgreSQL can otherwise repeat the JSON timing expression for every
-	// percentile, average, maximum, and sample count across the selected rows.
+	// Materialize the two measurements after filtering. PostgreSQL can reuse the
+	// computed TTFT across aggregates without decoding the same timing JSON for each one.
 	q := `
-WITH samples AS MATERIALIZED (
-  SELECT ul.duration_ms, ` + usageTTFTSQL("ul") + ` AS ttft_ms
-  FROM usage_logs ul
+WITH latency_samples AS MATERIALIZED (
+  SELECT duration_ms, ` + usageTTFTSQL("ul") + ` AS ttft_ms
+  FROM (SELECT * FROM usage_logs WHERE request_source = 'user') ul
   ` + join + `
   ` + where + `
-), summary AS (
-  SELECT
-    percentile_cont(ARRAY[0.50, 0.90, 0.95, 0.99]) WITHIN GROUP (ORDER BY duration_ms) AS duration_percentiles,
-    AVG(duration_ms) AS duration_avg,
-    MAX(duration_ms) AS duration_max,
-    percentile_cont(ARRAY[0.50, 0.90, 0.95, 0.99]) WITHIN GROUP (ORDER BY ttft_ms) AS ttft_percentiles,
-    AVG(ttft_ms) AS ttft_avg,
-    MAX(ttft_ms) AS ttft_max,
-    COUNT(ttft_ms) AS ttft_sample_count
-  FROM samples
 )
 SELECT
-  duration_percentiles[1], duration_percentiles[2], duration_percentiles[3], duration_percentiles[4],
-  duration_avg, duration_max,
-  ttft_percentiles[1], ttft_percentiles[2], ttft_percentiles[3], ttft_percentiles[4],
-  ttft_avg, ttft_max, ttft_sample_count
-FROM summary`
+  percentile_cont(0.50) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS duration_p50,
+  percentile_cont(0.90) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS duration_p90,
+  percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS duration_p95,
+  percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS duration_p99,
+  AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS duration_avg,
+  MAX(duration_ms) AS duration_max,
+  percentile_cont(0.50) WITHIN GROUP (ORDER BY ttft_ms) FILTER (WHERE ttft_ms IS NOT NULL) AS ttft_p50,
+  percentile_cont(0.90) WITHIN GROUP (ORDER BY ttft_ms) FILTER (WHERE ttft_ms IS NOT NULL) AS ttft_p90,
+  percentile_cont(0.95) WITHIN GROUP (ORDER BY ttft_ms) FILTER (WHERE ttft_ms IS NOT NULL) AS ttft_p95,
+  percentile_cont(0.99) WITHIN GROUP (ORDER BY ttft_ms) FILTER (WHERE ttft_ms IS NOT NULL) AS ttft_p99,
+  AVG(ttft_ms) FILTER (WHERE ttft_ms IS NOT NULL) AS ttft_avg,
+  MAX(ttft_ms) AS ttft_max,
+  COUNT(ttft_ms) AS ttft_sample_count
+FROM latency_samples`
 
 	var dP50, dP90, dP95, dP99 sql.NullFloat64
 	var dAvg sql.NullFloat64
@@ -1109,10 +1089,19 @@ FROM summary`
 	var tAvg sql.NullFloat64
 	var tMax sql.NullInt64
 	var tCount int64
-	if err := r.db.QueryRowContext(ctx, q, args...).Scan(
+	// Reserve the child deadline for latency so later counts and rates can use
+	// the parent context. Release the timer after the query and its error classification.
+	latencyCtx, cancel := context.WithTimeout(ctx, opsRawLatencyQueryTimeout)
+	defer cancel()
+	if err := r.db.QueryRowContext(latencyCtx, q, args...).Scan(
 		&dP50, &dP90, &dP95, &dP99, &dAvg, &dMax,
 		&tP50, &tP90, &tP95, &tP99, &tAvg, &tMax, &tCount,
 	); err != nil {
+		// lib/pq can surface cancellation as SQLSTATE 57014. Check the child's
+		// deadline and the parent's status before treating that code as recoverable.
+		if isQueryTimeoutErr(ctx, latencyCtx, err) {
+			return ops.OpsPercentiles{}, ops.OpsPercentiles{}, 0, errOpsRawLatencyTimeout
+		}
 		return ops.OpsPercentiles{}, ops.OpsPercentiles{}, 0, err
 	}
 
@@ -1199,40 +1188,7 @@ func (r *Store) queryCurrentRates(ctx context.Context, filter *ops.OpsDashboardF
 // rates. The caller supplies any child budget and decides whether a recognized
 // deadline permits a degraded summary.
 func (r *Store) queryPeakRates(ctx context.Context, filter *ops.OpsDashboardFilter, start, end time.Time) (qpsPeak float64, tpsPeak float64, err error) {
-	usageJoin, usageWhere, usageArgs, next := buildUsageWhere(filter, start, end, 1)
-	errorWhere, errorArgs, _ := buildErrorWhere(filter, start, end, next)
-
-	q := `
-WITH usage_buckets AS (
-  SELECT
-    date_trunc('minute', ul.created_at) AS bucket,
-    COUNT(*) AS req_cnt,
-    COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) AS token_cnt
-  FROM usage_logs ul
-  ` + usageJoin + `
-  ` + usageWhere + `
-  GROUP BY 1
-),
-error_buckets AS (
-  SELECT date_trunc('minute', created_at) AS bucket, COUNT(*) AS err_cnt
-  FROM ops_error_logs
-  ` + errorWhere + `
-    AND COALESCE(status_code, 0) >= 400
-  GROUP BY 1
-),
-combined AS (
-  SELECT COALESCE(u.bucket, e.bucket) AS bucket,
-         COALESCE(u.req_cnt, 0) + COALESCE(e.err_cnt, 0) AS total_req,
-         COALESCE(u.token_cnt, 0) AS total_tokens
-  FROM usage_buckets u
-  FULL OUTER JOIN error_buckets e ON u.bucket = e.bucket
-)
-SELECT
-  COALESCE(MAX(total_req), 0) AS max_req_per_min,
-  COALESCE(MAX(total_tokens), 0) AS max_tokens_per_min
-FROM combined`
-
-	args := append(usageArgs, errorArgs...)
+	q, args := buildPeakRatesSQL(filter, start, end)
 
 	var maxReqPerMinute, maxTokensPerMinute sql.NullInt64
 	if err := r.db.QueryRowContext(ctx, q, args...).Scan(&maxReqPerMinute, &maxTokensPerMinute); err != nil {
@@ -1248,6 +1204,48 @@ FROM combined`
 		tpsPeak = roundTo1DP(float64(maxTokensPerMinute.Int64) / 60.0)
 	}
 	return qpsPeak, tpsPeak, nil
+}
+
+// buildPeakRatesSQL constructs the minute-bucketed usage and error peak-rate
+// query and its bound arguments. Filtering usage_logs by user_id IS NOT NULL
+// leverages the validated source-attribution constraint so global windows can
+// satisfy every usage column from idx_usage_logs_ranking_cover.
+func buildPeakRatesSQL(filter *ops.OpsDashboardFilter, start, end time.Time) (string, []any) {
+	usageJoin, usageWhere, usageArgs, next := buildUsageWhere(filter, start, end, 1)
+	errorWhere, errorArgs, _ := buildErrorWhere(filter, start, end, next)
+
+	q := `
+WITH usage_buckets AS (
+  SELECT
+    date_trunc('minute', ul.created_at) AS bucket,
+    COUNT(*) AS req_cnt,
+    COALESCE(SUM(ul.input_tokens + ul.output_tokens + ul.cache_creation_tokens + ul.cache_read_tokens), 0) AS token_cnt
+  FROM usage_logs ul
+  ` + usageJoin + `
+  ` + usageWhere + `
+    AND ul.user_id IS NOT NULL
+  GROUP BY 1
+),
+error_buckets AS (
+  SELECT date_trunc('minute', created_at) AS bucket, COUNT(*) AS err_cnt
+  FROM ops_error_logs
+  ` + errorWhere + `
+    AND status_code >= 400
+  GROUP BY 1
+),
+combined AS (
+  SELECT COALESCE(u.bucket, e.bucket) AS bucket,
+         COALESCE(u.req_cnt, 0) + COALESCE(e.err_cnt, 0) AS total_req,
+         COALESCE(u.token_cnt, 0) AS total_tokens
+  FROM usage_buckets u
+  FULL OUTER JOIN error_buckets e ON u.bucket = e.bucket
+)
+SELECT
+  COALESCE(MAX(total_req), 0) AS max_req_per_min,
+  COALESCE(MAX(total_tokens), 0) AS max_tokens_per_min
+FROM combined`
+
+	return q, append(usageArgs, errorArgs...)
 }
 
 // isQueryTimeoutErr reports whether an optional query exceeded its local

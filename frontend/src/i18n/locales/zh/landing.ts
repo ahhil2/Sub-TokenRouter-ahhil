@@ -4,10 +4,6 @@
 // resolve messages through the root catalog.
 
 export default {
-  batchImageGuide: {
-    title: '图片批量生成',
-    description: '一次提交多条提示词，任务完成后可统一下载图片结果',
-  },
   // Home Page
   home: {
     viewOnGithub: '在 GitHub 上查看',
@@ -65,8 +61,8 @@ export default {
     features: {
       unifiedGateway: '一键接入',
       unifiedGatewayDesc: '获取一个 API 密钥，即可调用所有已接入的 AI 模型，无需分别申请。',
-      multiProvider: '稳定可靠',
-      multiProviderDesc: '智能调度多个上游提供商，自动切换和负载均衡，告别频繁报错。',
+      multiProvider: '多提供商路由',
+      multiProviderDesc: '在多个上游提供商之间调度请求，支持自动切换和负载均衡。',
       balanceQuota: '用多少付多少',
       balanceQuotaDesc: '按实际使用量计费，支持设置配额上限，团队用量一目了然。',
       dataPolicies: '数据策略可控',
@@ -128,8 +124,9 @@ export default {
       modelCount: '模型',
     },
     featured: {
-      byProvider: 'by {provider}',
-      discountOff: '最高优惠{percent}%',
+      byAuthor: '由 {author} 开发',
+      modalities: '输入 / 输出',
+      maxDiscount: '最高优惠',
     },
     stats: {
       todayTokens: '今日总 Token 量',
@@ -140,29 +137,25 @@ export default {
       unavailable: '统计数据暂不可用',
     },
     steps: {
+      title: '开始使用',
       signup: {
         title: '注册账号',
-        description: '登录后即可创建密钥，团队空间和额度配置可以后续再完善。',
+        description: '先注册个人账号，团队可以之后再建。',
       },
-      browse: {
-        title: '选择模型',
-        description: '在模型广场查看已支持模型、服务类型和相对官方价格。',
+      recharge: {
+        title: '充值余额',
+        description: '在控制台充值，调用模型时按用量扣费。',
       },
       apiKey: {
-        title: '获取 API Key',
-        description:
-          '支持 OpenAI 兼容、OpenAI Responses 和 Anthropic 格式请求，按实际 Token 用量结算。',
+        title: '创建 API 密钥',
+        description: '在控制台创建密钥，用它发出第一条请求。',
+        docs: '查看 API 文档',
       },
-    },
-    // Call-to-action section
-    cta: {
-      title: '准备好开始了吗？',
-      description: '注册即可获得免费试用额度，体验一站式 AI 服务',
-      button: '免费注册',
     },
     footer: {
       allRightsReserved: '保留所有权利。',
       quickLinks: '快速链接',
+      poweredBy: '基于 {name} 构建',
     },
   },
   // Key Usage Query Page

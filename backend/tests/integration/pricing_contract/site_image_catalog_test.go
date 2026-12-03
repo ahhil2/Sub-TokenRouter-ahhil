@@ -13,6 +13,7 @@ import (
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	catalogprovider "github.com/TokenFlux/TokenRouter/internal/modelcatalog/provider"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	routingtestkit "github.com/TokenFlux/TokenRouter/internal/routing/testkit"
@@ -47,7 +48,7 @@ func TestSiteSupplementAdmitsIndependentImageModel(t *testing.T) {
 		"model_whitelist": []string{"gpt-image-2.5"},
 	}}
 	providers := gatewayprovider.CatalogueProviders([]provider.Record{record})
-	attributes := &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{View: baseline.CapabilityView}}
+	attributes := &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{View: func() modelrules.View { return modelrules.NewView(baseline.Publication()) }}}
 	catalogue := &routing.RequestableCatalogue{
 		Read:     func(context.Context, *int64) ([]routing.CatalogueProvider, error) { return providers, nil },
 		Resolver: routing.RequestableResolver{GroupPolicies: policies, Attributes: attributes},
@@ -56,7 +57,7 @@ func TestSiteSupplementAdmitsIndependentImageModel(t *testing.T) {
 	require.NoError(t, resolved.Err)
 	require.Empty(t, routing.RequestableModelIDs(resolved.Models))
 
-	attributes.Catalog.View = catalog.CapabilityView
+	attributes.Catalog.View = func() modelrules.View { return modelrules.NewView(catalog.Publication()) }
 	resolved = catalogue.ResolveRequestableModels(context.Background(), &groupID, "")
 	require.NoError(t, resolved.Err)
 	require.Equal(t, []string{"gpt-image-2.5"}, routing.RequestableModelIDs(resolved.Models))

@@ -10,10 +10,22 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 )
 
-// public_quote_test.go compares public media quotes with their resolved unit
-// prices and settlement amounts. Fixtures distinguish explicit image dimensions,
-// video defaults, unavailable units, and independent prices so display metadata
-// cannot silently change the user charge.
+// mutableUnversionedPriceSource implements ConfigPrices and GetEffectiveBillingSettings
+// without implementing groupPricingSnapshotSource so tests verify per-call delegation.
+type mutableUnversionedPriceSource struct {
+	card     *ModelPricingEntry      // current configured price card
+	settings pricing.BillingSettings // current group billing settings
+}
+
+// GetEffectiveConfigModelPricing returns the currently configured card pointer.
+func (s *mutableUnversionedPriceSource) GetEffectiveConfigModelPricing(context.Context, int64, string) *ModelPricingEntry {
+	return s.card
+}
+
+// GetEffectiveBillingSettings returns the currently configured group billing settings.
+func (s *mutableUnversionedPriceSource) GetEffectiveBillingSettings(context.Context, int64) pricing.BillingSettings {
+	return s.settings
+}
 
 // TestPublicQuotePreservesExactImagePrices quotes explicit catalog image
 // prices, including zero, with a user multiplier. It checks quote, unit
@@ -404,4 +416,180 @@ func TestConfiguredVideoQuoteKeepsMissingDimensionsUnavailable(t *testing.T) {
 			require.InDelta(t, quote.VideoPrices[resolution]*60, cost.ActualCost, 1e-12)
 		})
 	}
+}
+
+// TestPublicQuoteRestrictsDisallowedServiceTiers quotes catalog and card-backed
+// token models under nil and selective route service-tier filters. Disallowed
+// Fast, Flex, and Ultrafast quotes are omitted while standard prices, calendar
+// adjustments, and settlement resolutions remain intact.
+func TestPublicQuoteRestrictsDisallowedServiceTiers(t *testing.T) {
+	fastFactor := 2.0
+	flexFactor := 0.5
+	ultrafastFactor := 4.0
+	calendarFactor := 1.25
+	catalog := defaultCatalogStub{entries: map[string]*pricing.CatalogModelPricing{
+		"tiered-chat": {
+			Source:              "models.dev",
+			InputCostPerToken:   2e-6,
+			OutputCostPerToken:  8e-6,
+			SupportsServiceTier: true,
+			CatalogRules: pricing.CatalogRules{
+				ServiceTierPrices: []pricing.CatalogServicePrice{
+					{Tier: "", After: "2020-01-01", Zone: "UTC", Factor: &calendarFactor},
+					{Tier: "priority", Factor: &fastFactor},
+					{Tier: "flex", Factor: &flexFactor},
+					{Tier: "ultrafast", Factor: &ultrafastFactor},
+				},
+			},
+		},
+	}}
+	calculator := NewCalculator(catalog, CalculatorOptions{})
+	resolver := NewPriceResolver(nil, calculator, nil, nil)
+	input := PricingInput{Model: "tiered-chat"}
+
+	unrestricted := resolver.PublicQuote(context.Background(), PublicQuoteInput{PricingInput: input, RateMultiplier: 1})
+	require.InDelta(t, 2.5e-6, unrestricted.InputPricePerToken, 1e-12)
+	require.InDelta(t, 5e-6, unrestricted.FastInputPricePerToken, 1e-12)
+	require.NotNil(t, unrestricted.Flex)
+	require.InDelta(t, 1.25e-6, unrestricted.Flex.Input, 1e-12)
+	require.NotNil(t, unrestricted.Ultrafast)
+	require.InDelta(t, 10e-6, unrestricted.Ultrafast.Input, 1e-12)
+
+	none := resolver.PublicQuote(context.Background(), PublicQuoteInput{
+		PricingInput:   input,
+		RateMultiplier: 1,
+		ServiceTiers:   &pricing.ServiceTierSupport{},
+	})
+	require.InDelta(t, 2.5e-6, none.InputPricePerToken, 1e-12)
+	require.Zero(t, none.FastInputPricePerToken)
+	require.Zero(t, none.FastOutputPricePerToken)
+	require.Nil(t, none.Flex)
+	require.Nil(t, none.Ultrafast)
+
+	flexOnly := resolver.PublicQuote(context.Background(), PublicQuoteInput{
+		PricingInput:   input,
+		RateMultiplier: 1,
+		ServiceTiers:   &pricing.ServiceTierSupport{Flex: true},
+	})
+	require.Zero(t, flexOnly.FastInputPricePerToken)
+	require.NotNil(t, flexOnly.Flex)
+	require.InDelta(t, 1.25e-6, flexOnly.Flex.Input, 1e-12)
+	require.Nil(t, flexOnly.Ultrafast)
+
+	// Card-configured Fast and Flex multipliers on interval cards must also be
+	// cleared on a restricted copy without mutating the stored card.
+	groupID := int64(7)
+	stdIn := 3e-6
+	stdOut := 9e-6
+	boundary := 100000
+	cardFast := 3.0
+	cardFlex := 0.4
+	card := &ModelPricingEntry{
+		BillingMode:    pricing.BillingModeToken,
+		InputPrice:     &stdIn,
+		OutputPrice:    &stdOut,
+		FastMultiplier: &cardFast,
+		FlexMultiplier: &cardFlex,
+		Intervals: []pricing.PricingInterval{
+			{MinTokens: 0, MaxTokens: &boundary, InputPrice: &stdIn, OutputPrice: &stdOut},
+			{MinTokens: boundary, InputPrice: &stdIn, OutputPrice: &stdOut},
+		},
+	}
+	cardResolver := NewPriceResolver(mediaPriceCards{card: card}, calculator, nil, nil)
+	cardInput := PricingInput{Model: "tiered-chat", GroupID: &groupID}
+	restrictedCard := cardResolver.PublicQuote(context.Background(), PublicQuoteInput{
+		PricingInput:   cardInput,
+		RateMultiplier: 1,
+		ServiceTiers:   &pricing.ServiceTierSupport{},
+	})
+	require.Empty(t, restrictedCard.ContextIntervals)
+	require.InDelta(t, stdIn, restrictedCard.InputPricePerToken, 1e-12)
+	require.Zero(t, restrictedCard.FastInputPricePerToken)
+	require.Nil(t, restrictedCard.Flex)
+	require.NotNil(t, card.FastMultiplier)
+	require.NotNil(t, card.FlexMultiplier)
+}
+
+// TestGroupPublicQuoterRefreshesUnversionedSettingsPerCall mutates an
+// unversioned price source between two GroupPublicQuoter calls, disabling
+// built-in long-context pricing while raising the base input rate. It verifies
+// the second quote observes updated BillingSettings rather than frozen settings.
+func TestGroupPublicQuoterRefreshesUnversionedSettingsPerCall(t *testing.T) {
+	groupID := int64(9)
+	catalog := defaultCatalogStub{entries: map[string]*pricing.CatalogModelPricing{
+		"claude-sonnet-test": {
+			InputCostPerToken:               3e-6,
+			OutputCostPerToken:              15e-6,
+			LongContextInputTokenThreshold:  200000,
+			LongContextInputCostMultiplier:  2,
+			LongContextOutputCostMultiplier: 2,
+		},
+	}}
+	source := &mutableUnversionedPriceSource{
+		settings: pricing.BillingSettings{LongContextPricingEnabled: true},
+	}
+	resolver := NewPriceResolver(source, NewCalculator(catalog, CalculatorOptions{}), nil, nil)
+	quoter := resolver.GroupPublicQuoter(context.Background(), groupID)
+
+	first := quoter(context.Background(), PublicQuoteInput{
+		PricingInput:   PricingInput{Model: "claude-sonnet-test", GroupID: &groupID},
+		RateMultiplier: 1,
+	})
+	require.Len(t, first.ContextIntervals, 2)
+	require.InDelta(t, 3e-6, first.ContextIntervals[0].InputPricePerToken, 1e-12)
+	require.InDelta(t, 6e-6, first.ContextIntervals[1].InputPricePerToken, 1e-12)
+
+	v2In := 5e-6
+	v2Out := 15e-6
+	source.settings = pricing.BillingSettings{LongContextPricingEnabled: false}
+	source.card = &ModelPricingEntry{
+		BillingMode: pricing.BillingModeToken,
+		InputPrice:  &v2In,
+		OutputPrice: &v2Out,
+	}
+
+	second := quoter(context.Background(), PublicQuoteInput{
+		PricingInput:   PricingInput{Model: "claude-sonnet-test", GroupID: &groupID},
+		RateMultiplier: 1,
+	})
+	require.Empty(t, second.ContextIntervals)
+	require.InDelta(t, v2In, second.InputPricePerToken, 1e-12)
+}
+
+// TestPublicQuoteFreeFastWithDatedTiers quotes a group whose Fast surcharge is
+// waived while dated catalog prices also expose Flex and Ultrafast. It checks
+// the customer quote, tier filtering, and a later paid quote from shared data.
+func TestPublicQuoteFreeFastWithDatedTiers(t *testing.T) {
+	fast, flex, ultra, calendar := 2.0, 0.5, 4.0, 1.25
+	calculator := NewCalculator(defaultCatalogStub{entries: map[string]*pricing.CatalogModelPricing{
+		"tiered-chat": {
+			InputCostPerToken: 2e-6, OutputCostPerToken: 8e-6, SupportsServiceTier: true,
+			CatalogRules: pricing.CatalogRules{ServiceTierPrices: []pricing.CatalogServicePrice{
+				{After: "2020-01-01", Zone: "UTC", Factor: &calendar},
+				{Tier: "priority", After: "2020-01-01", Factor: &fast},
+				{Tier: "flex", Factor: &flex},
+				{Tier: "ultrafast", Factor: &ultra},
+			}},
+		},
+	}}, CalculatorOptions{})
+	resolver := NewPriceResolver(nil, calculator, nil, nil)
+	input := PublicQuoteInput{
+		PricingInput: PricingInput{Model: "tiered-chat"}, RateMultiplier: 1,
+		FreeFastApplicable: true, BillingSettings: &pricing.BillingSettings{FreeOpenAIFast: true, LongContextPricingEnabled: true},
+	}
+	quote := resolver.PublicQuote(context.Background(), input)
+	require.InDelta(t, 2.5e-6, quote.InputPricePerToken, 1e-12)
+	require.InDelta(t, quote.InputPricePerToken, quote.FastInputPricePerToken, 1e-12)
+	require.InDelta(t, quote.OutputPricePerToken, quote.FastOutputPricePerToken, 1e-12)
+	require.NotNil(t, quote.Flex)
+	require.InDelta(t, 1.25e-6, quote.Flex.Input, 1e-12)
+	require.NotNil(t, quote.Ultrafast)
+	require.InDelta(t, 10e-6, quote.Ultrafast.Input, 1e-12)
+	input.ServiceTiers = &pricing.ServiceTierSupport{Flex: true, Ultrafast: true}
+	hidden := resolver.PublicQuote(context.Background(), input)
+	require.Zero(t, hidden.FastInputPricePerToken)
+	input.ServiceTiers = nil
+	input.FreeFastApplicable = false
+	paid := resolver.PublicQuote(context.Background(), input)
+	require.InDelta(t, 5e-6, paid.FastInputPricePerToken, 1e-12)
 }

@@ -152,7 +152,7 @@ SELECT
   percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_ms) AS p99,
   AVG(duration_ms) AS avg_ms,
   MAX(duration_ms) AS max_ms
-FROM usage_logs
+FROM (SELECT * FROM usage_logs WHERE request_source = 'user') usage_logs
 WHERE created_at >= $1 AND created_at < $2
   AND duration_ms IS NOT NULL`
 
@@ -187,7 +187,7 @@ SELECT
   percentile_cont(0.99) WITHIN GROUP (ORDER BY ` + usageTTFTSQL("") + `) AS p99,
   AVG(` + usageTTFTSQL("") + `) AS avg_ms,
   MAX(` + usageTTFTSQL("") + `) AS max_ms
-FROM usage_logs
+FROM (SELECT * FROM usage_logs WHERE request_source = 'user') usage_logs
 WHERE created_at >= $1 AND created_at < $2
   AND ` + usageTTFTSQL("") + ` IS NOT NULL`
 
@@ -225,7 +225,7 @@ func (c *MetricsQueries) QueryUsageCounts(ctx context.Context, start, end time.T
 SELECT
   COALESCE(COUNT(*), 0) AS success_count,
   COALESCE(SUM(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens), 0) AS token_consumed
-FROM usage_logs
+FROM (SELECT * FROM usage_logs WHERE request_source = 'user') usage_logs
 WHERE created_at >= $1 AND created_at < $2`
 
 	var tokens sql.NullInt64
@@ -261,19 +261,15 @@ func usageTTFTSQL(alias string) string {
 	return usageTTFTWithOffsetsSQL(column+"->>'upstream_stream'", start, end)
 }
 
-// usageTPSSQL derives the nullable average output rate for persisted usage rows,
-// matching usage.UsageLog.TPS after database loading. Alias is a code-owned table
-// alias. Complete usage, successful completion and a positive upstream duration
-// qualify both streaming and buffered text responses.
+// usageTPSSQL derives average output speed from attempt start to last useful content.
+// Alias is a trusted internal table alias, never user input. Eligibility and rounding
+// match timing.Performance.TPS so model averages use the same estimates as usage DTOs.
 //
-// Media counters and billing categories exclude image and video generations, while
-// the recorded Live category (request_type=5) excludes session-duration usage.
-// Unknown historical categories resolve to text transports in
-// UsageLog.EffectiveRequestType. MediaType is an in-memory compatibility field;
-// database reads identify generated media through the persisted counters and
-// billing_mode.
-// Ineligible rows yield SQL NULL so model averages use the same samples as usage
-// responses, including historical rows with complete timing snapshots.
+// Single-chunk output qualifies when the attempt has a positive observed interval.
+// Missing endpoints, nonstreaming exchanges, incomplete usage or nonpositive output
+// tokens produce SQL NULL, keeping unavailable estimates out of averages rather than
+// counting them as zero speed. First-event and first-output timestamps do not select
+// this interval, so changing the TTFT mode cannot alter throughput.
 func usageTPSSQL(alias string) string {
 	prefix := ""
 	if alias != "" {

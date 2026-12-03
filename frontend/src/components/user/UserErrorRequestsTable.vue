@@ -53,7 +53,11 @@
             class="inline-flex items-center rounded-compact px-2 py-0.5 text-xs font-medium"
             :class="statusClass(row.status_code)"
           >
-            {{ row.status_code || '-' }}
+            {{
+              showsLegacyStreamStatus(row)
+                ? t('usage.errors.fallbackStatus', { status: row.status_code })
+                : row.status_code || '-'
+            }}
           </span>
         </template>
 
@@ -157,6 +161,7 @@ import { formatDateTime } from '@/utils/format'
 import { getConfiguredTablePageSizeOptions } from '@/utils/tablePreferences'
 import {
   mapErrorSortKey,
+  showsLegacyStreamStatus,
   numericRequestTypeKind,
   requestTypeBadgeClass,
   requestTypeLabelKey,

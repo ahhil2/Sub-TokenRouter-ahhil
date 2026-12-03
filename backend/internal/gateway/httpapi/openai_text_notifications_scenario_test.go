@@ -294,8 +294,16 @@ func TestOpenAITextClientNotificationMixedAPIKeyForward(t *testing.T) {
 			require.Equal(t, "/v1/responses", upstream.lastReq.URL.Path)
 			input := gjson.GetBytes(upstream.lastBody, "input").Array()
 			require.Len(t, input, 9)
-			require.JSONEq(t, call, input[1].Raw)
-			require.JSONEq(t, secondCall, input[2].Raw)
+			if test.passthrough {
+				for i, callID := range []string{"call_diagnostic", "call_second"} {
+					require.Equal(t, "diagnostics__ping", input[i+1].Get("name").String())
+					require.Equal(t, callID, input[i+1].Get("call_id").String())
+					require.Equal(t, "{}", input[i+1].Get("arguments").String())
+				}
+			} else {
+				require.JSONEq(t, call, input[1].Raw)
+				require.JSONEq(t, secondCall, input[2].Raw)
+			}
 			require.JSONEq(t, secondResult, input[3].Raw)
 			require.JSONEq(t, result, input[5].Raw)
 			if test.enabled {
@@ -442,7 +450,6 @@ func TestOpenAITextClientNotificationRejectsInvalidToolResults(t *testing.T) {
 		{name: "fabricated call", event: strings.TrimSuffix(codexAutomationNoticeFixture, "}") + `,"call_id":"call_fake"}`, message: "Client tool outputs require tool-call context"},
 		{name: "null call", event: strings.TrimSuffix(codexGoalNoticeFixture, "}") + `,"call_id":null}`, message: "Client tool outputs require a non-empty call_id"},
 		{name: "empty call", event: strings.TrimSuffix(codexGoalNoticeFixture, "}") + `,"call_id":""}`, message: "Client tool outputs require a non-empty call_id"},
-		{name: "unknown event", event: strings.Replace(codexGoalNoticeFixture, "goal_objective", "unknown_event", 1), message: "Client tool outputs require a non-empty call_id"},
 		{name: "page null call", event: strings.TrimSuffix(codexOpenPageFixture, "}") + `,"call_id":null}`, message: "Client tool outputs require a non-empty call_id"},
 		{name: "page fabricated call", event: strings.TrimSuffix(codexSelectedPageFixture, "}") + `,"call_id":"call_fake"}`, message: "Client tool outputs require tool-call context"},
 		{name: "browser tabs null call", event: strings.TrimSuffix(codexBrowserTabsFixture, "}") + `,"call_id":null}`, message: "Client tool outputs require a non-empty call_id"},
@@ -569,31 +576,31 @@ func TestOpenAITextClientNotificationExpansionLimit(t *testing.T) {
 }
 
 // TestOpenAITextClientNotificationDelegationExpansionLimit combines a notice
-// containing literal HTML characters with a valid delegation bootstrap. The
-// second conversion can exceed the first conversion's budget; HTTP admission
-// must reject that body before moderation or execution while accepting its exact size.
+// containing Unicode line separators with a valid delegation bootstrap. The
+// notification conversion sets the largest intermediate size. HTTP admission
+// rejects a smaller budget and accepts that exact size through delegation.
 func TestOpenAITextClientNotificationDelegationExpansionLimit(t *testing.T) {
-	notice := `{"type":"function_call_output","id":"fco_00000000000000000000000000000002","namespace":"agent","name":"goal_objective","output":"` + strings.Repeat("<", 1024) + `","internal_chat_message_metadata_passthrough":{"sequence":9007199254740993}}`
+	notice := `{"type":"function_call_output","id":"fco_00000000000000000000000000000002","namespace":"agent","name":"goal_objective","output":"` + strings.Repeat("\u2028", 1024) + `","internal_chat_message_metadata_passthrough":{"sequence":9007199254740993}}`
 	delegation := `{"type":"function_call_output","namespace":"codex_app","name":"create_thread","output":"<codex_delegation><source_thread_id>thread_fixture</source_thread_id><input>continue</input></codex_delegation>"}`
 	body := `{"model":"gpt-5","input":[` + notice + `,` + delegation + `]}`
-	// A small explicit limit admits the raw and notification-wrapped input,
-	// then exposes HTML escaping performed by the existing delegation conversion.
-	const conversionLimit int64 = 4096
-	normalized, count, err := requeststate.NormalizeCodexClientNotifications([]byte(body), conversionLimit)
+	// The normalization budget admits both stages; the per-case limit below
+	// checks the largest representation before any execution or moderation.
+	const normalizationBudget int64 = 10000
+	normalized, count, err := requeststate.NormalizeCodexClientNotifications([]byte(body), normalizationBudget)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
-	require.Less(t, int64(len(normalized)), conversionLimit)
 	expanded, changed := requeststate.NormalizeCodexDelegationBootstrap(normalized)
 	require.True(t, changed)
-	require.Greater(t, int64(len(expanded)), conversionLimit)
+	conversionLimit := int64(len(normalized))
+	require.LessOrEqual(t, int64(len(expanded)), conversionLimit)
 
 	for _, test := range []struct {
 		name     string // final body budget scenario
 		limit    int64  // configured request byte limit
 		rejected bool   // final body exceeds limit
 	}{
-		{name: "delegation exceeds limit", limit: conversionLimit, rejected: true},
-		{name: "exact final limit", limit: int64(len(expanded))},
+		{name: "notification exceeds limit", limit: conversionLimit - 1, rejected: true},
+		{name: "exact largest intermediate limit", limit: conversionLimit},
 		{name: "default limit", limit: 0},
 		{name: "negative selects default", limit: -1},
 	} {

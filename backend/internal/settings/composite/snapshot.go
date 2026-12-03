@@ -192,6 +192,7 @@ type Snapshot struct {
 	DefaultLocale               string                          `json:"default_locale"`     // default user-facing language code
 	SiteName                    string                          // source site display name
 	SiteLogo                    string                          // site logo reference text
+	SiteShareImage              string                          `json:"site_share_image"` // Saved cover image data URL.
 	SiteSubtitle                string                          // source site subtitle text
 	APIBaseURL                  string                          // displayed gateway API address
 	ContactInfo                 string                          // source administrator contact text
@@ -218,9 +219,13 @@ type Snapshot struct {
 	CreativePromptGroupID       int64                           // prompt routing group identifier
 	CreativePromptModel         string                          // prompt assistance model name
 
-	DefaultConcurrency int     // default registration concurrency allowance
-	DefaultBalance     float64 // default registration balance grant amount
-	TeamEnabled        bool    // team runtime availability switch
+	DefaultConcurrency          int     // default registration concurrency allowance
+	DefaultBalance              float64 // default registration balance grant amount
+	BStatsEnabled               bool    // reporting enablement control
+	BStatsLogErrors             bool    // report failure logging
+	BStatsLogSentData           bool    // outgoing payload logging
+	BStatsLogResponseStatusText bool    // received response logging
+	TeamEnabled                 bool    // team runtime availability switch
 	// CreativeEnabled supplies the runtime access switch. Creative execution also
 	// requires the deployment creative.enabled capability before tasks can be admitted.
 	CreativeEnabled                      bool                                 // Creative Studio runtime access switch

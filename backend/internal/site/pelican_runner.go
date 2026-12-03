@@ -2,11 +2,12 @@ package site
 
 import (
 	"context"
-	"log"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 )
 
 // pelican_runner.go executes claimed drawing tasks and saves their terminal
@@ -50,7 +51,7 @@ func (runner *PelicanRunner) Start(ctx context.Context) error {
 		for {
 			maintenanceCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			if err := runner.service.repo.Maintain(maintenanceCtx); err != nil && ctx.Err() == nil {
-				log.Printf("[Pelican] maintenance: %v", err)
+				logging.LegacyPrintf("service.pelican", "[Pelican] maintenance: %v", err)
 			}
 			cancel()
 			select {
@@ -91,7 +92,7 @@ func (runner *PelicanRunner) work(ctx context.Context) {
 		claim, err := runner.service.repo.Claim(claimCtx)
 		cancel()
 		if err != nil && ctx.Err() == nil {
-			log.Printf("[Pelican] claim: %v", err)
+			logging.LegacyPrintf("service.pelican", "[Pelican] claim: %v", err)
 		}
 		if claim != nil {
 			runner.execute(ctx, *claim)
@@ -160,6 +161,6 @@ func (runner *PelicanRunner) execute(parent context.Context, claim PelicanClaim)
 	saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
 	defer saveCancel()
 	if err := runner.service.repo.Finish(saveCtx, claim, result); err != nil {
-		log.Printf("[Pelican] finish result %d: %v", claim.ResultID, err)
+		logging.LegacyPrintf("service.pelican", "[Pelican] finish result %d: %v", claim.ResultID, err)
 	}
 }

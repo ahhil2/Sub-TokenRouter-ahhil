@@ -2,13 +2,13 @@ import { reactive } from 'vue'
 import type { CustomMenuItem, CustomEndpoint, FooterLinkGroup } from '@/api/settings.types'
 import { originalContent, type LocalizedUpdate } from '@/i18n/content'
 import { getLocale } from '@/i18n'
-import { normalizeProviderSchedulingThresholdsMap } from '@/api/admin/settings'
+import { normalizeProviderSchedulingThresholdsMap } from './settingsFormHelpers'
 import type {
   SystemSettings,
   OpenAIQuotaAutoPauseSettings,
   UsageRankingSortBy,
   CreativeModelSetting,
-} from '@/api/admin/settings'
+} from '@/api/admin/settings.types'
 import type { NotifyEmailEntry } from '@/api/notifications.types'
 import {
   tablePageSizeDefault,
@@ -158,6 +158,8 @@ export function createSettingsForm() {
         'site_name',
         'site_title',
         'site_subtitle',
+        'site_share_title',
+        'site_share_description',
         'contact_info',
         'doc_url',
         'home_content',
@@ -167,6 +169,7 @@ export function createSettingsForm() {
     ) as Record<string, LocalizedUpdate<string>>,
     site_name: 'TokenRouter',
     site_logo: '',
+    site_share_image: '',
     site_subtitle: 'Subscription to API Conversion Platform',
     api_base_url: '',
     contact_info: '',
@@ -372,6 +375,10 @@ export function createSettingsForm() {
     enable_anthropic_cache_ttl_1h_injection: false,
     rewrite_message_cache_control: false,
     enable_client_dateline_normalization: true,
+    bstats_enabled: true,
+    bstats_log_errors: false,
+    bstats_log_sent_data: false,
+    bstats_log_response_status_text: false,
     team_enabled: true,
     creative_enabled: true,
     creative_model_settings: [] as CreativeModelSetting[],

@@ -278,8 +278,9 @@ func TestOpenAIImageBase64Preferred(t *testing.T) {
 func TestCreativeOpenAIOAuthGIF(t *testing.T) {
 	encoded := "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkQBACwAAAAAAQABAAACAkQBADs="
 	target := &Target{OpenAI: &OpenAIOptions{
-		OAuth: true,
-		Token: func(context.Context) (string, error) { return "test-token", nil },
+		OAuth:     true,
+		MainModel: openai.ImagesResponsesMainModel,
+		Token:     func(context.Context) (string, error) { return "test-token", nil },
 		BuildOAuth: func(ctx context.Context, body []byte, token string) (*http.Request, error) {
 			require.Equal(t, "test-token", token)
 			require.Equal(t, openai.ImagesResponsesMainModel, gjson.GetBytes(body, "model").String())

@@ -57,9 +57,37 @@ func (_c *UsageLogCreate) SetNillableImageCacheReadTokens(v *int) *UsageLogCreat
 	return _c
 }
 
+// SetRequestSource sets the "request_source" field.
+func (_c *UsageLogCreate) SetRequestSource(v string) *UsageLogCreate {
+	_c.mutation.SetRequestSource(v)
+	return _c
+}
+
+// SetNillableRequestSource sets the "request_source" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableRequestSource(v *string) *UsageLogCreate {
+	if v != nil {
+		_c.SetRequestSource(*v)
+	}
+	return _c
+}
+
+// SetSystemUsage sets the "system_usage" field.
+func (_c *UsageLogCreate) SetSystemUsage(v map[string]interface{}) *UsageLogCreate {
+	_c.mutation.SetSystemUsage(v)
+	return _c
+}
+
 // SetUserID sets the "user_id" field.
 func (_c *UsageLogCreate) SetUserID(v int64) *UsageLogCreate {
 	_c.mutation.SetUserID(v)
+	return _c
+}
+
+// SetNillableUserID sets the "user_id" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableUserID(v *int64) *UsageLogCreate {
+	if v != nil {
+		_c.SetUserID(*v)
+	}
 	return _c
 }
 
@@ -94,6 +122,14 @@ func (_c *UsageLogCreate) SetNillableTeamID(v *int64) *UsageLogCreate {
 // SetAPIKeyID sets the "api_key_id" field.
 func (_c *UsageLogCreate) SetAPIKeyID(v int64) *UsageLogCreate {
 	_c.mutation.SetAPIKeyID(v)
+	return _c
+}
+
+// SetNillableAPIKeyID sets the "api_key_id" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableAPIKeyID(v *int64) *UsageLogCreate {
+	if v != nil {
+		_c.SetAPIKeyID(*v)
+	}
 	return _c
 }
 
@@ -364,6 +400,46 @@ func (_c *UsageLogCreate) SetNillableCacheCreation1hTokens(v *int) *UsageLogCrea
 	if v != nil {
 		_c.SetCacheCreation1hTokens(*v)
 	}
+	return _c
+}
+
+// SetCacheCreation30mTokens sets the "cache_creation_30m_tokens" field.
+func (_c *UsageLogCreate) SetCacheCreation30mTokens(v int) *UsageLogCreate {
+	_c.mutation.SetCacheCreation30mTokens(v)
+	return _c
+}
+
+// SetNillableCacheCreation30mTokens sets the "cache_creation_30m_tokens" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableCacheCreation30mTokens(v *int) *UsageLogCreate {
+	if v != nil {
+		_c.SetCacheCreation30mTokens(*v)
+	}
+	return _c
+}
+
+// SetCacheCreation12hTokens sets the "cache_creation_12h_tokens" field.
+func (_c *UsageLogCreate) SetCacheCreation12hTokens(v int) *UsageLogCreate {
+	_c.mutation.SetCacheCreation12hTokens(v)
+	return _c
+}
+
+// SetNillableCacheCreation12hTokens sets the "cache_creation_12h_tokens" field if the given value is not nil.
+func (_c *UsageLogCreate) SetNillableCacheCreation12hTokens(v *int) *UsageLogCreate {
+	if v != nil {
+		_c.SetCacheCreation12hTokens(*v)
+	}
+	return _c
+}
+
+// SetCacheWriteAnomaly sets the "cache_write_anomaly" field.
+func (_c *UsageLogCreate) SetCacheWriteAnomaly(v map[string]interface{}) *UsageLogCreate {
+	_c.mutation.SetCacheWriteAnomaly(v)
+	return _c
+}
+
+// SetProtocolConversion sets the "protocol_conversion" field.
+func (_c *UsageLogCreate) SetProtocolConversion(v map[string]interface{}) *UsageLogCreate {
+	_c.mutation.SetProtocolConversion(v)
 	return _c
 }
 
@@ -822,6 +898,10 @@ func (_c *UsageLogCreate) defaults() {
 		v := usagelog.DefaultImageCacheReadTokens
 		_c.mutation.SetImageCacheReadTokens(v)
 	}
+	if _, ok := _c.mutation.RequestSource(); !ok {
+		v := usagelog.DefaultRequestSource
+		_c.mutation.SetRequestSource(v)
+	}
 	if _, ok := _c.mutation.Platform(); !ok {
 		v := usagelog.DefaultPlatform
 		_c.mutation.SetPlatform(v)
@@ -924,11 +1004,13 @@ func (_c *UsageLogCreate) check() error {
 	if _, ok := _c.mutation.ImageCacheReadTokens(); !ok {
 		return &ValidationError{Name: "image_cache_read_tokens", err: errors.New(`ent: missing required field "UsageLog.image_cache_read_tokens"`)}
 	}
-	if _, ok := _c.mutation.UserID(); !ok {
-		return &ValidationError{Name: "user_id", err: errors.New(`ent: missing required field "UsageLog.user_id"`)}
+	if _, ok := _c.mutation.RequestSource(); !ok {
+		return &ValidationError{Name: "request_source", err: errors.New(`ent: missing required field "UsageLog.request_source"`)}
 	}
-	if _, ok := _c.mutation.APIKeyID(); !ok {
-		return &ValidationError{Name: "api_key_id", err: errors.New(`ent: missing required field "UsageLog.api_key_id"`)}
+	if v, ok := _c.mutation.RequestSource(); ok {
+		if err := usagelog.RequestSourceValidator(v); err != nil {
+			return &ValidationError{Name: "request_source", err: fmt.Errorf(`ent: validator failed for field "UsageLog.request_source": %w`, err)}
+		}
 	}
 	if _, ok := _c.mutation.ProviderID(); !ok {
 		return &ValidationError{Name: "provider_id", err: errors.New(`ent: missing required field "UsageLog.provider_id"`)}
@@ -1093,12 +1175,6 @@ func (_c *UsageLogCreate) check() error {
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		return &ValidationError{Name: "created_at", err: errors.New(`ent: missing required field "UsageLog.created_at"`)}
 	}
-	if len(_c.mutation.UserIDs()) == 0 {
-		return &ValidationError{Name: "user", err: errors.New(`ent: missing required edge "UsageLog.user"`)}
-	}
-	if len(_c.mutation.APIKeyIDs()) == 0 {
-		return &ValidationError{Name: "api_key", err: errors.New(`ent: missing required edge "UsageLog.api_key"`)}
-	}
 	if len(_c.mutation.ProviderIDs()) == 0 {
 		return &ValidationError{Name: "provider", err: errors.New(`ent: missing required edge "UsageLog.provider"`)}
 	}
@@ -1137,9 +1213,17 @@ func (_c *UsageLogCreate) createSpec() (*UsageLog, *sqlgraph.CreateSpec) {
 		_spec.SetField(usagelog.FieldImageCacheReadTokens, field.TypeInt, value)
 		_node.ImageCacheReadTokens = value
 	}
+	if value, ok := _c.mutation.RequestSource(); ok {
+		_spec.SetField(usagelog.FieldRequestSource, field.TypeString, value)
+		_node.RequestSource = value
+	}
+	if value, ok := _c.mutation.SystemUsage(); ok {
+		_spec.SetField(usagelog.FieldSystemUsage, field.TypeJSON, value)
+		_node.SystemUsage = value
+	}
 	if value, ok := _c.mutation.BillingUserID(); ok {
 		_spec.SetField(usagelog.FieldBillingUserID, field.TypeInt64, value)
-		_node.BillingUserID = value
+		_node.BillingUserID = &value
 	}
 	if value, ok := _c.mutation.Platform(); ok {
 		_spec.SetField(usagelog.FieldPlatform, field.TypeString, value)
@@ -1212,6 +1296,22 @@ func (_c *UsageLogCreate) createSpec() (*UsageLog, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.CacheCreation1hTokens(); ok {
 		_spec.SetField(usagelog.FieldCacheCreation1hTokens, field.TypeInt, value)
 		_node.CacheCreation1hTokens = value
+	}
+	if value, ok := _c.mutation.CacheCreation30mTokens(); ok {
+		_spec.SetField(usagelog.FieldCacheCreation30mTokens, field.TypeInt, value)
+		_node.CacheCreation30mTokens = &value
+	}
+	if value, ok := _c.mutation.CacheCreation12hTokens(); ok {
+		_spec.SetField(usagelog.FieldCacheCreation12hTokens, field.TypeInt, value)
+		_node.CacheCreation12hTokens = &value
+	}
+	if value, ok := _c.mutation.CacheWriteAnomaly(); ok {
+		_spec.SetField(usagelog.FieldCacheWriteAnomaly, field.TypeJSON, value)
+		_node.CacheWriteAnomaly = value
+	}
+	if value, ok := _c.mutation.ProtocolConversion(); ok {
+		_spec.SetField(usagelog.FieldProtocolConversion, field.TypeJSON, value)
+		_node.ProtocolConversion = value
 	}
 	if value, ok := _c.mutation.InputCost(); ok {
 		_spec.SetField(usagelog.FieldInputCost, field.TypeFloat64, value)
@@ -1343,7 +1443,7 @@ func (_c *UsageLogCreate) createSpec() (*UsageLog, *sqlgraph.CreateSpec) {
 		for _, k := range nodes {
 			edge.Target.Nodes = append(edge.Target.Nodes, k)
 		}
-		_node.UserID = nodes[0]
+		_node.UserID = &nodes[0]
 		_spec.Edges = append(_spec.Edges, edge)
 	}
 	if nodes := _c.mutation.APIKeyIDs(); len(nodes) > 0 {
@@ -1360,7 +1460,7 @@ func (_c *UsageLogCreate) createSpec() (*UsageLog, *sqlgraph.CreateSpec) {
 		for _, k := range nodes {
 			edge.Target.Nodes = append(edge.Target.Nodes, k)
 		}
-		_node.APIKeyID = nodes[0]
+		_node.APIKeyID = &nodes[0]
 		_spec.Edges = append(_spec.Edges, edge)
 	}
 	if nodes := _c.mutation.ProviderIDs(); len(nodes) > 0 {
@@ -1519,6 +1619,36 @@ func (u *UsageLogUpsert) AddImageCacheReadTokens(v int) *UsageLogUpsert {
 	return u
 }
 
+// SetRequestSource sets the "request_source" field.
+func (u *UsageLogUpsert) SetRequestSource(v string) *UsageLogUpsert {
+	u.Set(usagelog.FieldRequestSource, v)
+	return u
+}
+
+// UpdateRequestSource sets the "request_source" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdateRequestSource() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldRequestSource)
+	return u
+}
+
+// SetSystemUsage sets the "system_usage" field.
+func (u *UsageLogUpsert) SetSystemUsage(v map[string]interface{}) *UsageLogUpsert {
+	u.Set(usagelog.FieldSystemUsage, v)
+	return u
+}
+
+// UpdateSystemUsage sets the "system_usage" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdateSystemUsage() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldSystemUsage)
+	return u
+}
+
+// ClearSystemUsage clears the value of the "system_usage" field.
+func (u *UsageLogUpsert) ClearSystemUsage() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldSystemUsage)
+	return u
+}
+
 // SetUserID sets the "user_id" field.
 func (u *UsageLogUpsert) SetUserID(v int64) *UsageLogUpsert {
 	u.Set(usagelog.FieldUserID, v)
@@ -1528,6 +1658,12 @@ func (u *UsageLogUpsert) SetUserID(v int64) *UsageLogUpsert {
 // UpdateUserID sets the "user_id" field to the value that was provided on create.
 func (u *UsageLogUpsert) UpdateUserID() *UsageLogUpsert {
 	u.SetExcluded(usagelog.FieldUserID)
+	return u
+}
+
+// ClearUserID clears the value of the "user_id" field.
+func (u *UsageLogUpsert) ClearUserID() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldUserID)
 	return u
 }
 
@@ -1582,6 +1718,12 @@ func (u *UsageLogUpsert) SetAPIKeyID(v int64) *UsageLogUpsert {
 // UpdateAPIKeyID sets the "api_key_id" field to the value that was provided on create.
 func (u *UsageLogUpsert) UpdateAPIKeyID() *UsageLogUpsert {
 	u.SetExcluded(usagelog.FieldAPIKeyID)
+	return u
+}
+
+// ClearAPIKeyID clears the value of the "api_key_id" field.
+func (u *UsageLogUpsert) ClearAPIKeyID() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldAPIKeyID)
 	return u
 }
 
@@ -1942,6 +2084,90 @@ func (u *UsageLogUpsert) UpdateCacheCreation1hTokens() *UsageLogUpsert {
 // AddCacheCreation1hTokens adds v to the "cache_creation_1h_tokens" field.
 func (u *UsageLogUpsert) AddCacheCreation1hTokens(v int) *UsageLogUpsert {
 	u.Add(usagelog.FieldCacheCreation1hTokens, v)
+	return u
+}
+
+// SetCacheCreation30mTokens sets the "cache_creation_30m_tokens" field.
+func (u *UsageLogUpsert) SetCacheCreation30mTokens(v int) *UsageLogUpsert {
+	u.Set(usagelog.FieldCacheCreation30mTokens, v)
+	return u
+}
+
+// UpdateCacheCreation30mTokens sets the "cache_creation_30m_tokens" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdateCacheCreation30mTokens() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldCacheCreation30mTokens)
+	return u
+}
+
+// AddCacheCreation30mTokens adds v to the "cache_creation_30m_tokens" field.
+func (u *UsageLogUpsert) AddCacheCreation30mTokens(v int) *UsageLogUpsert {
+	u.Add(usagelog.FieldCacheCreation30mTokens, v)
+	return u
+}
+
+// ClearCacheCreation30mTokens clears the value of the "cache_creation_30m_tokens" field.
+func (u *UsageLogUpsert) ClearCacheCreation30mTokens() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldCacheCreation30mTokens)
+	return u
+}
+
+// SetCacheCreation12hTokens sets the "cache_creation_12h_tokens" field.
+func (u *UsageLogUpsert) SetCacheCreation12hTokens(v int) *UsageLogUpsert {
+	u.Set(usagelog.FieldCacheCreation12hTokens, v)
+	return u
+}
+
+// UpdateCacheCreation12hTokens sets the "cache_creation_12h_tokens" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdateCacheCreation12hTokens() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldCacheCreation12hTokens)
+	return u
+}
+
+// AddCacheCreation12hTokens adds v to the "cache_creation_12h_tokens" field.
+func (u *UsageLogUpsert) AddCacheCreation12hTokens(v int) *UsageLogUpsert {
+	u.Add(usagelog.FieldCacheCreation12hTokens, v)
+	return u
+}
+
+// ClearCacheCreation12hTokens clears the value of the "cache_creation_12h_tokens" field.
+func (u *UsageLogUpsert) ClearCacheCreation12hTokens() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldCacheCreation12hTokens)
+	return u
+}
+
+// SetCacheWriteAnomaly sets the "cache_write_anomaly" field.
+func (u *UsageLogUpsert) SetCacheWriteAnomaly(v map[string]interface{}) *UsageLogUpsert {
+	u.Set(usagelog.FieldCacheWriteAnomaly, v)
+	return u
+}
+
+// UpdateCacheWriteAnomaly sets the "cache_write_anomaly" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdateCacheWriteAnomaly() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldCacheWriteAnomaly)
+	return u
+}
+
+// ClearCacheWriteAnomaly clears the value of the "cache_write_anomaly" field.
+func (u *UsageLogUpsert) ClearCacheWriteAnomaly() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldCacheWriteAnomaly)
+	return u
+}
+
+// SetProtocolConversion sets the "protocol_conversion" field.
+func (u *UsageLogUpsert) SetProtocolConversion(v map[string]interface{}) *UsageLogUpsert {
+	u.Set(usagelog.FieldProtocolConversion, v)
+	return u
+}
+
+// UpdateProtocolConversion sets the "protocol_conversion" field to the value that was provided on create.
+func (u *UsageLogUpsert) UpdateProtocolConversion() *UsageLogUpsert {
+	u.SetExcluded(usagelog.FieldProtocolConversion)
+	return u
+}
+
+// ClearProtocolConversion clears the value of the "protocol_conversion" field.
+func (u *UsageLogUpsert) ClearProtocolConversion() *UsageLogUpsert {
+	u.SetNull(usagelog.FieldProtocolConversion)
 	return u
 }
 
@@ -2536,6 +2762,41 @@ func (u *UsageLogUpsertOne) UpdateImageCacheReadTokens() *UsageLogUpsertOne {
 	})
 }
 
+// SetRequestSource sets the "request_source" field.
+func (u *UsageLogUpsertOne) SetRequestSource(v string) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetRequestSource(v)
+	})
+}
+
+// UpdateRequestSource sets the "request_source" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdateRequestSource() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateRequestSource()
+	})
+}
+
+// SetSystemUsage sets the "system_usage" field.
+func (u *UsageLogUpsertOne) SetSystemUsage(v map[string]interface{}) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetSystemUsage(v)
+	})
+}
+
+// UpdateSystemUsage sets the "system_usage" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdateSystemUsage() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateSystemUsage()
+	})
+}
+
+// ClearSystemUsage clears the value of the "system_usage" field.
+func (u *UsageLogUpsertOne) ClearSystemUsage() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearSystemUsage()
+	})
+}
+
 // SetUserID sets the "user_id" field.
 func (u *UsageLogUpsertOne) SetUserID(v int64) *UsageLogUpsertOne {
 	return u.Update(func(s *UsageLogUpsert) {
@@ -2547,6 +2808,13 @@ func (u *UsageLogUpsertOne) SetUserID(v int64) *UsageLogUpsertOne {
 func (u *UsageLogUpsertOne) UpdateUserID() *UsageLogUpsertOne {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.UpdateUserID()
+	})
+}
+
+// ClearUserID clears the value of the "user_id" field.
+func (u *UsageLogUpsertOne) ClearUserID() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearUserID()
 	})
 }
 
@@ -2610,6 +2878,13 @@ func (u *UsageLogUpsertOne) SetAPIKeyID(v int64) *UsageLogUpsertOne {
 func (u *UsageLogUpsertOne) UpdateAPIKeyID() *UsageLogUpsertOne {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.UpdateAPIKeyID()
+	})
+}
+
+// ClearAPIKeyID clears the value of the "api_key_id" field.
+func (u *UsageLogUpsertOne) ClearAPIKeyID() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearAPIKeyID()
 	})
 }
 
@@ -3030,6 +3305,104 @@ func (u *UsageLogUpsertOne) AddCacheCreation1hTokens(v int) *UsageLogUpsertOne {
 func (u *UsageLogUpsertOne) UpdateCacheCreation1hTokens() *UsageLogUpsertOne {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.UpdateCacheCreation1hTokens()
+	})
+}
+
+// SetCacheCreation30mTokens sets the "cache_creation_30m_tokens" field.
+func (u *UsageLogUpsertOne) SetCacheCreation30mTokens(v int) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetCacheCreation30mTokens(v)
+	})
+}
+
+// AddCacheCreation30mTokens adds v to the "cache_creation_30m_tokens" field.
+func (u *UsageLogUpsertOne) AddCacheCreation30mTokens(v int) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.AddCacheCreation30mTokens(v)
+	})
+}
+
+// UpdateCacheCreation30mTokens sets the "cache_creation_30m_tokens" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdateCacheCreation30mTokens() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateCacheCreation30mTokens()
+	})
+}
+
+// ClearCacheCreation30mTokens clears the value of the "cache_creation_30m_tokens" field.
+func (u *UsageLogUpsertOne) ClearCacheCreation30mTokens() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearCacheCreation30mTokens()
+	})
+}
+
+// SetCacheCreation12hTokens sets the "cache_creation_12h_tokens" field.
+func (u *UsageLogUpsertOne) SetCacheCreation12hTokens(v int) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetCacheCreation12hTokens(v)
+	})
+}
+
+// AddCacheCreation12hTokens adds v to the "cache_creation_12h_tokens" field.
+func (u *UsageLogUpsertOne) AddCacheCreation12hTokens(v int) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.AddCacheCreation12hTokens(v)
+	})
+}
+
+// UpdateCacheCreation12hTokens sets the "cache_creation_12h_tokens" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdateCacheCreation12hTokens() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateCacheCreation12hTokens()
+	})
+}
+
+// ClearCacheCreation12hTokens clears the value of the "cache_creation_12h_tokens" field.
+func (u *UsageLogUpsertOne) ClearCacheCreation12hTokens() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearCacheCreation12hTokens()
+	})
+}
+
+// SetCacheWriteAnomaly sets the "cache_write_anomaly" field.
+func (u *UsageLogUpsertOne) SetCacheWriteAnomaly(v map[string]interface{}) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetCacheWriteAnomaly(v)
+	})
+}
+
+// UpdateCacheWriteAnomaly sets the "cache_write_anomaly" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdateCacheWriteAnomaly() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateCacheWriteAnomaly()
+	})
+}
+
+// ClearCacheWriteAnomaly clears the value of the "cache_write_anomaly" field.
+func (u *UsageLogUpsertOne) ClearCacheWriteAnomaly() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearCacheWriteAnomaly()
+	})
+}
+
+// SetProtocolConversion sets the "protocol_conversion" field.
+func (u *UsageLogUpsertOne) SetProtocolConversion(v map[string]interface{}) *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetProtocolConversion(v)
+	})
+}
+
+// UpdateProtocolConversion sets the "protocol_conversion" field to the value that was provided on create.
+func (u *UsageLogUpsertOne) UpdateProtocolConversion() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateProtocolConversion()
+	})
+}
+
+// ClearProtocolConversion clears the value of the "protocol_conversion" field.
+func (u *UsageLogUpsertOne) ClearProtocolConversion() *UsageLogUpsertOne {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearProtocolConversion()
 	})
 }
 
@@ -3874,6 +4247,41 @@ func (u *UsageLogUpsertBulk) UpdateImageCacheReadTokens() *UsageLogUpsertBulk {
 	})
 }
 
+// SetRequestSource sets the "request_source" field.
+func (u *UsageLogUpsertBulk) SetRequestSource(v string) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetRequestSource(v)
+	})
+}
+
+// UpdateRequestSource sets the "request_source" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdateRequestSource() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateRequestSource()
+	})
+}
+
+// SetSystemUsage sets the "system_usage" field.
+func (u *UsageLogUpsertBulk) SetSystemUsage(v map[string]interface{}) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetSystemUsage(v)
+	})
+}
+
+// UpdateSystemUsage sets the "system_usage" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdateSystemUsage() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateSystemUsage()
+	})
+}
+
+// ClearSystemUsage clears the value of the "system_usage" field.
+func (u *UsageLogUpsertBulk) ClearSystemUsage() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearSystemUsage()
+	})
+}
+
 // SetUserID sets the "user_id" field.
 func (u *UsageLogUpsertBulk) SetUserID(v int64) *UsageLogUpsertBulk {
 	return u.Update(func(s *UsageLogUpsert) {
@@ -3885,6 +4293,13 @@ func (u *UsageLogUpsertBulk) SetUserID(v int64) *UsageLogUpsertBulk {
 func (u *UsageLogUpsertBulk) UpdateUserID() *UsageLogUpsertBulk {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.UpdateUserID()
+	})
+}
+
+// ClearUserID clears the value of the "user_id" field.
+func (u *UsageLogUpsertBulk) ClearUserID() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearUserID()
 	})
 }
 
@@ -3948,6 +4363,13 @@ func (u *UsageLogUpsertBulk) SetAPIKeyID(v int64) *UsageLogUpsertBulk {
 func (u *UsageLogUpsertBulk) UpdateAPIKeyID() *UsageLogUpsertBulk {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.UpdateAPIKeyID()
+	})
+}
+
+// ClearAPIKeyID clears the value of the "api_key_id" field.
+func (u *UsageLogUpsertBulk) ClearAPIKeyID() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearAPIKeyID()
 	})
 }
 
@@ -4368,6 +4790,104 @@ func (u *UsageLogUpsertBulk) AddCacheCreation1hTokens(v int) *UsageLogUpsertBulk
 func (u *UsageLogUpsertBulk) UpdateCacheCreation1hTokens() *UsageLogUpsertBulk {
 	return u.Update(func(s *UsageLogUpsert) {
 		s.UpdateCacheCreation1hTokens()
+	})
+}
+
+// SetCacheCreation30mTokens sets the "cache_creation_30m_tokens" field.
+func (u *UsageLogUpsertBulk) SetCacheCreation30mTokens(v int) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetCacheCreation30mTokens(v)
+	})
+}
+
+// AddCacheCreation30mTokens adds v to the "cache_creation_30m_tokens" field.
+func (u *UsageLogUpsertBulk) AddCacheCreation30mTokens(v int) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.AddCacheCreation30mTokens(v)
+	})
+}
+
+// UpdateCacheCreation30mTokens sets the "cache_creation_30m_tokens" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdateCacheCreation30mTokens() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateCacheCreation30mTokens()
+	})
+}
+
+// ClearCacheCreation30mTokens clears the value of the "cache_creation_30m_tokens" field.
+func (u *UsageLogUpsertBulk) ClearCacheCreation30mTokens() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearCacheCreation30mTokens()
+	})
+}
+
+// SetCacheCreation12hTokens sets the "cache_creation_12h_tokens" field.
+func (u *UsageLogUpsertBulk) SetCacheCreation12hTokens(v int) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetCacheCreation12hTokens(v)
+	})
+}
+
+// AddCacheCreation12hTokens adds v to the "cache_creation_12h_tokens" field.
+func (u *UsageLogUpsertBulk) AddCacheCreation12hTokens(v int) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.AddCacheCreation12hTokens(v)
+	})
+}
+
+// UpdateCacheCreation12hTokens sets the "cache_creation_12h_tokens" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdateCacheCreation12hTokens() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateCacheCreation12hTokens()
+	})
+}
+
+// ClearCacheCreation12hTokens clears the value of the "cache_creation_12h_tokens" field.
+func (u *UsageLogUpsertBulk) ClearCacheCreation12hTokens() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearCacheCreation12hTokens()
+	})
+}
+
+// SetCacheWriteAnomaly sets the "cache_write_anomaly" field.
+func (u *UsageLogUpsertBulk) SetCacheWriteAnomaly(v map[string]interface{}) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetCacheWriteAnomaly(v)
+	})
+}
+
+// UpdateCacheWriteAnomaly sets the "cache_write_anomaly" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdateCacheWriteAnomaly() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateCacheWriteAnomaly()
+	})
+}
+
+// ClearCacheWriteAnomaly clears the value of the "cache_write_anomaly" field.
+func (u *UsageLogUpsertBulk) ClearCacheWriteAnomaly() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearCacheWriteAnomaly()
+	})
+}
+
+// SetProtocolConversion sets the "protocol_conversion" field.
+func (u *UsageLogUpsertBulk) SetProtocolConversion(v map[string]interface{}) *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.SetProtocolConversion(v)
+	})
+}
+
+// UpdateProtocolConversion sets the "protocol_conversion" field to the value that was provided on create.
+func (u *UsageLogUpsertBulk) UpdateProtocolConversion() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.UpdateProtocolConversion()
+	})
+}
+
+// ClearProtocolConversion clears the value of the "protocol_conversion" field.
+func (u *UsageLogUpsertBulk) ClearProtocolConversion() *UsageLogUpsertBulk {
+	return u.Update(func(s *UsageLogUpsert) {
+		s.ClearProtocolConversion()
 	})
 }
 

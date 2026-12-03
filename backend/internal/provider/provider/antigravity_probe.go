@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/tidwall/sjson"
-
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
@@ -113,7 +111,7 @@ func (s *AntigravityProbe) Execute(ctx context.Context, value *provider.Record, 
 	}
 	adapter, attempt := s.Retry.Bind(input)
 	if request.OutputTokens > 0 {
-		body, err = sjson.SetBytes(body, "request.generationConfig.maxOutputTokens", request.OutputTokens)
+		body, err = antigravity.WithTestRequestOutputLimit(body, request.OutputTokens)
 		if err != nil {
 			return nil, err
 		}

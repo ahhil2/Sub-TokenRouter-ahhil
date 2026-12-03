@@ -72,7 +72,7 @@ import MotionTransition from '@/components/common/MotionTransition.vue'
 import { onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
-import type { AdminGroup } from '@/api/groups.types'
+import type { AdminGroupSummary } from '@/api/groups.types'
 
 // GroupActionMenu.vue presents actions for the selected administrator group in a
 // viewport-positioned menu. The page owns mutations and dialogs; this component forwards the
@@ -83,7 +83,7 @@ const props = defineProps<{
   show: boolean // dialog visibility flag
   // group identifies the selected administrator record. Null suppresses menu actions until the
   // parent provides a target.
-  group: AdminGroup | null
+  group: AdminGroupSummary | null
   // position supplies viewport pixel coordinates for the teleported menu. Null prevents the
   // positioned menu from rendering.
   position: {
@@ -99,12 +99,12 @@ const props = defineProps<{
 type GroupAction = 'duplicate' | 'rate-multipliers' | 'rpm-overrides' | 'delete'
 // emit forwards typed edits and actions to the parent that owns the displayed draft.
 const emit = defineEmits<{
-  // The close event asks the page to hide the menu. Action events carry the selected AdminGroup
+  // The close event asks the page to hide the menu. Action events carry the selected AdminGroupSummary
   // so the page can open its matching editor or confirmation.
   (event: 'close'): void
-  // The close event asks the page to hide the menu. Action events carry the selected AdminGroup
+  // The close event asks the page to hide the menu. Action events carry the selected AdminGroupSummary
   // so the page can open its matching editor or confirmation.
-  (event: GroupAction, group: AdminGroup): void
+  (event: GroupAction, group: AdminGroupSummary): void
 }>()
 // t resolves the current locale messages used by labels, validation, and action notifications.
 const { t } = useI18n()

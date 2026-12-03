@@ -1,6 +1,5 @@
 import auth from './auth'
 import dashboard from './dashboard'
-import batchImage from './batchImage'
 import creative from './creative'
 import admin from './admin'
 import misc from './misc'
@@ -9,6 +8,8 @@ import requests from './requests'
 import pelican from './pelican'
 import channelMonitor from './channelMonitor'
 import identityGroups from './identityGroups'
+import plugins from './plugins'
+import batchImage from './batchImage'
 
 // index.ts assembles the English interface catalog from domain dictionaries and
 // shared legal and localization messages. Named request and administrator
@@ -16,13 +17,14 @@ import identityGroups from './identityGroups'
 // retained if domain modules define the same key.
 
 export default {
+  ...batchImage,
   identityGroups,
   channelMonitor,
   pelican,
+  plugins,
   requests,
   ...auth,
   ...dashboard,
-  ...batchImage,
   ...creative,
   admin,
   ...misc,

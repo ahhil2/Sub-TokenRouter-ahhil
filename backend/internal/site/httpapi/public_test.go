@@ -123,3 +123,9 @@ func (s *logoPublicSource) LoadSitePublicInputs(context.Context) (site.PublicInp
 
 // PublicVersion provides the stable build label for logo endpoint fixtures.
 func (*logoPublicSource) PublicVersion() string { return "logo-test" }
+
+// LoadSiteShareImage leaves this text-only fixture without an uploaded cover.
+func (calendarPublicSource) LoadSiteShareImage(context.Context) (string, error) { return "", nil }
+
+// LoadSiteShareImage leaves the logo fixture without an uploaded social cover.
+func (*logoPublicSource) LoadSiteShareImage(context.Context) (string, error) { return "", nil }

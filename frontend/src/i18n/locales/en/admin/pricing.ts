@@ -371,6 +371,14 @@ export default {
     },
   },
   pricing: {
+    ruleMode: 'Rule mode',
+    customMode: 'Custom',
+    referenceMode: 'Map to model',
+    referencePlaceholder: 'Enter target model ID',
+    referenceTarget: 'Target model',
+    referenceHint:
+      'Uses the effective configuration of the target model. Missing target data stays unavailable.',
+    referenceInvalid: 'Enter a concrete target that does not match any mapping source.',
     billingSettings: {
       title: 'Billing settings',
       defaultPrice: 'Empty uses default; 0 is free',
@@ -390,11 +398,15 @@ export default {
       audio_realtime_price_per_min: 'Realtime audio (USD/minute)',
       audio_tts_price_per_million_chars: 'TTS (USD/million characters)',
       audio_stt_price_per_hour: 'STT (USD/hour)',
+      deepseek_search_price_per_1k: 'DeepSeek Search (USD/1K calls)',
+      deepseek_fetch_price_per_1k: 'DeepSeek Fetch (USD/1K calls)',
+      deepseek_model_tool_billing_enabled: 'Charge DeepSeek model server-side web tools',
       platforms: {
         general: 'General',
         openai: 'OpenAI / Codex',
         gemini: 'Gemini / Vertex',
         grok: 'Grok / xAI',
+        deepseek: 'DeepSeek',
       },
       hints: {
         long_context_pricing_enabled:
@@ -416,6 +428,12 @@ export default {
           'Applies to Grok text-to-speech, prorated by input character count.',
         audio_stt_price_per_hour:
           'Applies to Grok speech-to-text, prorated by input audio duration.',
+        deepseek_search_price_per_1k:
+          'Applies to standalone DeepSeek Search (/v1/tools/search) and DeepSeek Codex Alpha Search queries. Prorated per billable call; default is $0.75/1K.',
+        deepseek_fetch_price_per_1k:
+          'Applies to standalone DeepSeek Fetch (/v1/tools/fetch) and DeepSeek Codex Alpha Search page opens. Prorated per billable call; default is $0.75/1K.',
+        deepseek_model_tool_billing_enabled:
+          'Off by default because DeepSeek waives tool fees for model API server-side search and fetch. When enabled, observed server_tool_use calls are billed at the Search and Fetch rates below in addition to model tokens.',
       },
     },
     noGroupsSelected: 'Select at least one group',
@@ -459,7 +477,10 @@ export default {
         output: 'Output',
         cache_read: 'Cache read',
         cache_write: 'Cache write / 5m',
+        cache_write_5m: 'Cache write / 5m',
         cache_write_1h: 'Cache write / 1h',
+        cache_write_30m: 'Cache write / 30m',
+        cache_write_12h: 'Cache write / 12h',
         image_cache_read: 'Cached image input tokens',
         image_input: 'Image input tokens',
         image_output: 'Image output tokens',
@@ -516,7 +537,10 @@ export default {
         inputPrice: 'input price',
         outputPrice: 'output price',
         cacheWritePrice: 'cache write price',
+        cacheWrite5mPrice: '5m cache write price',
         cacheWrite1hPrice: '1h cache write price',
+        cacheWrite30mPrice: '30m cache write price',
+        cacheWrite12hPrice: '12h cache write price',
         cacheReadPrice: 'cache read price',
         inputMultiplier: 'input multiplier',
         outputMultiplier: 'output multiplier',
@@ -586,11 +610,14 @@ export default {
       tierMultiplierMustBePositive:
         'Model {models} must use positive Fast/Flex/Max reasoning multipliers',
       defaultPrices: 'Default prices (fallback when no interval matches)',
+      cacheWriteModeLabel: 'Cache write',
+      cacheWriteModeUniform: 'Uniform',
       inputPrice: 'Input',
       outputPrice: 'Output',
       cacheWritePrice: 'Cache Write',
       cacheWrite5mPrice: 'Cache Write (5m)',
       cacheWrite1hPrice: 'Cache Write (1h)',
+      cacheWriteLifetime: 'Cache write ({ttl})',
       cacheReadPrice: 'Cache Read',
       cacheWritePriceShort: 'Cache W',
       cacheWrite5mPriceShort: 'Cache W 5m',

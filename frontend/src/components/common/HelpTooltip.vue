@@ -69,9 +69,12 @@ const emit = defineEmits<{
 const generatedId = useId()
 const panelId = computed(() => props.tooltipId ?? (props.interactive ? generatedId : undefined))
 
-// panelObserver follows interactive panel dimensions after mounting and is
-// disconnected before the component releases its DOM references.
+// panelObserver follows interactive panel dimensions after mounting, while mounted
+// and globalListenersAttached scope document and viewport listeners to visible
+// panels and guarantee teardown before unmount.
 let panelObserver: ResizeObserver | undefined
+let mounted = false
+let globalListenersAttached = false
 // internalShow stores local visibility requests, requestedShow prefers the open prop,
 // and clickPinned keeps pointer exits from dismissing a clicked panel.
 const internalShow = ref(false)
@@ -105,11 +108,46 @@ watch(
   { immediate: true },
 )
 
-// Measure after a visible render so teleported panel dimensions reflect its current
-// content before viewport clamping determines the anchor position.
-watch(show, (visible) => {
-  if (visible) nextTick(updatePosition)
-})
+// attachGlobalListeners subscribes to outside dismissal, Escape, and viewport
+// movement only while a mounted tooltip panel is visible.
+function attachGlobalListeners() {
+  if (!mounted || globalListenersAttached) return
+  globalListenersAttached = true
+  document.addEventListener('click', onDocumentInteraction, true)
+  document.addEventListener('pointerdown', onDocumentInteraction, true)
+  document.addEventListener('touchstart', onDocumentInteraction, { capture: true, passive: true })
+  document.addEventListener('keydown', onDocumentKeydown)
+  window.addEventListener('resize', onViewportChange)
+  window.addEventListener('scroll', onViewportChange, true)
+}
+
+// detachGlobalListeners removes outside dismissal, Escape, and viewport listeners
+// immediately when the tooltip closes or unmounts.
+function detachGlobalListeners() {
+  if (!globalListenersAttached) return
+  globalListenersAttached = false
+  document.removeEventListener('click', onDocumentInteraction, true)
+  document.removeEventListener('pointerdown', onDocumentInteraction, true)
+  document.removeEventListener('touchstart', onDocumentInteraction, true)
+  document.removeEventListener('keydown', onDocumentKeydown)
+  window.removeEventListener('resize', onViewportChange)
+  window.removeEventListener('scroll', onViewportChange, true)
+}
+
+// Synchronize global listeners with visibility immediately and measure after the
+// visible render so teleported panel dimensions reflect current content.
+watch(
+  show,
+  (visible) => {
+    if (visible) {
+      attachGlobalListeners()
+      nextTick(updatePosition)
+    } else {
+      detachGlobalListeners()
+    }
+  },
+  { flush: 'sync' },
+)
 
 // hoverEnabled reports whether the configured trigger mode accepts pointer hover.
 function hoverEnabled() {
@@ -335,25 +373,23 @@ watch(
 // Document dismissal and viewport listeners belong to the component lifetime; panel
 // measurement observation starts separately when the deferred element is available.
 onMounted(() => {
-  document.addEventListener('click', onDocumentInteraction, true)
-  document.addEventListener('pointerdown', onDocumentInteraction, true)
-  document.addEventListener('touchstart', onDocumentInteraction, { capture: true, passive: true })
-  document.addEventListener('keydown', onDocumentKeydown)
-  window.addEventListener('resize', onViewportChange)
-  window.addEventListener('scroll', onViewportChange, true)
-  if (show.value) nextTick(updatePosition)
+  mounted = true
+  if (props.interactive && typeof ResizeObserver !== 'undefined' && tooltipRef.value) {
+    panelObserver = new ResizeObserver(onViewportChange)
+    panelObserver.observe(tooltipRef.value)
+  }
+  if (show.value) {
+    attachGlobalListeners()
+    nextTick(updatePosition)
+  }
 })
 
-// Disconnect the dimension observer before releasing document and viewport listeners
-// so detached panels stop scheduling placement through either subscription path.
+// Mark the instance unmounted and disconnect the dimension observer before releasing
+// active document and viewport listeners so detached panels stop scheduling placement.
 onBeforeUnmount(() => {
+  mounted = false
   panelObserver?.disconnect()
-  document.removeEventListener('click', onDocumentInteraction, true)
-  document.removeEventListener('pointerdown', onDocumentInteraction, true)
-  document.removeEventListener('touchstart', onDocumentInteraction, true)
-  document.removeEventListener('keydown', onDocumentKeydown)
-  window.removeEventListener('resize', onViewportChange)
-  window.removeEventListener('scroll', onViewportChange, true)
+  detachGlobalListeners()
 })
 </script>
 

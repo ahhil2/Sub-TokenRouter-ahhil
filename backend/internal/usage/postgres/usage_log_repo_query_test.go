@@ -110,7 +110,7 @@ func TestUsageLogRepositoryListWithFiltersRequestID(t *testing.T) {
 
 	filters := usage.UsageLogFilters{RequestID: " req-0123 "}
 
-	mock.ExpectQuery("SELECT .* FROM usage_logs WHERE "+regexp.QuoteMeta("(request_id = ANY(ARRAY(SELECT id FROM request_lookup_ids($1))) OR (upstream_request_id = $1 AND NOT EXISTS (SELECT 1 FROM request_records exact_request WHERE exact_request.request_id=$1))) ORDER BY id DESC LIMIT $2 OFFSET $3")).
+	mock.ExpectQuery("SELECT .* FROM usage_logs WHERE "+regexp.QuoteMeta("(request_id = ANY(ARRAY(SELECT id FROM request_lookup_ids($1))) OR (upstream_request_id = $1 AND NOT EXISTS (SELECT 1 FROM request_records exact_request WHERE exact_request.request_id=$1)) OR (system_usage IS NOT NULL AND system_usage->>'parent_request_id' = $1)) ORDER BY id DESC LIMIT $2 OFFSET $3")).
 		WithArgs("req-0123", 21, 0).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
@@ -209,7 +209,9 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullInt64{},
 			sql.NullInt64{},
 			0, 0, 0, 0, 0, 0,
-			0, 0.0, // Image output tokens and cost
+			sql.NullInt64{},
+			sql.NullInt64{}, // GPT cache lifetime counts.
+			0, 0.0,          // Image output tokens and cost
 			0, 0.0, // Image input tokens and cost
 			0.0, 0.0, 0.0, 0.0, 0.8, 0.8,
 			0.0, 0.0, []byte("[]"),
@@ -252,11 +254,16 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			"unknown",        // platform snapshot
 			sql.NullString{},
 			sql.NullBool{},
+			"user", []byte(nil), []byte(nil), []byte(`{"mode":"ir_converted","client_protocol":"anthropic_messages","upstream_protocol":"openai_responses","dialect":"openai","replay_scheme":"openai","loss_counts":{"cache_mark_dropped":2}}`),
 		}})
 		require.NoError(t, err)
 		require.Equal(t, 2, log.ImageCount)
 		require.Equal(t, 18, log.ImageFrameCount)
 		require.Equal(t, 3, log.ImageCacheReadTokens)
+		require.NotNil(t, log.ProtocolConversion)
+		require.Equal(t, "ir_converted", log.ProtocolConversion.Mode)
+		require.Equal(t, "openai", log.ProtocolConversion.Dialect)
+		require.Equal(t, 2, log.ProtocolConversion.LossCounts["cache_mark_dropped"])
 		require.NotNil(t, log.ImageSize)
 		require.Equal(t, "4K", *log.ImageSize)
 		require.NotNil(t, log.ImageInputSize)
@@ -280,15 +287,17 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{Valid: true, String: "req-1"},
 			"gpt-5", // model
 			sql.NullString{Valid: true, String: "gpt-5"}, // requested_model
-			sql.NullString{},  // upstream_model
-			sql.NullInt64{},   // group_id
-			sql.NullInt64{},   // subscription_id
-			1,                 // input_tokens
-			2,                 // output_tokens
-			3,                 // cache_creation_tokens
-			4,                 // cache_read_tokens
-			5,                 // cache_creation_5m_tokens
-			6,                 // cache_creation_1h_tokens
+			sql.NullString{}, // upstream_model
+			sql.NullInt64{},  // group_id
+			sql.NullInt64{},  // subscription_id
+			1,                // input_tokens
+			2,                // output_tokens
+			3,                // cache_creation_tokens
+			4,                // cache_read_tokens
+			5,                // cache_creation_5m_tokens
+			6,                // cache_creation_1h_tokens
+			sql.NullInt64{},
+			sql.NullInt64{},   // GPT cache lifetime counts.
 			0,                 // image_output_tokens
 			0.0,               // image_output_cost
 			0,                 // image_input_tokens
@@ -341,6 +350,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			"unknown",        // platform snapshot
 			sql.NullString{},
 			sql.NullBool{},
+			"user", []byte(nil), []byte(nil), []byte(nil),
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -348,6 +358,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 		require.Equal(t, usage.RequestTypeWSV2, log.RequestType)
 		require.True(t, log.Stream)
 		require.True(t, log.OpenAIWSMode)
+		require.Nil(t, log.ProtocolConversion)
 	})
 
 	t.Run("request_type_unknown_falls_back_to_legacy", func(t *testing.T) {
@@ -366,7 +377,9 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullInt64{},
 			sql.NullInt64{},
 			1, 2, 3, 4, 5, 6,
-			0, 0.0, // Image output tokens and cost
+			sql.NullInt64{},
+			sql.NullInt64{}, // GPT cache lifetime counts.
+			0, 0.0,          // Image output tokens and cost
 			0, 0.0, // Image input tokens and cost
 			0.1, 0.2, 0.3, 0.4, 1.0, 0.9,
 			0.0, 0.0, []byte("[]"),
@@ -409,6 +422,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			"unknown",        // platform snapshot
 			sql.NullString{},
 			sql.NullBool{},
+			"user", []byte(nil), []byte(nil), []byte(nil),
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -434,7 +448,9 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullInt64{},
 			sql.NullInt64{},
 			1, 2, 3, 4, 5, 6,
-			0, 0.0, // Image output tokens and cost
+			sql.NullInt64{},
+			sql.NullInt64{}, // GPT cache lifetime counts.
+			0, 0.0,          // Image output tokens and cost
 			0, 0.0, // Image input tokens and cost
 			0.1, 0.2, 0.3, 0.4, 1.0, 0.9,
 			0.0, 0.0, []byte("[]"),
@@ -477,6 +493,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			"unknown",        // platform snapshot
 			sql.NullString{},
 			sql.NullBool{},
+			"user", []byte(nil), []byte(nil), []byte(nil),
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -500,6 +517,16 @@ func (s usageLogScannerStub) Scan(dest ...any) error {
 		// The fixture already carries destination-compatible types. Reflection assigns
 		// them directly, so this stub exercises column wiring rather than SQL
 		// conversions.
+		if reflect.TypeOf(s.values[i]) == dv.Elem().Type() {
+			dv.Elem().Set(reflect.ValueOf(s.values[i]))
+			continue
+		}
+		if scanner, ok := dest[i].(sql.Scanner); ok {
+			if err := scanner.Scan(s.values[i]); err != nil {
+				return err
+			}
+			continue
+		}
 		dv.Elem().Set(reflect.ValueOf(s.values[i]))
 	}
 	return nil

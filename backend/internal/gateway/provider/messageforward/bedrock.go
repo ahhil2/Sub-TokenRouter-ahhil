@@ -13,9 +13,9 @@ import (
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
-	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/anthropic"
@@ -51,7 +51,7 @@ func (r *Runtime) bedrock(
 	reqStream := parsed.Stream
 	body := parsed.Body.Bytes()
 
-	route, err := gatewayprovider.ExecutionModelPolicy(provider).BedrockRoute(reqModel)
+	route, err := gatewayprovider.ExecutionModelPolicy(provider).WithContext(ctx).BedrockRoute(reqModel)
 	if err != nil {
 		logging.LegacyPrintf("service.gateway", "[Bedrock] %s", bedrock.BedrockRoutingDiagnostic(err))
 		return nil, err
@@ -61,10 +61,25 @@ func (r *Runtime) bedrock(
 	if attributesErr != nil {
 		return nil, attributesErr
 	}
+	// Unpack matching Anthropic trc1 signatures or delete incompatible blocks
+	// ahead of parameter normalization and beta token inference so downgraded
+	// active tool loops do not retain orphan thinking beta requirements.
+	body, _, err = gatewayprovider.PrepareNativeReplayWithResolution(
+		ctx,
+		provider,
+		attributes,
+		body,
+		protocol.ProtocolAnthropicMessages,
+		protocol.ProtocolAnthropicMessages,
+	)
+	if err != nil {
+		return nil, err
+	}
 	body, err = gatewayprovider.ApplyModelAttributeParameters(body, attributes)
 	if err != nil {
 		return nil, err
 	}
+	body = stripAnthropicWireEffortIfMatched(ctx, provider, body, reqModel)
 	// Rewrite ephemeral cache lifetimes before Bedrock sanitization so Claude 4.5+
 	// routes retain 1h while older non-TTL Bedrock models strip unsupported TTL fields.
 	if gatewayprovider.ShouldForceClaude1hCache(ctx, provider, mappedModel, reqModel) {
@@ -256,7 +271,7 @@ func (r *Runtime) bedrockOptions(ctx context.Context, output HTTPBoundary, state
 // body. The resolved token set is checked again for blocks before filtering, so
 // a body-implied feature receives the same policy check as a header feature and
 // the final removal set applies to platform spelling.
-func (r *Runtime) bedrockBetaTokens(ctx context.Context, target *gatewayprovider.ExecutionProvider, header string, body []byte, model string, rules ...modelcatalog.ExecutionRules) ([]string, error) {
+func (r *Runtime) bedrockBetaTokens(ctx context.Context, target *gatewayprovider.ExecutionProvider, header string, body []byte, model string, rules ...modelrules.ExecutionRules) ([]string, error) {
 	policy := r.evaluateBeta(ctx, target, header, model)
 	if policy.BlockErr != nil {
 		return nil, policy.BlockErr

@@ -31,8 +31,8 @@ type SseUsagePatch struct {
 	InputTokens    int  // uncached input tokens
 	HasInputTokens bool // input replacement flag
 	// OutputTokens replaces output when HasOutputTokens is true. Extraction
-	// sets this pair for positive message_delta output counts, leaving the
-	// destination unchanged for missing or zero output observations.
+	// sets this pair for present message_start output counts and positive
+	// message_delta counts. Missing or zero delta counts retain the start value.
 	OutputTokens    int  // generated output tokens
 	HasOutputTokens bool // output replacement flag
 	// CacheCreationInputTokens replaces total cache writes when
@@ -60,6 +60,10 @@ type SseUsagePatch struct {
 	// string, including any surrounding whitespace, for the caller's usage record.
 	Speed    string // upstream processing mode
 	HasSpeed bool   // speed replacement flag
+	// ServerToolUse replaces provider-reported server-side tool counts when
+	// HasServerToolUse is true (positive observed counts).
+	ServerToolUse    protocol.ServerToolUse // server-side web tool counts
+	HasServerToolUse bool                   // server_tool_use presence flag
 }
 
 // ParseSSEUsage decodes a Messages event and merges its recognized usage fields
@@ -85,7 +89,7 @@ func ParseSSEUsage(data string, usage *protocol.TokenUsage) {
 // ExtractSSEUsagePatch returns replacement instructions from a message_start
 // or message_delta map. Empty, unrelated, and missing-usage events return nil.
 // Start events establish input and aggregate cache counters with zero defaults;
-// their output count is ignored.
+// their output count is applied when the field contains a decoded number.
 //
 // Delta aggregate counters require positive decoded values so an omitted or
 // zero field retains earlier stream observations. TTL cache buckets accept
@@ -118,6 +122,12 @@ func ExtractSSEUsagePatch(event map[string]any) *SseUsagePatch {
 	}
 	switch eventType {
 	case "message_start":
+		// Some compatible providers report generated tokens in the initial frame;
+		// retain that observation when a later delta omits its output counter.
+		if v, ok := ParseSSEUsageInt(usageObj["output_tokens"]); ok {
+			patch.OutputTokens = v
+			patch.HasOutputTokens = true
+		}
 		// message_start initializes aggregate prompt buckets as one observation.
 		// Missing counters therefore establish zero rather than retaining another message's values.
 		patch.HasInputTokens = true
@@ -164,6 +174,20 @@ func ExtractSSEUsagePatch(event map[string]any) *SseUsagePatch {
 			patch.HasCacheCreation1h = true
 		}
 	}
+	if stu, ok := usageObj["server_tool_use"].(map[string]any); ok {
+		if v, exists := ParseSSEUsageInt(stu["tool_search"]); exists && v > 0 {
+			patch.ServerToolUse.Search = v
+			patch.HasServerToolUse = true
+		}
+		if v, exists := ParseSSEUsageInt(stu["tool_fetch"]); exists && v > 0 {
+			patch.ServerToolUse.Fetch = v
+			patch.HasServerToolUse = true
+		}
+		if v, exists := ParseSSEUsageInt(stu["tool_image_search"]); exists && v > 0 {
+			patch.ServerToolUse.ImageSearch = v
+			patch.HasServerToolUse = true
+		}
+	}
 	return patch
 }
 
@@ -195,6 +219,17 @@ func MergeSSEUsagePatch(usage *protocol.TokenUsage, patch *SseUsagePatch) {
 	}
 	if patch.HasCacheCreation1h {
 		usage.CacheCreation1hTokens = patch.CacheCreation1hTokens
+	}
+	if patch.HasServerToolUse {
+		if patch.ServerToolUse.Search > 0 {
+			usage.ServerToolUse.Search = patch.ServerToolUse.Search
+		}
+		if patch.ServerToolUse.Fetch > 0 {
+			usage.ServerToolUse.Fetch = patch.ServerToolUse.Fetch
+		}
+		if patch.ServerToolUse.ImageSearch > 0 {
+			usage.ServerToolUse.ImageSearch = patch.ServerToolUse.ImageSearch
+		}
 	}
 }
 

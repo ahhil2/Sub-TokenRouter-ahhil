@@ -38,6 +38,10 @@ const (
 	// OpenAIEndpointCapabilityRemoteCompactionV2 identifies native remote_compaction_v2 support.
 	// It requires ordinary Responses capability and the provider's V2 switch.
 	OpenAIEndpointCapabilityRemoteCompactionV2 OpenAIEndpointCapability = "remote_compaction_v2"
+	// OpenAIEndpointCapabilityDeepSeekSearch identifies DeepSeek standalone web search.
+	OpenAIEndpointCapabilityDeepSeekSearch OpenAIEndpointCapability = "deepseek_search"
+	// OpenAIEndpointCapabilityDeepSeekFetch identifies DeepSeek standalone webpage fetch.
+	OpenAIEndpointCapabilityDeepSeekFetch OpenAIEndpointCapability = "deepseek_fetch"
 )
 
 // OpenAIEndpointCapability identifies an operation requested during compatible
@@ -72,7 +76,7 @@ func (r *Record) SupportsOpenAIEndpointCapability(requested OpenAIEndpointCapabi
 		has := func(p capability.ProtocolID) bool { return slices.Contains(enabled, p) }
 		switch requested {
 		case OpenAIEndpointCapabilityTextGeneration:
-			if !has(capability.ProtocolOpenAIResponses) && !has(capability.ProtocolOpenAIChatCompletions) && !has(capability.ProtocolAnthropicMessages) {
+			if !has(capability.ProtocolOpenAIResponses) && !has(capability.ProtocolOpenAIChatCompletions) && !has(capability.ProtocolAnthropicMessages) && !has(capability.ProtocolGeminiGenerateContent) {
 				return false
 			}
 		case OpenAIEndpointCapabilityResponses, OpenAIEndpointCapabilityRemoteCompactionV2:
@@ -92,6 +96,14 @@ func (r *Record) SupportsOpenAIEndpointCapability(requested OpenAIEndpointCapabi
 			// so their native selection can qualify through Responses while ordinary
 			// records need Alpha Search itself.
 			if !has(capability.ProtocolAlphaSearch) && (!r.IsOpenAIPersonalAccessToken() || !has(capability.ProtocolOpenAIResponses)) {
+				return false
+			}
+		case OpenAIEndpointCapabilityDeepSeekSearch:
+			if !has(capability.ProtocolDeepSeekSearch) {
+				return false
+			}
+		case OpenAIEndpointCapabilityDeepSeekFetch:
+			if !has(capability.ProtocolDeepSeekFetch) {
 				return false
 			}
 		}
@@ -137,11 +149,16 @@ func (r *Record) SupportsOpenAIEndpointCapability(requested OpenAIEndpointCapabi
 		// an explicitly disabled text workload also rejects the Responses operation.
 		requested = OpenAIEndpointCapabilityTextGeneration
 	case OpenAIEndpointCapabilityAlphaSearch:
-		// Alpha Search requires OAuth or API Key authentication before workload
-		// admission; the execution adapter chooses its endpoint and handles rejection.
+		// Alpha Search requires OAuth or API Key authentication on OpenAI, or API Key
+		// authentication on DeepSeek; the execution adapter chooses its endpoint and handles rejection.
+		if r.Platform == PlatformDeepseek {
+			return r.Type == ProviderTypeAPIKey
+		}
 		if r.Type != ProviderTypeOAuth && r.Type != ProviderTypeAPIKey {
 			return false
 		}
+	case OpenAIEndpointCapabilityDeepSeekSearch, OpenAIEndpointCapabilityDeepSeekFetch:
+		return r.Platform == PlatformDeepseek && r.Type == ProviderTypeAPIKey
 	case OpenAIEndpointCapabilityEmbeddings:
 		if r.Type != ProviderTypeAPIKey {
 			return false

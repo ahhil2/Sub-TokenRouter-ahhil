@@ -53,6 +53,9 @@ type Result struct {
 	// Timings owns the frozen observations of the exchange producing this usage.
 	// Completion clones it before asynchronous processing and never mutates its values.
 	Timings *timing.Performance
+	// ProtocolConversion carries bounded protocol transformation diagnostics for
+	// administrator usage logs; nil indicates pure lossless native passthrough.
+	ProtocolConversion *telemetry.ProtocolConversion
 
 	// UpstreamResponseModel retains the pre-conversion declaration; an empty
 	// value yields unknown mismatch evidence rather than a requested-model substitute.
@@ -86,6 +89,12 @@ type Result struct {
 	// estimate; video duration and dimensions are normalized before cost calculation.
 	ImageFrameCount                                                           int // encoded output frame billing units
 	ImageCount, VideoCount, VideoDurationSeconds, WebSearchCalls, SearchCount int
+	// DeepSeekSearchCalls and DeepSeekFetchCalls record billable DeepSeek Search
+	// and Fetch counts. DeepSeekToolStandalone identifies standalone tool and
+	// DeepSeek Alpha Search calls that bypass model token pricing.
+	DeepSeekSearchCalls    int  // billable DeepSeek search operations
+	DeepSeekFetchCalls     int  // billable DeepSeek fetch operations
+	DeepSeekToolStandalone bool // true for standalone DeepSeek tool or Alpha Search calls
 	// ImageSize: current billing tier. ImageInputSize: caller dimension evidence.
 	// ImageOutputSize: selected output dimensions. ImageSizeSource: chosen dimension source.
 	// VideoResolution: producer video resolution. Normalization can replace the image
@@ -102,6 +111,8 @@ type Result struct {
 // TokenUsage carries protocol usage buckets. Entrypoints determine whether
 // input is total or uncached.
 type TokenUsage struct {
+	CacheCreation30mTokens *int // thirty-minute write count
+	CacheCreation12hTokens *int // twelve-hour write count
 	// InputTokens, CacheCreationInputTokens, and CacheReadInputTokens overlap for
 	// ordinary OpenAI total-input results; RecordOpenAI subtracts both cache buckets.
 	// NativeUsage and Anthropic results already report separate billable input.
@@ -146,13 +157,19 @@ type ProviderSnapshot struct {
 	ID                         int64   // executing provider identifier
 	Type                       string  // captured provider category
 	RateMultiplier             float64 // provider cost multiplier
-	// OpenAI: OpenAI platform classification. CNProvider: compatible Chinese platform.
-	// OAuthLike: OpenAI credential classification. QuotaEligible: API-key/Bedrock classification.
-	// HasQuotaLimit: configured quota presence. These flags govern tier exceptions,
-	// health resets, candidate filtering, and provider quota updates at their consumers.
-	OpenAI, CNProvider, OAuthLike, QuotaEligible, HasQuotaLimit bool
-	// CredentialProviderID names a shadow's credential parent. OpenAI tier and
-	// free-Fast eligibility use that parent; usage attribution keeps this provider ID.
+	// OpenAI, OAuthLike, QuotaEligible, and HasQuotaLimit retain independent
+	// classification and quota inputs for tier exceptions and provider usage updates.
+	// OpenAI identifies the platform; OAuthLike identifies its credential lifecycle.
+	// QuotaEligible identifies API-key/Bedrock usage; HasQuotaLimit records configured limits.
+	OpenAI, OAuthLike, QuotaEligible, HasQuotaLimit bool
+	// RequiresExplicitClaudePricing prevents compatible aliases from inheriting
+	// ordinary Claude catalogue prices unless the price configuration permits them.
+	RequiresExplicitClaudePricing bool
+	// ResetForbiddenCounterOnSuccess clears accumulated forbidden evidence after
+	// a result is accepted, independently of the model's pricing policy.
+	ResetForbiddenCounterOnSuccess bool
+	// CredentialProviderID names a shadow's credential parent. The parent's OAuth
+	// credentials determine how to interpret a default tier echoed by the upstream.
 	CredentialProviderID *int64
 	Notification         *billing.QuotaNotifyProvider // captured quota notification settings
 }
@@ -192,15 +209,21 @@ type GroupSnapshot struct {
 	// Location controls peak-window interpretation. SnapshotKey retains this
 	// pointer, so callers treat the supplied timezone object as immutable data.
 	Location *time.Location
-	// FreeOpenAIFast: standard-priced Fast enabled. SupportsOpenAIFast: group capability flag.
-	// Both flags participate with the credential provider's OpenAI classification
-	// and the billed premium tier before user allocation can use standard prices.
+	// FreeOpenAIFast enables Standard customer funding; SupportsOpenAIFast
+	// confirms group applicability. Provider identity and billed tier complete
+	// the eligibility check before customer allocation changes.
 	FreeOpenAIFast, SupportsOpenAIFast bool
 	// WebSearchPricePerCall: Alpha search dollars per call.
 	// SearchPricePer1k: search dollars per thousand operations.
-	// These optional prices distinguish inherited defaults from an explicitly free
-	// zero amount; SnapshotKey copies them and settlement reloads shared settings.
-	WebSearchPricePerCall, SearchPricePer1k *float64
+	// DeepSeekSearchPricePer1k and DeepSeekFetchPricePer1k: DeepSeek tool dollars
+	// per thousand operations. These optional prices distinguish inherited defaults
+	// from an explicitly free zero amount; SnapshotKey copies them and settlement
+	// reloads shared settings.
+	WebSearchPricePerCall, SearchPricePer1k           *float64
+	DeepSeekSearchPricePer1k, DeepSeekFetchPricePer1k *float64
+	// DeepSeekModelToolBillingEnabled enables per-call Search/Fetch surcharges for
+	// DeepSeek model API server-side tool usage when true; defaults to false.
+	DeepSeekModelToolBillingEnabled bool
 	// AudioPrice holds optional rates cloned by SnapshotKey. Recorder entrypoints
 	// replace it from current settings, while direct cost helpers read this captured value.
 	AudioPrice *pricing.AudioPriceConfig // shared audio operation prices
@@ -303,17 +326,18 @@ type RateReader interface {
 // ProviderReader resolves the credential owner used by OpenAI billing policy.
 type ProviderReader interface {
 	// CredentialProvider returns the selected provider or its credential parent for
-	// OpenAI tier eligibility. A nil successful result supplies no OAuth or free-Fast
-	// eligibility; errors stop RecordOpenAI before cost calculation and settlement.
+	// OpenAI tier resolution. A nil result uses ordinary tier comparison. Lookup
+	// errors stop RecordOpenAI before cost calculation and settlement.
 	CredentialProvider(context.Context, ProviderSnapshot) (*ProviderSnapshot, error)
 }
 type (
 	// HealthObserver clears recorded OpenAI forbidden-response evidence on observed
 	// usage from an eligible executing provider before later completion validation.
 	HealthObserver interface {
-		// ResetOpenAI403Counter clears the provider's accumulated forbidden counter.
-		// RecordOpenAI calls it when a result exists and the captured provider is
-		// OpenAI or CN-compatible, before it resolves pricing and funds.
+		// ResetOpenAI403Counter clears the provider's accumulated forbidden
+		// counter. RecordOpenAI calls it when a result exists and the captured
+		// provider is OpenAI or Kimi, Zhipu, and DeepSeek-compatible, before it
+		// resolves pricing and funds.
 		ResetOpenAI403Counter(context.Context, int64)
 	}
 	// ModelCandidates chooses the selected billing identity or an available
@@ -427,11 +451,13 @@ type Dependencies struct {
 	// Providers resolves a credential parent for OpenAI tier eligibility; nil uses
 	// the captured executing provider, while reader errors stop completion before settlement.
 	Providers ProviderReader // OpenAI credential owner reader
-	// Health resets forbidden evidence for OpenAI/CN usage when configured; nil
-	// skips the reset, and validation or later pricing errors can still follow it.
+	// Health resets forbidden evidence for OpenAI/Kimi, Zhipu, and DeepSeek
+	// usage when configured; nil skips the reset, and validation or later
+	// pricing errors can still follow it.
 	Health HealthObserver // eligible provider success observer
 	// Models supplies the candidate selection required by RecordOpenAI; bind it
-	// before using that path, which filters candidates for compatible CN providers afterward.
+	// before using that path, which filters candidates for compatible Kimi,
+	// Zhipu, and DeepSeek providers afterward.
 	Models ModelCandidates // OpenAI billing identity selector
 	// Logs persists analysis after attempted settlement; nil skips WriteUsage, including
 	// its request-summary supplement, while the earlier funds attempt can still succeed.

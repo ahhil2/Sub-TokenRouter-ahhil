@@ -47,7 +47,7 @@ func WithAPIKeyForceClaude1hCache(ctx context.Context, enabled bool) context.Con
 // the final mapped upstream model first so alias redirects toward non-Claude
 // models are evaluated against the actual destination model.
 //
-// Anthropic and OpenAI provider platforms can carry Claude
+// Anthropic, OpenAI, and OpenCode provider platforms can carry Claude
 // Messages traffic; Kimi, Zhipu, DeepSeek, and other platforms return false.
 // Passback-required model families always return false even on Anthropic API
 // Key relays, while strict Anthropic models, Claude-named deployments, and
@@ -58,7 +58,7 @@ func ShouldForceClaude1hCache(ctx context.Context, target *ExecutionProvider, mo
 		return false
 	}
 	switch target.Record.Platform {
-	case capability.PlatformAnthropic, capability.PlatformOpenAI:
+	case capability.PlatformAnthropic, capability.PlatformOpenAI, capability.PlatformOpenCode:
 	default:
 		return false
 	}

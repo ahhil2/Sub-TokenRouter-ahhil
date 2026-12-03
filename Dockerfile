@@ -1,11 +1,8 @@
 # syntax=docker/dockerfile:1.7
-# =============================================================================
-# TokenRouter Multi-Stage Dockerfile
-# =============================================================================
-# Stage 1: Build frontend
-# Stage 2: Build Go backend with embedded frontend
-# Stage 3: Final minimal image
-# =============================================================================
+# Dockerfile builds the TokenRouter runtime image from source. The Node stage
+# produces frontend assets for the Go stage to embed in the server binary. The
+# runtime stage copies that binary and PostgreSQL client tools for database
+# backup and restore.
 
 ARG NODE_IMAGE=node:26.12.1-alpine
 ARG GOLANG_IMAGE=golang:1.27.4-alpine
@@ -27,6 +24,9 @@ WORKDIR /app/frontend
 # Node 版本需要与 .node-version 一致，镜像覆盖值同样检查；pnpm 版本取 package.json 的 packageManager。
 COPY .node-version /app/
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
+# The linked SDK supplies shared source contracts and runtime values to the host build.
+COPY plugin-sdk/web/package.json /app/plugin-sdk/web/
+COPY plugin-sdk/web/src/ /app/plugin-sdk/web/src/
 RUN test "$(node -p 'process.versions.node')" = "$(cat /app/.node-version)" && \
     npm install --global "$(node -p 'require("./package.json").packageManager')"
 
@@ -68,6 +68,8 @@ WORKDIR /app/backend
 
 # Copy go mod files first (better caching)
 COPY backend/go.mod backend/go.sum ./
+# The backend resolves the MIT SDK through a local module replacement.
+COPY plugin-sdk/go /app/plugin-sdk/go
 # 跨构建保留模块缓存，重试临时下载故障时无需重新获取全部依赖。
 RUN --mount=type=cache,id=tokenrouter-gomod,target=/go/pkg/mod \
     go mod download

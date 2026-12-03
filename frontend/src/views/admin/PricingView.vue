@@ -361,17 +361,18 @@
               :title="t('admin.pricing.form.modelPricing')"
               :empty-text="t('admin.pricing.form.noPricingRules')"
               test-id="model-pricing-entries"
+              :removable="false"
               @add="addPricingEntry(sIdx)"
-              @remove="removePricingEntry(sIdx, $event)"
             >
               <template #row="{ item: entry, index: idx }">
                 <PricingEntryCard
                   :entry="entry"
-                  :removable="false"
+                  allow-reference
                   enable-time-pricing
                   enable-tier-multipliers
                   enable-independent-pricing
                   @update="updatePricingEntry(sIdx, idx, $event)"
+                  @remove="removePricingEntry(sIdx, idx)"
                 />
               </template>
             </RuleListEditor>
@@ -511,12 +512,12 @@
                     :empty-text="t('admin.pricing.form.noPricingRules')"
                     :test-id="`provider-rule-pricing-${ruleIndex}`"
                     @add="addRulePricingEntry(sIdx, ruleIndex)"
-                    @remove="removeRulePricingEntry(sIdx, ruleIndex, $event)"
+                    :removable="false"
                   >
-                    <template #row="{ item: entry }">
+                    <template #row="{ item: entry, index: idx }">
                       <PricingEntryCard
                         :entry="entry"
-                        :removable="false"
+                        @remove="removeRulePricingEntry(sIdx, ruleIndex, idx)"
                         @update="Object.assign(entry, $event)"
                       />
                     </template>
@@ -887,7 +888,10 @@ function addPricingEntry(sectionIdx: number) {
     input_price: null,
     output_price: null,
     cache_write_price: null,
+    cache_write_5m_price: null,
     cache_write_1h_price: null,
+    cache_write_30m_price: null,
+    cache_write_12h_price: null,
     cache_read_price: null,
     image_input_price: null,
     image_output_price: null,
@@ -937,7 +941,10 @@ function addRulePricingEntry(sectionIdx: number, ruleIndex: number) {
     input_price: null,
     output_price: null,
     cache_write_price: null,
+    cache_write_5m_price: null,
     cache_write_1h_price: null,
+    cache_write_30m_price: null,
+    cache_write_12h_price: null,
     cache_read_price: null,
     image_input_price: null,
     image_output_price: null,

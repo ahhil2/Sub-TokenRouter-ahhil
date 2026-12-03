@@ -86,24 +86,69 @@ type updatePricingConfigRequest struct {
 // modelPricingRequest carries optional model-card amounts, billing modifiers,
 // and interval inputs.
 type modelPricingRequest struct {
-	IndependentPricing           bool                     `json:"independent_pricing"`
-	Models                       []string                 `json:"models" binding:"required,min=1,max=100"`
-	BillingMode                  string                   `json:"billing_mode" binding:"omitempty,oneof=token per_request image video"`
-	PriceMultiplier              *float64                 `json:"price_multiplier" binding:"omitempty,min=0"`
-	FastModeMultiplier           *float64                 `json:"fast_mode_multiplier" binding:"omitempty,min=0"`
-	FastMultiplier               *float64                 `json:"fast_multiplier" binding:"omitempty,gt=0"`
-	FlexMultiplier               *float64                 `json:"flex_multiplier" binding:"omitempty,gt=0"`
-	MaxReasoningEffortMultiplier *float64                 `json:"max_reasoning_effort_multiplier" binding:"omitempty,gt=0"`
-	InputPrice                   *float64                 `json:"input_price" binding:"omitempty,min=0"`
-	OutputPrice                  *float64                 `json:"output_price" binding:"omitempty,min=0"`
-	CacheWritePrice              *float64                 `json:"cache_write_price" binding:"omitempty,min=0"`
-	CacheWrite1hPrice            *float64                 `json:"cache_write_1h_price" binding:"omitempty,min=0"`
-	CacheReadPrice               *float64                 `json:"cache_read_price" binding:"omitempty,min=0"`
-	ImageInputPrice              *float64                 `json:"image_input_price" binding:"omitempty,min=0"`
-	ImageOutputPrice             *float64                 `json:"image_output_price" binding:"omitempty,min=0"`
-	PerRequestPrice              *float64                 `json:"per_request_price" binding:"omitempty,min=0"`
-	Intervals                    []pricingIntervalRequest `json:"intervals"`
-	TimePricing                  *timePricingRequest      `json:"time_pricing"`
+	// IndependentPricing applies the configured unit price directly; user and
+	// subscription multipliers become one when this customer card is selected.
+	IndependentPricing bool `json:"independent_pricing"`
+	// ReferenceModel selects a concrete target in the same profile. Empty values
+	// retain custom prices; populated references reject supplied price overrides.
+	ReferenceModel string `json:"reference_model,omitempty"`
+
+	// Models supplies complete IDs or trailing-star patterns for card matching;
+	// configuration validation checks the submitted patterns and overlapping
+	// model rules.
+	Models []string `json:"models" binding:"required,min=1,max=100"` // complete model identity patterns
+	// BillingMode chooses the card's charging units; an empty input or stored
+	// value is converted to token mode for service and HTTP use.
+	BillingMode string `json:"billing_mode" binding:"omitempty,oneof=token per_request image video"` // token request image or video
+	// PriceMultiplier scales user amounts after card overrides, with nil leaving
+	// those amounts unchanged. Service validation requires an explicit price for
+	// a supplied factor; provider statistics uses its configured amounts
+	// directly.
+	PriceMultiplier *float64 `json:"price_multiplier" binding:"omitempty,min=0"` // configured amount scaling factor
+	// FastModeMultiplier and FastMultiplier retain legacy and current inputs.
+	// Conversion prefers a present FastMultiplier, including zero. Service
+	// validation requires explicit prices for the legacy factor and rejects
+	// nonpositive or nonfinite effective Fast factors. Provider-statistics
+	// writes reject either factor.
+	FastModeMultiplier *float64 `json:"fast_mode_multiplier" binding:"omitempty,min=0"` // legacy Fast scaling factor
+	FastMultiplier     *float64 `json:"fast_multiplier" binding:"omitempty,gt=0"`       // preferred Fast scaling factor
+	// FlexMultiplier and MaxReasoningEffortMultiplier override user token-card
+	// factors; nil retains inherited metadata. Supplied factors must be finite
+	// and positive, and the Max factor applies when the final forwarded effort
+	// is max. Provider-statistics writes reject these factors.
+	FlexMultiplier               *float64 `json:"flex_multiplier" binding:"omitempty,gt=0"`                 // configured Flex scaling factor
+	MaxReasoningEffortMultiplier *float64 `json:"max_reasoning_effort_multiplier" binding:"omitempty,gt=0"` // final max-effort scaling factor
+	// InputPrice, OutputPrice, CacheWritePrice, CacheWrite1hPrice, and
+	// CacheReadPrice retain optional amount presence through conversion. Nil
+	// leaves a bucket unspecified; a supplied zero remains available for its
+	// billing consumer to interpret.
+	InputPrice         *float64 `json:"input_price" binding:"omitempty,min=0"`           // USD per text-input token
+	OutputPrice        *float64 `json:"output_price" binding:"omitempty,min=0"`          // USD per text-output token
+	CacheWritePrice    *float64 `json:"cache_write_price" binding:"omitempty,min=0"`     // USD per uniform cache-write token
+	CacheWrite5mPrice  *float64 `json:"cache_write_5m_price" binding:"omitempty,min=0"`  // USD per five-minute write token
+	CacheWrite1hPrice  *float64 `json:"cache_write_1h_price" binding:"omitempty,min=0"`  // USD per hourly cache-write token
+	CacheWrite30mPrice *float64 `json:"cache_write_30m_price" binding:"omitempty,min=0"` // USD per thirty-minute write token
+	CacheWrite12hPrice *float64 `json:"cache_write_12h_price" binding:"omitempty,min=0"` // USD per twelve-hour write token
+	CacheReadPrice     *float64 `json:"cache_read_price" binding:"omitempty,min=0"`      // USD per cache-read token
+	// ImageInputPrice is the image-input subset rate; user token-card
+	// application uses the selected text-input amount when this field is omitted
+	// or zero.
+	ImageInputPrice *float64 `json:"image_input_price" binding:"omitempty,min=0"` // USD per image-input token
+	// ImageOutputPrice is a separately recorded image-output rate. User token
+	// pricing treats omitted or zero overrides as free image-output tokens.
+	ImageOutputPrice *float64 `json:"image_output_price" binding:"omitempty,min=0"` // USD per image-output token
+	// PerRequestPrice supplies the default charge for a request, image, or video
+	// unit. Nil leaves that default unspecified; a supplied zero remains an
+	// explicit free unit amount.
+	PerRequestPrice *float64 `json:"per_request_price" binding:"omitempty,min=0"` // USD per request or media unit
+	// Intervals supplies context ranges or labeled unit tiers according to
+	// BillingMode; user token resolution can inherit missing buckets while
+	// provider statistics uses its independent card rules.
+	Intervals []pricingIntervalRequest `json:"intervals"` // context or labeled unit tiers
+	// TimePricing supplies a user token-card schedule. Nil leaves it
+	// unspecified, and service writes remove schedules with no periods;
+	// populated schedules are rejected for provider-statistics cards.
+	TimePricing *timePricingRequest `json:"time_pricing"` // configured daily token-price schedule
 }
 
 // timePricingRequest carries a daily token-price schedule for administrator
@@ -141,14 +186,14 @@ type pricingIntervalRequest struct {
 	// CacheReadPrice retain optional interval amounts. User token intervals
 	// inherit missing buckets; provider statistics treats missing buckets under
 	// its independent price calculation.
-	InputPrice      *float64 `json:"input_price"`       // USD per interval input token
-	OutputPrice     *float64 `json:"output_price"`      // USD per interval output token
-	CacheWritePrice *float64 `json:"cache_write_price"` // USD per short-TTL interval cache-write token
-	// CacheWrite1hPrice supplies a separate hourly interval amount, including
-	// zero; absent hourly input lets an interval CacheWritePrice override cover
-	// that bucket.
-	CacheWrite1hPrice *float64 `json:"cache_write_1h_price"` // USD per hourly interval cache-write token
-	CacheReadPrice    *float64 `json:"cache_read_price"`     // USD per interval cache-read token
+	InputPrice         *float64 `json:"input_price"`           // USD per interval input token
+	OutputPrice        *float64 `json:"output_price"`          // USD per interval output token
+	CacheWritePrice    *float64 `json:"cache_write_price"`     // USD per uniform interval cache-write token
+	CacheWrite5mPrice  *float64 `json:"cache_write_5m_price"`  // USD per five-minute write token
+	CacheWrite1hPrice  *float64 `json:"cache_write_1h_price"`  // USD per hourly interval cache-write token
+	CacheWrite30mPrice *float64 `json:"cache_write_30m_price"` // USD per thirty-minute write token
+	CacheWrite12hPrice *float64 `json:"cache_write_12h_price"` // USD per twelve-hour write token
+	CacheReadPrice     *float64 `json:"cache_read_price"`      // USD per interval cache-read token
 	// InputMultiplier, OutputMultiplier, CacheWriteMultiplier, and
 	// CacheReadMultiplier scale inherited user token amounts when the
 	// corresponding explicit amount is absent. Provider statistics calculations
@@ -202,25 +247,67 @@ type pricingConfigResponse struct {
 // modelPricingResponse exposes one card's optional amounts, modifiers, and
 // ordered intervals.
 type modelPricingResponse struct {
-	IndependentPricing           bool                      `json:"independent_pricing"`
-	ID                           int64                     `json:"id"`
-	Models                       []string                  `json:"models"`
-	BillingMode                  string                    `json:"billing_mode"`
-	PriceMultiplier              *float64                  `json:"price_multiplier"`
-	FastModeMultiplier           *float64                  `json:"fast_mode_multiplier"`
-	FastMultiplier               *float64                  `json:"fast_multiplier"`
-	FlexMultiplier               *float64                  `json:"flex_multiplier"`
-	MaxReasoningEffortMultiplier *float64                  `json:"max_reasoning_effort_multiplier"`
-	InputPrice                   *float64                  `json:"input_price"`
-	OutputPrice                  *float64                  `json:"output_price"`
-	CacheWritePrice              *float64                  `json:"cache_write_price"`
-	CacheWrite1hPrice            *float64                  `json:"cache_write_1h_price"`
-	CacheReadPrice               *float64                  `json:"cache_read_price"`
-	ImageInputPrice              *float64                  `json:"image_input_price"`
-	ImageOutputPrice             *float64                  `json:"image_output_price"`
-	PerRequestPrice              *float64                  `json:"per_request_price"`
-	Intervals                    []pricingIntervalResponse `json:"intervals"`
-	TimePricing                  *timePricingResponse      `json:"time_pricing"`
+	// IndependentPricing applies the configured unit price directly; user and
+	// subscription multipliers become one when this customer card is selected.
+	IndependentPricing bool `json:"independent_pricing"`
+	// ReferenceModel selects a concrete target in the same profile. Empty values
+	// retain custom prices; populated references reject supplied price overrides.
+	ReferenceModel string `json:"reference_model,omitempty"`
+
+	ID int64 `json:"id"` // stored model-card row identifier
+	// Models supplies complete IDs or trailing-star patterns for card matching;
+	// configuration validation checks the submitted patterns and overlapping
+	// model rules.
+	Models []string `json:"models"` // complete model identity patterns
+	// BillingMode chooses the card's charging units; an empty input or stored
+	// value is converted to token mode for service and HTTP use.
+	BillingMode string `json:"billing_mode"` // token request image or video
+	// PriceMultiplier reports the stored user amount factor after overrides. Nil
+	// leaves user prices unscaled by this setting; provider statistics
+	// calculates its configured amounts directly.
+	PriceMultiplier *float64 `json:"price_multiplier"` // configured amount scaling factor
+	// FastModeMultiplier retains the stored legacy factor, and FastMultiplier
+	// reports the selected current factor. Conversion prefers a present current
+	// pointer, including zero; an absent current pointer exposes the legacy
+	// value through both fields.
+	FastModeMultiplier *float64 `json:"fast_mode_multiplier"` // legacy Fast scaling factor
+	FastMultiplier     *float64 `json:"fast_multiplier"`      // preferred Fast scaling factor
+	// FlexMultiplier and MaxReasoningEffortMultiplier report stored user token
+	// factors. Nil retains inherited metadata; the supplied Max factor scales
+	// token costs when the final forwarded effort is max. Provider statistics
+	// writes reject these factors.
+	FlexMultiplier               *float64 `json:"flex_multiplier"`                 // configured Flex scaling factor
+	MaxReasoningEffortMultiplier *float64 `json:"max_reasoning_effort_multiplier"` // final max-effort scaling factor
+	// InputPrice, OutputPrice, CacheWritePrice, CacheWrite1hPrice, and
+	// CacheReadPrice retain optional amount presence through conversion. Nil
+	// leaves a bucket unspecified; a supplied zero remains available for its
+	// billing consumer to interpret.
+	InputPrice         *float64 `json:"input_price"`           // USD per text-input token
+	OutputPrice        *float64 `json:"output_price"`          // USD per text-output token
+	CacheWritePrice    *float64 `json:"cache_write_price"`     // USD per uniform cache-write token
+	CacheWrite5mPrice  *float64 `json:"cache_write_5m_price"`  // USD per five-minute write token
+	CacheWrite1hPrice  *float64 `json:"cache_write_1h_price"`  // USD per hourly cache-write token
+	CacheWrite30mPrice *float64 `json:"cache_write_30m_price"` // USD per thirty-minute write token
+	CacheWrite12hPrice *float64 `json:"cache_write_12h_price"` // USD per twelve-hour write token
+	CacheReadPrice     *float64 `json:"cache_read_price"`      // USD per cache-read token
+	// ImageInputPrice is the image-input subset rate; user token-card
+	// application uses the selected text-input amount when this field is omitted
+	// or zero.
+	ImageInputPrice *float64 `json:"image_input_price"` // USD per image-input token
+	// ImageOutputPrice is a separately recorded image-output rate. User token
+	// pricing treats omitted or zero overrides as free image-output tokens.
+	ImageOutputPrice *float64 `json:"image_output_price"` // USD per image-output token
+	// PerRequestPrice exposes the optional stored unit default. Nil means the
+	// card provides no default amount; zero represents a configured free unit.
+	PerRequestPrice *float64 `json:"per_request_price"` // USD per request or media unit
+	// Intervals supplies context ranges or labeled unit tiers according to
+	// BillingMode; user token resolution can inherit missing buckets while
+	// provider statistics uses its independent card rules.
+	Intervals []pricingIntervalResponse `json:"intervals"` // context or labeled unit tiers
+	// TimePricing exposes a stored user token-card schedule. Nil carries no
+	// card-level rule; service writes normalize empty period lists to nil and
+	// reject populated schedules in provider-statistics cards.
+	TimePricing *timePricingResponse `json:"time_pricing"` // configured daily token-price schedule
 }
 
 // timePricingResponse exposes a card's daily schedule with copied period
@@ -259,14 +346,14 @@ type pricingIntervalResponse struct {
 	// CacheReadPrice retain optional interval amounts. User token intervals
 	// inherit missing buckets; provider statistics treats missing buckets under
 	// its independent price calculation.
-	InputPrice      *float64 `json:"input_price"`       // USD per interval input token
-	OutputPrice     *float64 `json:"output_price"`      // USD per interval output token
-	CacheWritePrice *float64 `json:"cache_write_price"` // USD per short-TTL interval cache-write token
-	// CacheWrite1hPrice supplies a separate hourly interval amount, including
-	// zero; absent hourly input lets an interval CacheWritePrice override cover
-	// that bucket.
-	CacheWrite1hPrice *float64 `json:"cache_write_1h_price"` // USD per hourly interval cache-write token
-	CacheReadPrice    *float64 `json:"cache_read_price"`     // USD per interval cache-read token
+	InputPrice         *float64 `json:"input_price"`           // USD per interval input token
+	OutputPrice        *float64 `json:"output_price"`          // USD per interval output token
+	CacheWritePrice    *float64 `json:"cache_write_price"`     // USD per uniform interval cache-write token
+	CacheWrite5mPrice  *float64 `json:"cache_write_5m_price"`  // USD per five-minute write token
+	CacheWrite1hPrice  *float64 `json:"cache_write_1h_price"`  // USD per hourly interval cache-write token
+	CacheWrite30mPrice *float64 `json:"cache_write_30m_price"` // USD per thirty-minute write token
+	CacheWrite12hPrice *float64 `json:"cache_write_12h_price"` // USD per twelve-hour write token
+	CacheReadPrice     *float64 `json:"cache_read_price"`      // USD per interval cache-read token
 	// InputMultiplier, OutputMultiplier, CacheWriteMultiplier, and
 	// CacheReadMultiplier scale inherited user token amounts when the
 	// corresponding explicit amount is absent. Provider statistics calculations
@@ -397,6 +484,7 @@ func pricingToResponse(p *routing.ModelPricingEntry) modelPricingResponse {
 		ID: p.ID,
 
 		Models:                       models,
+		ReferenceModel:               p.ReferenceModel,
 		BillingMode:                  billingMode,
 		IndependentPricing:           p.IndependentPricing,
 		PriceMultiplier:              p.PriceMultiplier,
@@ -407,13 +495,14 @@ func pricingToResponse(p *routing.ModelPricingEntry) modelPricingResponse {
 		InputPrice:                   p.InputPrice,
 		OutputPrice:                  p.OutputPrice,
 		CacheWritePrice:              p.CacheWritePrice,
-		CacheWrite1hPrice:            p.CacheWrite1hPrice,
-		CacheReadPrice:               p.CacheReadPrice,
-		ImageInputPrice:              p.ImageInputPrice,
-		ImageOutputPrice:             p.ImageOutputPrice,
-		PerRequestPrice:              p.PerRequestPrice,
-		Intervals:                    intervals,
-		TimePricing:                  timePricingToResponse(p.TimePricing),
+		CacheWrite5mPrice:            p.CacheWrite5mPrice,
+		CacheWrite1hPrice:            p.CacheWrite1hPrice, CacheWrite30mPrice: p.CacheWrite30mPrice, CacheWrite12hPrice: p.CacheWrite12hPrice,
+		CacheReadPrice:   p.CacheReadPrice,
+		ImageInputPrice:  p.ImageInputPrice,
+		ImageOutputPrice: p.ImageOutputPrice,
+		PerRequestPrice:  p.PerRequestPrice,
+		Intervals:        intervals,
+		TimePricing:      timePricingToResponse(p.TimePricing),
 	}
 }
 
@@ -445,14 +534,15 @@ func timePricingToResponse(value *routing.TimePricingConfig) *timePricingRespons
 // them as read-only while encoding.
 func intervalToResponse(iv routing.PricingInterval) pricingIntervalResponse {
 	return pricingIntervalResponse{
-		ID:                   iv.ID,
-		MinTokens:            iv.MinTokens,
-		MaxTokens:            iv.MaxTokens,
-		TierLabel:            iv.TierLabel,
-		InputPrice:           iv.InputPrice,
-		OutputPrice:          iv.OutputPrice,
-		CacheWritePrice:      iv.CacheWritePrice,
-		CacheWrite1hPrice:    iv.CacheWrite1hPrice,
+		ID:                iv.ID,
+		MinTokens:         iv.MinTokens,
+		MaxTokens:         iv.MaxTokens,
+		TierLabel:         iv.TierLabel,
+		InputPrice:        iv.InputPrice,
+		OutputPrice:       iv.OutputPrice,
+		CacheWritePrice:   iv.CacheWritePrice,
+		CacheWrite5mPrice: iv.CacheWrite5mPrice,
+		CacheWrite1hPrice: iv.CacheWrite1hPrice, CacheWrite30mPrice: iv.CacheWrite30mPrice, CacheWrite12hPrice: iv.CacheWrite12hPrice,
 		CacheReadPrice:       iv.CacheReadPrice,
 		InputMultiplier:      iv.InputMultiplier,
 		OutputMultiplier:     iv.OutputMultiplier,
@@ -482,13 +572,14 @@ func pricingRequestToService(reqs []modelPricingRequest) []routing.ModelPricingE
 		intervals := make([]routing.PricingInterval, 0, len(r.Intervals))
 		for _, iv := range r.Intervals {
 			intervals = append(intervals, routing.PricingInterval{
-				MinTokens:            iv.MinTokens,
-				MaxTokens:            iv.MaxTokens,
-				TierLabel:            iv.TierLabel,
-				InputPrice:           iv.InputPrice,
-				OutputPrice:          iv.OutputPrice,
-				CacheWritePrice:      iv.CacheWritePrice,
-				CacheWrite1hPrice:    iv.CacheWrite1hPrice,
+				MinTokens:         iv.MinTokens,
+				MaxTokens:         iv.MaxTokens,
+				TierLabel:         iv.TierLabel,
+				InputPrice:        iv.InputPrice,
+				OutputPrice:       iv.OutputPrice,
+				CacheWritePrice:   iv.CacheWritePrice,
+				CacheWrite5mPrice: iv.CacheWrite5mPrice,
+				CacheWrite1hPrice: iv.CacheWrite1hPrice, CacheWrite30mPrice: iv.CacheWrite30mPrice, CacheWrite12hPrice: iv.CacheWrite12hPrice,
 				CacheReadPrice:       iv.CacheReadPrice,
 				InputMultiplier:      iv.InputMultiplier,
 				OutputMultiplier:     iv.OutputMultiplier,
@@ -500,6 +591,7 @@ func pricingRequestToService(reqs []modelPricingRequest) []routing.ModelPricingE
 		}
 		result = append(result, routing.ModelPricingEntry{
 			Models:                       r.Models,
+			ReferenceModel:               r.ReferenceModel,
 			BillingMode:                  billingMode,
 			IndependentPricing:           r.IndependentPricing,
 			PriceMultiplier:              r.PriceMultiplier,
@@ -510,13 +602,14 @@ func pricingRequestToService(reqs []modelPricingRequest) []routing.ModelPricingE
 			InputPrice:                   r.InputPrice,
 			OutputPrice:                  r.OutputPrice,
 			CacheWritePrice:              r.CacheWritePrice,
-			CacheWrite1hPrice:            r.CacheWrite1hPrice,
-			CacheReadPrice:               r.CacheReadPrice,
-			ImageInputPrice:              r.ImageInputPrice,
-			ImageOutputPrice:             r.ImageOutputPrice,
-			PerRequestPrice:              r.PerRequestPrice,
-			Intervals:                    intervals,
-			TimePricing:                  timePricingRequestToService(r.TimePricing),
+			CacheWrite5mPrice:            r.CacheWrite5mPrice,
+			CacheWrite1hPrice:            r.CacheWrite1hPrice, CacheWrite30mPrice: r.CacheWrite30mPrice, CacheWrite12hPrice: r.CacheWrite12hPrice,
+			CacheReadPrice:   r.CacheReadPrice,
+			ImageInputPrice:  r.ImageInputPrice,
+			ImageOutputPrice: r.ImageOutputPrice,
+			PerRequestPrice:  r.PerRequestPrice,
+			Intervals:        intervals,
+			TimePricing:      timePricingRequestToService(r.TimePricing),
 		})
 	}
 	return result
@@ -763,13 +856,18 @@ func (h *PricingHandler) GetModelDefaultPricing(c *gin.Context) {
 	}
 
 	cacheWritePrice := pricing.CacheCreationPricePerToken
-	var cacheWrite1hPrice *float64
-	// Keep the aggregate cache-write amount when no positive 5m amount exists;
-	// breakdown metadata still exposes its 1h amount, including zero.
-	if pricing.SupportsCacheBreakdown {
-		if pricing.CacheCreation5mPrice > 0 {
-			cacheWritePrice = pricing.CacheCreation5mPrice
+	var cacheWrite5mPrice, cacheWrite1hPrice *float64
+	// Expose explicit 5m and 1h pointers for split-TTL models while keeping the
+	// legacy aggregate cache_write_price value intact for existing consumers.
+	if pricing.SupportsCacheBreakdown || pricing.CacheCreation5mPriceExplicit {
+		short := cacheWritePrice
+		if pricing.CacheCreation5mPriceExplicit || pricing.CacheCreation5mPrice > 0 {
+			short = pricing.CacheCreation5mPrice
+			cacheWritePrice = short
 		}
+		cacheWrite5mPrice = &short
+	}
+	if pricing.SupportsCacheBreakdown {
 		cacheWrite1hPrice = &pricing.CacheCreation1hPrice
 	}
 	httpx.Success(c, gin.H{
@@ -777,7 +875,10 @@ func (h *PricingHandler) GetModelDefaultPricing(c *gin.Context) {
 		"input_price":                     pricing.InputPricePerToken,
 		"output_price":                    pricing.OutputPricePerToken,
 		"cache_write_price":               cacheWritePrice,
+		"cache_write_5m_price":            cacheWrite5mPrice,
 		"cache_write_1h_price":            cacheWrite1hPrice,
+		"cache_write_30m_price":           pricing.CacheCreation30mPrice,
+		"cache_write_12h_price":           pricing.CacheCreation12hPrice,
 		"cache_read_price":                pricing.CacheReadPricePerToken,
 		"max_reasoning_effort_multiplier": pricing.MaxReasoningEffortMultiplier,
 		"image_input_price":               pricing.ImageInputPricePerToken,

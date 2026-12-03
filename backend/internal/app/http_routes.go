@@ -29,7 +29,7 @@ import (
 // security middleware. Panel routes share authentication, backend-mode policy,
 // limits, and audit instances assembled once by the application. Gateway
 // registration uses the engine directly for protocol paths, while
-// authentication, user, administrator, payment, and page registrars receive the
+// authentication, user, administrator, plugin, payment, and page registrars receive the
 // /api/v1 group.
 
 // httpRouteSecurity carries the assembled guards and limiters used by route
@@ -57,6 +57,8 @@ type (
 	adminRouteMount func(*gin.RouterGroup, httpRouteSecurity, gin.HandlerFunc)
 	// gatewayRouteMount registers protocol endpoints directly on the Gin engine.
 	gatewayRouteMount func(*gin.Engine)
+	// pluginRouteMount registers plugin contributions with shared panel security middleware.
+	pluginRouteMount func(*gin.RouterGroup, httpRouteSecurity)
 	// paymentRouteMount registers payment routes under the supplied panel group.
 	paymentRouteMount func(*gin.RouterGroup, httpRouteSecurity)
 )
@@ -65,7 +67,7 @@ type (
 // callback. It mounts panel families under /api/v1, passes the engine to
 // gateway registration, and retains idempotency dependencies as Wire
 // construction requirements.
-func provideHTTPRouteMount(auth authRouteMount, user userRouteMount, admin adminRouteMount, gateway gatewayRouteMount, payment paymentRouteMount,
+func provideHTTPRouteMount(auth authRouteMount, user userRouteMount, admin adminRouteMount, gateway gatewayRouteMount, payment paymentRouteMount, plugins pluginRouteMount,
 	_ *idempotency.IdempotencyCoordinator, _ *idempotency.IdempotencyCleanupService,
 ) httpRouteMount {
 	return func(r *gin.Engine, security httpRouteSecurity, catalog gin.HandlerFunc, pages func(*gin.RouterGroup)) {
@@ -73,6 +75,7 @@ func provideHTTPRouteMount(auth authRouteMount, user userRouteMount, admin admin
 		auth(v1, security)
 		user(v1, security)
 		admin(v1, security, catalog)
+		plugins(v1, security)
 		gateway(r)
 		payment(v1, security)
 		pages(v1)
@@ -110,12 +113,10 @@ func provideAuthRouteMount(eModelMarketplace *routinghttp.MarketplaceHandler,
 }
 
 // provideGatewayRouteMount returns gateway registration with the assembled
-// protocol handlers and middleware. Responses WS, usage, and Qoder Chat method
+// protocol handlers and middleware. Responses WS and public usage method
 // callbacks are captured, and batch-image routes are added through the gateway
 // registrar callback.
 func provideGatewayRouteMount(eCountTokensHTTP *gatewayhttp.CountTokensHandler,
-	eQoderCompatibleHTTP *gatewayhttp.QoderCompatibleHandler,
-	eCompatibleTextHTTP *gatewayhttp.CompatibleTextHandler,
 	eGeminiNativeHTTP *gatewayhttp.GeminiNativeHandler,
 	eOpenAITextHTTP *gatewayhttp.OpenAITextHandler,
 	eOpenAITokensHTTP *gatewayhttp.OpenAITokensHandler,
@@ -127,12 +128,11 @@ func provideGatewayRouteMount(eCountTokensHTTP *gatewayhttp.CountTokensHandler,
 	eLiveHTTP *gatewayhttp.LiveHandler,
 	eSearchHTTP *gatewayhttp.SearchHandler,
 	ePublicUsage *usagehttp.PublicUsageHandler,
-	eQoderChat *gatewayhttp.QoderChatHandler,
 	batch *batchhttp.BatchImageHandler,
 	options gatewayhttp.RouteMiddleware,
 ) gatewayRouteMount {
 	return func(r *gin.Engine) {
-		gatewayhttp.RegisterGatewayRoutes(r, gatewayhttp.RouteEndpoints{CountTokens: eCountTokensHTTP, QoderCompatible: eQoderCompatibleHTTP, CompatibleText: eCompatibleTextHTTP, GeminiNative: eGeminiNativeHTTP, OpenAIText: eOpenAITextHTTP, OpenAITokens: eOpenAITokensHTTP, ResponsesWS: eResponsesWSHTTP.ResponsesWebSocket, Models: eModelsHTTP, Messages: eMessagesHTTP, Media: eMediaHTTP, Auxiliary: eAuxiliaryHTTP, Live: eLiveHTTP, Search: eSearchHTTP, PublicUsage: ePublicUsage.Usage, QoderChat: eQoderChat.ChatCompletions}, options, func(group *gin.RouterGroup) { batchhttp.RegisterGatewayRoutes(group, batch) })
+		gatewayhttp.RegisterGatewayRoutes(r, gatewayhttp.RouteEndpoints{CountTokens: eCountTokensHTTP, GeminiNative: eGeminiNativeHTTP, OpenAIText: eOpenAITextHTTP, OpenAITokens: eOpenAITokensHTTP, ResponsesWS: eResponsesWSHTTP.ResponsesWebSocket, Models: eModelsHTTP, Messages: eMessagesHTTP, Media: eMediaHTTP, Auxiliary: eAuxiliaryHTTP, Live: eLiveHTTP, Search: eSearchHTTP, PublicUsage: ePublicUsage.Usage}, options, func(group *gin.RouterGroup) { batchhttp.RegisterGatewayRoutes(group, batch) })
 	}
 }
 
@@ -147,9 +147,9 @@ func providePaymentRouteMount(user *paymenthttp.PaymentHandler, webhook *payment
 }
 
 // provideUserRouteMount mounts user resources after JWT, backend-mode, panel,
-// and audit middleware. Team routes receive step-up protection, and usage plus
-// creative registrars receive the heavy-query limiter in addition to those
-// group guards.
+// and audit middleware. Team routes receive step-up protection, usage plus
+// creative registrars receive the heavy-query limiter, and signed usage-export
+// downloads mount on /api/v1 under the public-IP limiter.
 func provideUserRouteMount(
 	eModelMarketplace *routinghttp.MarketplaceHandler,
 	eUserPromotion *promotionhttp.UserHandler,
@@ -181,6 +181,7 @@ func provideUserRouteMount(
 		routinghttp.RegisterUserMarketplaceRoutes(authenticated, eModelMarketplace)
 		teamhttp.RegisterUserRoutes(authenticated, eTeam, security.StepUp)
 		usagehttp.RegisterUserRoutes(authenticated, eUsage, security.Panel.Heavy())
+		usagehttp.RegisterPublicExportDownloadRoutes(v1, eUsage, security.Panel.PublicIP())
 		creativehttp.RegisterUserRoutes(authenticated, eCreative, security.Panel.Heavy())
 		sitehttp.RegisterUserRoutes(authenticated, eAnnouncement)
 		sitehttp.RegisterMessageRoutes(authenticated, eMessages, security.Admin, security.Panel.Heavy())

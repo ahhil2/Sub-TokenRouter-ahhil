@@ -1,23 +1,29 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import Select from '@/components/common/Select.vue'
 import Skeleton from '@/components/common/Skeleton.vue'
 import FilterDropdown from '@/components/common/FilterDropdown.vue'
 import FilterField from '@/components/common/FilterField.vue'
+import FilterOptions from '@/components/common/FilterOptions.vue'
+import { platformIconClass } from '@/utils/platformColors'
+import type { ProviderPlatform } from '@/api/admin/providers.types'
+import PlatformIcon from '@/components/common/PlatformIcon.vue'
+import ProviderIcon from '@/components/common/ProviderIcon.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
-import {
-  opsAPI,
-  type OpsDashboardOverview,
-  type OpsMetricThresholds,
-  type OpsRealtimeTrafficSummary,
-} from '@/api/admin/ops'
+import type { OpsDashboardOverview, OpsMetricThresholds } from '@/api/admin/ops.types'
 import type { OpsRequestDetailsPreset } from './OpsRequestDetailsModal.vue'
 import { useAdminSettingsStore } from '@/stores'
 import { formatBytes, formatNumber } from '@/utils/format'
 import { buildOpsPlatformOptions } from '../platformOptions'
+import { useOpsRealtimeTraffic } from '../composables/useOpsRealtimeTraffic'
+import {
+  buildOpsDiagnosisReport,
+  formatDateTimeLocalInput,
+  parseDateTimeLocalInputToISO,
+  type DiagnosisItem,
+} from '../utils/opsDiagnosis'
 import { formatMemorySizeMB } from '../utils/opsFormatters'
 
 // OpsDashboardHeader.vue presents dashboard filters, traffic summaries, health
@@ -73,6 +79,7 @@ interface Props {
   groups?: Array<{
     id: number // persisted group identifier
     name: string // group selector display name
+    display_brand?: string // group badge brand, drawn as the filter icon
   }>
 }
 
@@ -212,14 +219,12 @@ const timeRangeOptions = computed(() => [
   },
 ])
 
-const groupOptions = computed(() => {
-  const groups = props.groups ?? []
-  const filtered = groups
-  return [
-    { value: null, label: t('common.all') },
-    ...filtered.map((g) => ({ value: g.id, label: g.name })),
-  ]
-})
+// groupOptions prepends the unfiltered choice to the supplied groups and keeps each
+// group's display brand for its filter-row icon.
+const groupOptions = computed(() => [
+  { value: null, label: t('common.all') },
+  ...(props.groups ?? []).map((g) => ({ value: g.id, label: g.name, brand: g.display_brand })),
+])
 
 // activeFilterCount counts platform, group, and nondefault range selections for
 // the filter dropdown indicator in the toolbar.
@@ -257,16 +262,16 @@ function handleGroupChange(val: string | number | boolean | null) {
 }
 
 // handleTimeRangeChange opens an editor for custom ranges or emits the chosen
-// preset. The editor starts with the previous hour encoded as sliced ISO
-// timestamp strings and defers publication until confirmation.
+// preset. The editor starts with the previous hour encoded in local calendar
+// time and defers publication until confirmation.
 function handleTimeRangeChange(val: string | number | boolean | null) {
   const newValue = String(val || '1h')
   if (newValue === 'custom') {
-    // Seed the editor with a one-hour interval.
+    // Seed the editor with a one-hour local interval without UTC offset drift.
     const now = new Date()
     const oneHourAgo = new Date(now.getTime() - 60 * 60 * 1000)
-    customStartTimeInput.value = oneHourAgo.toISOString().slice(0, 16)
-    customEndTimeInput.value = now.toISOString().slice(0, 16)
+    customStartTimeInput.value = formatDateTimeLocalInput(oneHourAgo)
+    customEndTimeInput.value = formatDateTimeLocalInput(now)
     showCustomTimeRangeDialog.value = true
   } else {
     emit('update:timeRange', newValue)
@@ -274,17 +279,15 @@ function handleTimeRangeChange(val: string | number | boolean | null) {
 }
 
 // handleCustomTimeRangeConfirm converts both editor inputs into ISO timestamps
-// before publishing the selection. Empty inputs leave the editor open; parseable
-// values are expected because conversion errors are not caught.
+// before publishing the selection. Empty or invalid inputs leave the editor open.
 //
 // The timestamp event precedes the custom-mode event so the parent range watcher
 // can see both bounds when it builds query parameters. This ordering also
-// supports editing bounds while custom mode is already selected. The editor
-// closes after both events have been emitted to its owner.
+// supports editing bounds while custom mode is already selected.
 function handleCustomTimeRangeConfirm() {
-  if (!customStartTimeInput.value || !customEndTimeInput.value) return
-  const startTime = new Date(customStartTimeInput.value).toISOString()
-  const endTime = new Date(customEndTimeInput.value).toISOString()
+  const startTime = parseDateTimeLocalInputToISO(customStartTimeInput.value)
+  const endTime = parseDateTimeLocalInputToISO(customEndTimeInput.value)
+  if (!startTime || !endTime) return
   // Emit custom time range first so the parent can build correct API params when
   // it reacts to timeRange switching to "custom".
   emit('update:customTimeRange', startTime, endTime)
@@ -389,101 +392,39 @@ function getThresholdColorClass(level: ThresholdLevel): string {
 const totalRequestsLabel = computed(() => formatNumber(overview.value?.request_count_total ?? 0))
 const totalTokensLabel = computed(() => formatNumber(overview.value?.token_consumed ?? 0))
 
-// Realtime request state stores short-window measurements and identifies the
-// query whose active request may publish them. Filter changes and unmounting
-// advance the sequence before an older response can update the header.
-const realtimeTrafficSummary = ref<OpsRealtimeTrafficSummary | null>(null)
-const realtimeTrafficLoading = ref(false)
-let realtimeFetchController: AbortController | null = null
-let realtimeFetchSeq = 0
-let realtimeFetchKey: string | null = null
-const realtimeQueryKey = computed(() =>
-  JSON.stringify([realtimeWindow.value, props.platform, props.groupId]),
-)
+const { realtimeTrafficSummary, loadRealtimeTrafficSummary, applyDisabledMonitoringState } =
+  useOpsRealtimeTraffic({
+    window: realtimeWindow,
+    getPlatform: () => props.platform,
+    getGroupId: () => props.groupId,
+    isMonitoringEnabled: () => adminSettingsStore.opsRealtimeMonitoringEnabled,
+    onServerDisabled: () => adminSettingsStore.setOpsRealtimeMonitoringEnabledLocal(false),
+  })
 
-// loadRealtimeTrafficSummary queries the selected short traffic window and
-// execution filters. Repeated requests for the active query share its pending
-// read; a changed query cancels that read and clears its measurements.
-//
-// Each response checks both its generation and query before publishing data or
-// monitoring settings. Disabled monitoring and failed current reads leave an
-// unavailable summary, rendered as dashes. Cancellation and superseded requests
-// produce no failure feedback, and only the current generation releases loading
-// state so an older completion cannot enable overlapping refreshes.
-async function loadRealtimeTrafficSummary() {
-  const queryKey = realtimeQueryKey.value
-  const enabled = adminSettingsStore.opsRealtimeMonitoringEnabled
-  if (enabled && realtimeTrafficLoading.value && realtimeFetchKey === queryKey) return
-
-  // Replacing a query cancels its pending request before assigning a new owner;
-  // sequence checks also reject transports that deliver a response after cancellation.
-  realtimeFetchController?.abort()
-  realtimeFetchSeq += 1
-  const fetchSeq = realtimeFetchSeq
-  if (realtimeFetchKey !== queryKey || !enabled) {
-    realtimeTrafficSummary.value = null
-  }
-  realtimeFetchKey = queryKey
-  if (!enabled) {
-    realtimeFetchController = null
-    realtimeTrafficLoading.value = false
-    return
-  }
-  const controller = new AbortController()
-  realtimeFetchController = controller
-  realtimeTrafficLoading.value = true
-  try {
-    const res = await opsAPI.getRealtimeTrafficSummary(
+watch(
+  () =>
+    [
       realtimeWindow.value,
       props.platform,
       props.groupId,
-      { signal: controller.signal },
-    )
-    if (
-      fetchSeq !== realtimeFetchSeq ||
-      controller.signal.aborted ||
-      queryKey !== realtimeQueryKey.value
-    )
-      return
-    if (res && res.enabled === false) {
-      adminSettingsStore.setOpsRealtimeMonitoringEnabledLocal(false)
-    }
-    realtimeTrafficSummary.value = res?.summary ?? null
-  } catch (err: any) {
-    if (
-      fetchSeq !== realtimeFetchSeq ||
-      controller.signal.aborted ||
-      queryKey !== realtimeQueryKey.value ||
-      err?.code === 'ERR_CANCELED'
-    )
-      return
-    // Failed observations leave rates unavailable so a transport error cannot be
-    // mistaken for measured zero traffic in the current short window.
-    console.error('[OpsDashboardHeader] Failed to load realtime traffic summary', err)
-    realtimeTrafficSummary.value = null
-  } finally {
-    if (fetchSeq === realtimeFetchSeq) {
-      realtimeTrafficLoading.value = false
-      realtimeFetchController = null
-    }
-  }
-}
-
-watch(
-  () => [realtimeQueryKey.value, adminSettingsStore.opsRealtimeMonitoringEnabled] as const,
+      adminSettingsStore.opsRealtimeMonitoringEnabled,
+    ] as const,
   () => {
     loadRealtimeTrafficSummary()
   },
   { immediate: true },
 )
 
-// Unmounting invalidates pending traffic publications before cancellation, so a
-// late response cannot change shared monitoring settings after this header leaves.
-onUnmounted(() => {
-  realtimeFetchSeq += 1
-  realtimeFetchController?.abort()
-  realtimeFetchController = null
-})
+watch(
+  () => adminSettingsStore.opsRealtimeMonitoringEnabled,
+  (enabled) => {
+    if (!enabled) {
+      applyDisabledMonitoringState()
+    } else {
+      loadRealtimeTrafficSummary()
+    }
+  },
+)
 
 // Realtime traffic refresh follows the parent (OpsDashboard) refresh cadence.
 watch(
@@ -629,208 +570,11 @@ const dashOffset = computed(() => {
   return circumference.value - (score / 100) * circumference.value
 })
 
-// DiagnosisItem carries a translated severity, consequence, and optional action
-// for the health report.
-interface DiagnosisItem {
-  type: 'critical' | 'warning' | 'info' // diagnostic severity display band
-  message: string // translated diagnostic message text
-  impact: string // translated diagnostic consequence text
-  action?: string // optional translated recovery suggestion
-}
-
-// diagnosisReport combines resource, latency, error-rate, SLA, and score
-// observations into an ordered report. An absent overview yields no entries,
-// while an idle system returns an informational item before evaluating other
-// measurements.
-//
-// Resource conditions are appended first and health-score conditions last. Each
-// rule uses the fixed cutoffs in this computation, independently of configurable
-// metric badge thresholds. If no condition produces a report item, a healthy
-// informational entry fills the report so the populated header retains an
-// explanation.
-const diagnosisReport = computed<DiagnosisItem[]>(() => {
-  const ov = overview.value
-  if (!ov) return []
-
-  const report: DiagnosisItem[] = []
-
-  if (isSystemIdle.value) {
-    report.push({
-      type: 'info',
-      message: t('admin.ops.diagnosis.idle'),
-      impact: t('admin.ops.diagnosis.idleImpact'),
-    })
-    return report
-  }
-
-  // Resource diagnostics (highest priority)
-  const sm = ov.system_metrics
-  if (sm) {
-    if (sm.db_ok === false) {
-      report.push({
-        type: 'critical',
-        message: t('admin.ops.diagnosis.dbDown'),
-        impact: t('admin.ops.diagnosis.dbDownImpact'),
-        action: t('admin.ops.diagnosis.dbDownAction'),
-      })
-    }
-    if (sm.redis_ok === false) {
-      report.push({
-        type: 'warning',
-        message: t('admin.ops.diagnosis.redisDown'),
-        impact: t('admin.ops.diagnosis.redisDownImpact'),
-        action: t('admin.ops.diagnosis.redisDownAction'),
-      })
-    }
-
-    const cpuPct = sm.cpu_usage_percent ?? 0
-    if (cpuPct > 90) {
-      report.push({
-        type: 'critical',
-        message: t('admin.ops.diagnosis.cpuCritical', { usage: cpuPct.toFixed(1) }),
-        impact: t('admin.ops.diagnosis.cpuCriticalImpact'),
-        action: t('admin.ops.diagnosis.cpuCriticalAction'),
-      })
-    } else if (cpuPct > 80) {
-      report.push({
-        type: 'warning',
-        message: t('admin.ops.diagnosis.cpuHigh', { usage: cpuPct.toFixed(1) }),
-        impact: t('admin.ops.diagnosis.cpuHighImpact'),
-        action: t('admin.ops.diagnosis.cpuHighAction'),
-      })
-    }
-
-    const memPct = sm.memory_usage_percent ?? 0
-    if (memPct > 90) {
-      report.push({
-        type: 'critical',
-        message: t('admin.ops.diagnosis.memoryCritical', { usage: memPct.toFixed(1) }),
-        impact: t('admin.ops.diagnosis.memoryCriticalImpact'),
-        action: t('admin.ops.diagnosis.memoryCriticalAction'),
-      })
-    } else if (memPct > 85) {
-      report.push({
-        type: 'warning',
-        message: t('admin.ops.diagnosis.memoryHigh', { usage: memPct.toFixed(1) }),
-        impact: t('admin.ops.diagnosis.memoryHighImpact'),
-        action: t('admin.ops.diagnosis.memoryHighAction'),
-      })
-    }
-
-    const diskPct = sm.disk_usage_percent ?? 0
-    if (diskPct > 95) {
-      report.push({
-        type: 'critical',
-        message: t('admin.ops.diagnosis.diskCritical', { usage: diskPct.toFixed(1) }),
-        impact: t('admin.ops.diagnosis.diskCriticalImpact'),
-        action: t('admin.ops.diagnosis.diskCriticalAction'),
-      })
-    } else if (diskPct > 85) {
-      report.push({
-        type: 'warning',
-        message: t('admin.ops.diagnosis.diskHigh', { usage: diskPct.toFixed(1) }),
-        impact: t('admin.ops.diagnosis.diskHighImpact'),
-        action: t('admin.ops.diagnosis.diskHighAction'),
-      })
-    }
-  }
-
-  const ttftP99 = ov.ttft?.p99_ms ?? 0
-  // The diagnostic warning uses a fixed 500-millisecond first-token cutoff.
-  if (ttftP99 > 500) {
-    report.push({
-      type: 'warning',
-      message: t('admin.ops.diagnosis.ttftHigh', { ttft: ttftP99.toFixed(0) }),
-      impact: t('admin.ops.diagnosis.ttftHighImpact'),
-      action: t('admin.ops.diagnosis.ttftHighAction'),
-    })
-  }
-
-  // Error rate diagnostics (adjusted thresholds) Convert upstream error ratios
-  // into percentage-point diagnostic thresholds.
-  const upstreamRatePct = (ov.upstream_error_rate ?? 0) * 100
-  if (upstreamRatePct > 5) {
-    report.push({
-      type: 'critical',
-      message: t('admin.ops.diagnosis.upstreamCritical', { rate: upstreamRatePct.toFixed(2) }),
-      impact: t('admin.ops.diagnosis.upstreamCriticalImpact'),
-      action: t('admin.ops.diagnosis.upstreamCriticalAction'),
-    })
-  } else if (upstreamRatePct > 2) {
-    report.push({
-      type: 'warning',
-      message: t('admin.ops.diagnosis.upstreamHigh', { rate: upstreamRatePct.toFixed(2) }),
-      impact: t('admin.ops.diagnosis.upstreamHighImpact'),
-      action: t('admin.ops.diagnosis.upstreamHighAction'),
-    })
-  }
-
-  // Convert request error ratios into percentage-point diagnostic thresholds.
-  const errorPct = (ov.error_rate ?? 0) * 100
-  if (errorPct > 3) {
-    report.push({
-      type: 'critical',
-      message: t('admin.ops.diagnosis.errorHigh', { rate: errorPct.toFixed(2) }),
-      impact: t('admin.ops.diagnosis.errorHighImpact'),
-      action: t('admin.ops.diagnosis.errorHighAction'),
-    })
-  } else if (errorPct > 0.5) {
-    report.push({
-      type: 'warning',
-      message: t('admin.ops.diagnosis.errorElevated', { rate: errorPct.toFixed(2) }),
-      impact: t('admin.ops.diagnosis.errorElevatedImpact'),
-      action: t('admin.ops.diagnosis.errorElevatedAction'),
-    })
-  }
-
-  // SLA diagnostics Convert SLA ratios into percentage-point diagnostic
-  // thresholds.
-  const slaPct = (ov.sla ?? 0) * 100
-  if (slaPct < 90) {
-    report.push({
-      type: 'critical',
-      message: t('admin.ops.diagnosis.slaCritical', { sla: slaPct.toFixed(2) }),
-      impact: t('admin.ops.diagnosis.slaCriticalImpact'),
-      action: t('admin.ops.diagnosis.slaCriticalAction'),
-    })
-  } else if (slaPct < 98) {
-    report.push({
-      type: 'warning',
-      message: t('admin.ops.diagnosis.slaLow', { sla: slaPct.toFixed(2) }),
-      impact: t('admin.ops.diagnosis.slaLowImpact'),
-      action: t('admin.ops.diagnosis.slaLowAction'),
-    })
-  }
-
-  // Health score diagnostics (lowest priority)
-  if (healthScoreValue.value != null) {
-    if (healthScoreValue.value < 60) {
-      report.push({
-        type: 'critical',
-        message: t('admin.ops.diagnosis.healthCritical', { score: healthScoreValue.value }),
-        impact: t('admin.ops.diagnosis.healthCriticalImpact'),
-        action: t('admin.ops.diagnosis.healthCriticalAction'),
-      })
-    } else if (healthScoreValue.value < 90) {
-      report.push({
-        type: 'warning',
-        message: t('admin.ops.diagnosis.healthLow', { score: healthScoreValue.value }),
-        impact: t('admin.ops.diagnosis.healthLowImpact'),
-        action: t('admin.ops.diagnosis.healthLowAction'),
-      })
-    }
-  }
-
-  if (report.length === 0) {
-    report.push({
-      type: 'info',
-      message: t('admin.ops.diagnosis.healthy'),
-      impact: t('admin.ops.diagnosis.healthyImpact'),
-    })
-  }
-
-  return report
-})
+// diagnosisReport evaluates resource, TTFT, error-rate, SLA, and health-score
+// observations using operator-configured thresholds with default fallbacks.
+const diagnosisReport = computed<DiagnosisItem[]>(() =>
+  buildOpsDiagnosisReport(overview.value ?? null, props.thresholds, isSystemIdle.value, t),
+)
 
 // formatTimeShort renders valid heartbeat timestamps in the browser local time
 // format. Missing or invalid timestamps return a dash so the job details can
@@ -1186,26 +930,43 @@ function handleToolbarRefresh() {
         <template v-if="!props.fullscreen">
           <FilterDropdown
             :active-count="activeFilterCount"
-            :columns="2"
             trigger-class="flex rounded-control bg-gray-100 text-gray-500 transition-colors hover:bg-gray-200 dark:bg-dark-950 dark:text-gray-400 dark:hover:bg-dark-800 btn-icon-sm"
             @reset="resetOpsFilters"
           >
-            <FilterField :label="t('admin.ops.errorLog.platform')">
-              <Select
+            <FilterField :label="t('admin.ops.errorLog.platform')" icon="cloud">
+              <FilterOptions
                 :model-value="platform"
                 :options="platformOptions"
                 @update:model-value="handlePlatformChange"
-              />
+              >
+                <template #icon="{ value }">
+                  <PlatformIcon
+                    :platform="value as ProviderPlatform"
+                    size="md"
+                    :class="platformIconClass(String(value))"
+                  />
+                </template>
+              </FilterOptions>
             </FilterField>
-            <FilterField :label="t('admin.ops.errorLog.group')">
-              <Select
+            <FilterField :label="t('admin.ops.errorLog.group')" icon="folder">
+              <FilterOptions
                 :model-value="groupId"
                 :options="groupOptions"
+                searchable
                 @update:model-value="handleGroupChange"
-              />
+              >
+                <template #icon="{ option }">
+                  <ProviderIcon
+                    v-if="option?.brand"
+                    :brand="String(option.brand)"
+                    size="16px"
+                    hide-fallback
+                  />
+                </template>
+              </FilterOptions>
             </FilterField>
-            <FilterField :label="t('admin.dashboard.timeRange')" empty-value="1h" full>
-              <Select
+            <FilterField :label="t('admin.dashboard.timeRange')" icon="clock" empty-value="1h">
+              <FilterOptions
                 :model-value="timeRange"
                 :options="timeRangeOptions"
                 @update:model-value="handleTimeRangeChange"
@@ -1344,7 +1105,7 @@ function handleToolbarRefresh() {
 
                 <div class="space-y-3">
                   <div v-for="(item, idx) in diagnosisReport" :key="idx" class="flex gap-3">
-                    <div class="mt-0.5 shrink-0">
+                    <div class="shrink-0">
                       <Icon
                         name="xCircle"
                         size="sm"
@@ -1452,12 +1213,7 @@ function handleToolbarRefresh() {
           <div class="flex h-full flex-col justify-center py-2">
             <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-2">
-                <div class="relative flex h-3 w-3 shrink-0">
-                  <span
-                    class="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-75"
-                  ></span>
-                  <span class="relative inline-flex h-3 w-3 rounded-full bg-blue-500"></span>
-                </div>
+                <span class="h-3 w-3 shrink-0 rounded-full bg-blue-500" aria-hidden="true"></span>
                 <h3 class="text-xs font-bold uppercase tracking-wider text-gray-400">
                   {{ t('admin.ops.realtime.title') }}
                 </h3>

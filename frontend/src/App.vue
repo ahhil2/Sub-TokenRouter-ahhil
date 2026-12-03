@@ -5,6 +5,7 @@ import Toast from '@/components/common/Toast.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
 import { resolveRouteDocumentTitle } from '@/router/title'
 import AnnouncementPopup from '@/components/announcements/AnnouncementPopup.vue'
+import GlobalSearchPalette from '@/components/layout/search/GlobalSearchPalette.vue'
 import {
   useAppStore,
   useAuthStore,
@@ -15,8 +16,11 @@ import {
 import { getSetupStatus } from '@/api/setup'
 import { sanitizeUrl } from '@/utils/url'
 import { updateFavicon } from '@/utils/branding'
+import { usePluginsStore } from '@/stores/plugins'
 
-// App.vue renders the routed page and shared progress, toast, and announcement surfaces.
+// App.vue renders the routed page and shared progress, toast, announcement, and global
+// search surfaces. The search palette is mounted once here; header triggers on each page
+// open it through shared state.
 // It updates branding and document titles from reactive configuration, and refreshes
 // shared translated data when the locale changes. Announcement popups stay hidden on the
 // root destination and Home page.
@@ -37,6 +41,7 @@ const authStore = useAuthStore()
 const subscriptionStore = useSubscriptionStore()
 const announcementStore = useAnnouncementStore()
 const adminSettingsStore = useAdminSettingsStore()
+const pluginsStore = usePluginsStore()
 
 // shouldShowAnnouncementPopup gates the global popup surface to console destinations
 // while leaving the root and named Home page without popup rendering.
@@ -57,14 +62,20 @@ async function onLocaleChanged() {
   updateDocumentTitle()
 }
 
-// updateDocumentTitle applies route, site, and permitted custom-menu labels to the
-// browser tab.
+// updateDocumentTitle applies route, site, custom-menu, and accepted plugin page titles
+// to the browser tab. Discovery updates preserve the selected audience when descriptions
+// arrive after navigation or another branding refresh completes.
 function updateDocumentTitle() {
   const customMenuItems = [
     ...(appStore.cachedPublicSettings?.custom_menu_items ?? []),
     ...(authStore.isAdmin ? adminSettingsStore.customMenuItems : []),
   ]
-  document.title = resolveRouteDocumentTitle(route, appStore.siteName, customMenuItems)
+  document.title = resolveRouteDocumentTitle(
+    route,
+    appStore.siteName,
+    customMenuItems,
+    pluginsStore.plugins,
+  )
 }
 
 watch(
@@ -86,6 +97,7 @@ watch(
     () => appStore.cachedPublicSettings?.custom_menu_items,
     () => authStore.isAdmin,
     () => adminSettingsStore.customMenuItems,
+    () => pluginsStore.plugins,
   ],
   updateDocumentTitle,
   { deep: true },
@@ -168,6 +180,7 @@ onMounted(async () => {
 <template>
   <NavigationProgress />
   <RouterView />
+  <GlobalSearchPalette />
   <Toast />
   <AnnouncementPopup v-if="shouldShowAnnouncementPopup" />
 </template>

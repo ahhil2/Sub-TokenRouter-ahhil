@@ -120,6 +120,14 @@ func NormalizeOpenAIResponsesWebSocketCompatibilityBody(body []byte, provider *p
 		}
 		normalized = oauthBody
 		changed = changed || oauthChanged
+		// Codex WebSocket upstreams require a list even when the client uses the
+		// Responses string shorthand. Normalize only the selected OAuth forwarding copy.
+		if listBody, listChanged, listErr := openaiprotocol.NormalizeOpenAIResponsesStringInput(normalized); listErr != nil {
+			return body, false, listErr
+		} else if listChanged {
+			normalized, changed = listBody, true
+		}
+
 		for _, field := range openai.OpenAIChatGPTInternalUnsupportedFields {
 			if !gjson.GetBytes(normalized, field).Exists() {
 				continue

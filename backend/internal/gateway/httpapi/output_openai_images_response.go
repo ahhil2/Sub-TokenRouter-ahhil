@@ -73,7 +73,7 @@ func (p *OpenAIResponseOutput) ImageOptions(c *gin.Context) upstreamopenai.Image
 			// A client departure retains cancellation as the lifecycle outcome; other
 			// committed stream failures publish their intended status for Ops monitoring.
 			if c.Request != nil && c.Request.Context().Err() != nil {
-				markOpsStreamError(c, OpsStreamError{ErrType: err.ClientErrorType(), Code: err.Code, Message: err.ClientMessage(), IntendedStatus: err.ClientStatusCode()})
+				RecordOpsStreamError(c, OpsStreamError{ErrType: err.ClientErrorType(), Code: err.Code, Message: err.ClientMessage(), IntendedStatus: err.ClientStatusCode()})
 			} else {
 				MarkOpsStreamFailure(c, err.ClientErrorType(), err.Code, err.ClientMessage(), err.ClientStatusCode())
 			}
@@ -89,7 +89,7 @@ func (p *OpenAIResponseOutput) ImageOptions(c *gin.Context) upstreamopenai.Image
 
 		Summary: p.ImageNoOutputSummary,
 
-		AdjustedWrittenSize: func() int { return OpenAIImagesAdjustedWrittenSize(c) },
+		AdjustedWrittenSize: func() int { return HeartbeatAdjustedWrittenSize(c) },
 
 		RecordKeepalive: func(n int) { RecordOpenAIStreamKeepaliveBytes(c, n) },
 

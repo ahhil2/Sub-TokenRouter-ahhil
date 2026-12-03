@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,7 +10,6 @@ import (
 	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/bridge"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
@@ -46,14 +44,12 @@ const opsLocalForwardFailureKey = "ops_local_forward_failure"
 //
 // Heartbeat-adjusted bytes distinguish Images padding from response content,
 // and Compact content from keepalive-only commitment. Existing meaningful
-// committed output suppresses this fallback; padding can still receive JSON
-// and Compact keepalives can receive a terminal event. Cyber-warning evidence
-// supplies a request error and valid upstream status. Client-tool failures use
-// request-error output, and model-attribute failures retain their structured
-// status and reason; remaining errors receive the
-// generic 502 message. Stream-read failures keep their stable transport code,
-// and canceled requests retain committed status or select 499 before output.
-// True reports attempted presentation, not successful network delivery.
+// committed output or an already delivered terminal SSE frame suppresses this
+// fallback; padding can still receive JSON and Compact keepalives can receive a
+// terminal event. Cyber-warning evidence supplies a request error and valid
+// upstream status. Model-attribute failures retain their structured status and
+// reason; remaining errors receive the generic 502 message. True reports
+// attempted presentation, not successful network delivery.
 func (h OpenAIErrorOutput) EnsureResponse(c *gin.Context, streamStarted bool, err error) bool {
 	if c == nil || c.Writer == nil {
 		return false
@@ -80,7 +76,7 @@ func (h OpenAIErrorOutput) EnsureResponse(c *gin.Context, streamStarted bool, er
 		// A delivered terminal error retains its original provider evidence when
 		// a later reader shutdown also reports a transport interruption.
 		if previous, ok := GetOpsStreamError(c); ok &&
-			(GetOpenAIClientTransport(c) != OpenAIClientTransportWS || previous.Turn == c.GetInt(OpsStreamTurnKey)) {
+			(GetOpenAIClientTransport(c) != OpenAIClientTransportWS || previous.Turn == getOrCreateOpsRequestState(c).streamTurn) {
 			return false
 		}
 		c.Set(opsLocalForwardFailureKey, "network")
@@ -91,20 +87,18 @@ func (h OpenAIErrorOutput) EnsureResponse(c *gin.Context, streamStarted bool, er
 	imageKeepalivePaddingOnly := false
 	imageKeepaliveResponseWritten := false
 	if imageKeepalivePresent {
-		adjustedSize := OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c)
+		adjustedSize := HeartbeatAdjustedWrittenSize(c)
 		imageKeepalivePaddingOnly = adjustedSize < 0
 		imageKeepaliveResponseWritten = adjustedSize >= 0
 	}
-	compactKeepaliveHasMeaningfulOutput := compactKeepaliveCommitted && OpenAICompactKeepaliveAdjustedWrittenSize(c) > 0
-	// Dedicated commitment suppresses replacement after meaningful output, but
-	// a keepalive-only Compact commitment still needs its terminal Responses event.
-	if (IsResponseCommitted(c) && (!compactKeepaliveCommitted || compactKeepaliveHasMeaningfulOutput)) ||
+	compactKeepaliveHasMeaningfulOutput := compactKeepaliveCommitted && HeartbeatAdjustedWrittenSize(c) > 0
+	// Dedicated commitment or an already delivered terminal SSE frame suppresses
+	// replacement after meaningful output, while a keepalive-only Compact
+	// commitment still needs its terminal Responses event.
+	if TerminalSSEDelivered(c) ||
+		(IsResponseCommitted(c) && (!compactKeepaliveCommitted || compactKeepaliveHasMeaningfulOutput)) ||
 		(!compactKeepaliveCommitted && imageKeepaliveResponseWritten) {
 		return false
-	}
-	if toolError, ok := errors.AsType[*bridge.ClientToolAdaptationError](err); ok {
-		h.StreamError(c, http.StatusBadRequest, "invalid_request_error", toolError.Error(), streamStarted)
-		return true
 	}
 	if WriteOpenAIModelAttributeError(c, err, streamStarted) {
 		return true
@@ -181,9 +175,9 @@ func OpenAIForwardErrorAlreadyCommunicated(c *gin.Context, writerSizeBeforeForwa
 	if err == nil || c == nil || c.Writer == nil {
 		return false
 	}
-	// Compare the attempt's starting size against each heartbeat-adjusted count;
+	// Compare the attempt's starting size against the total adjusted byte count;
 	// keepalives alone provide no evidence that the returned error reached the client.
-	if OpenAICompactKeepaliveAdjustedWrittenSize(c) == writerSizeBeforeForward || OpenAIImagesJSONKeepaliveAdjustedWrittenSize(c) == writerSizeBeforeForward {
+	if HeartbeatAdjustedWrittenSize(c) == writerSizeBeforeForward {
 		return false
 	}
 	if GetOpsCyberPolicy(c) != nil {

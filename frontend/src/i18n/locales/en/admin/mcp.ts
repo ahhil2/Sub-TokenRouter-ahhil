@@ -4,12 +4,54 @@
 
 export default {
   mcp: {
+    oauth: {
+      switchSource: 'Switch access type',
+      requestExpires: 'Request expires',
+      authorizationExpires: 'Authorization expires',
+      search: 'Search applications',
+      name: 'Application name',
+      edit: 'Edit application authorization',
+      revoke: 'Revoke application',
+      revokeMessage:
+        'Revoke access for {name}? Its current connection and refresh credentials will stop working.',
+
+      empty: 'No applications authorized yet. Connect from your MCP client to authorize one.',
+      tokens: 'Manual tokens',
+      applications: 'Authorized applications',
+      client: 'Client identifier',
+      application: 'Application',
+      account: 'Signed-in account',
+      callback: 'Return address',
+      connectionExpires: 'Connection expires',
+      reconnect: 'Reconnect required',
+      connectionTitle: 'Connect with OAuth',
+      connectionHint:
+        'Enter this MCP URL in your client and choose OAuth. Sign in to review and authorize its access.',
+      frontendMissing: 'Set the frontend URL in system settings. OAuth uses that site address.',
+      frontendInvalid:
+        'The frontend URL must be a public HTTPS origin without a path, query or fragment. Loopback HTTP is supported for local development.',
+      siteSettings: 'Configure frontend URL',
+      statusUnavailable: 'OAuth status is unavailable. Refresh to try again.',
+      authorizeTitle: 'Authorize an application',
+      identityHint:
+        'Check the client identifier and return address. An application name alone does not verify who operates it.',
+      lifetimeHint:
+        'Authorization remains until you revoke it. The client must reconnect after 30 days without refreshing its connection.',
+      expired: 'This authorization request expired. Return to your client and connect again.',
+      deny: 'Deny',
+      authorize: 'Authorize',
+      callbackInvalid: 'The return address changed. Reconnect from your client.',
+    },
+
     authMethod: 'MCP access token',
     token: 'Access token',
     auditShort: 'Audit',
     skipBrowserConfirmation: 'Skip browser confirmation',
     skipConfirmationHint:
       'Authorized sensitive actions can run directly. Actions requiring recent two-factor verification or browser authorization still continue in the browser.',
+    redactToolResults: 'Redact tool results',
+    redactToolResultsHint:
+      'Mask fields in MCP tool results that may contain credentials. This can also hide useful data.',
     confirmationSkipped: 'Browser confirmation skipped',
     sensitiveOperation: 'Sensitive action',
     preset: 'Permission preset',
@@ -73,7 +115,7 @@ export default {
       users: 'Users',
     },
     noResults: 'No matching results',
-    title: 'MCP management',
+    title: 'MCP Management',
     description: 'Give agents access to the management operations you choose.',
     create: 'Create token',
     edit: 'Edit token',
@@ -86,8 +128,8 @@ export default {
     never: 'No expiry',
     lastUsed: 'Last used',
     unused: 'Not used yet',
-    active: 'Active',
     disabled: 'Disabled',
+    active: 'Active',
     expired: 'Expired',
     revoked: 'Revoked',
     revoke: 'Revoke',

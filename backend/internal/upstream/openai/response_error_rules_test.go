@@ -1,10 +1,12 @@
 package openai
 
 import (
+	"bytes"
 	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 
 	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 )
@@ -73,4 +75,40 @@ func TestExtractOpenAISSETerminalEventUsesEventField(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "error", eventType)
 	require.Equal(t, "provider failed", ExtractOpenAISSEErrorMessage(payload))
+}
+
+// TestSafetyReviewClientRedaction covers HTTP bodies and typed or untyped SSE
+// error data, including escaped JSON keys. Client copies omit private review
+// details while upstream evidence and ordinary error fields remain intact.
+func TestSafetyReviewClientRedaction(t *testing.T) {
+	for _, payload := range []string{
+		`{"error":{"code":"denied","message":"safe message","misalignment":{"private":"review-secret"}}}`,
+		`{"type":"error","error":{"code":"denied","message":"safe message","misalignment":["review-secret"]}}`,
+		`{"type":"response.failed","response":{"id":"resp_x","error":{"code":"denied","message":"safe message","misalignment":"review-secret"}}}`,
+		`{"response":{"id":"resp_x","error":{"code":"denied","message":"safe message","misalignment":null}}}`,
+		`{"response":{"error":{"code":"denied","misal\u0069gnment":"review-secret"}}}`,
+		`{"error":{"code":"denied","misalignment":"review-secret"},"response":{"error":{"code":"denied","misalignment":"review-secret"}}}`,
+	} {
+		original := []byte(payload)
+		preserved := bytes.Clone(original)
+		for _, event := range []string{"", "error", "response.failed"} {
+			var got []byte
+			var changed bool
+			if event == "" {
+				got, changed = StripOpenAISafetyReviewForClient(original)
+			} else {
+				got, changed = SanitizeOpenAIResponseFailedEventForClient(original, event, true)
+			}
+			require.True(t, changed, "%s %s", event, payload)
+			require.True(t, gjson.ValidBytes(got))
+			require.NotContains(t, string(got), "review-secret")
+			require.False(t, gjson.GetBytes(got, "error.misalignment").Exists())
+			require.False(t, gjson.GetBytes(got, "response.error.misalignment").Exists())
+			require.Equal(t, preserved, original)
+		}
+	}
+	unchanged := []byte(`{"error":{"code":"denied","message":"safe message"}}`)
+	got, changed := StripOpenAISafetyReviewForClient(unchanged)
+	require.False(t, changed)
+	require.Equal(t, unchanged, got)
 }

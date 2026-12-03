@@ -20,6 +20,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	catalogtest "github.com/TokenFlux/TokenRouter/internal/modelcatalog/testkit"
@@ -31,8 +32,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/upstream/gemini"
 )
 
-// Gateway model lists reflect configured provider candidates, group policy, and
-// Key aliases rather than metadata availability alone. The scenarios exercise
+// gateway_models_test.go checks configured provider candidates, group policy,
+// and Key aliases in gateway model lists. The scenarios exercise
 // mixed platforms, custom list filtering/order, composite prefixes and
 // subscription access, native Gemini display, and local model routes with
 // protocol-specific response fields.
@@ -657,11 +658,13 @@ func TestGatewayModels_AntigravityConfiguredModelMetadata(t *testing.T) {
 // DeepSeek and Claude names from Qoder execution model choices.
 func TestGatewayModels_QoderUsesExecutionModels(t *testing.T) {
 	groupID := int64(28)
+	qoderProvider := provider.Record{ID: 1, Platform: capability.PlatformQoder, Type: capability.ProviderTypeCosy, Credentials: map[string]any{}}
+	gatewaytestkit.SetQoderCatalog(&qoderProvider)
 	h := newGatewayModelsHandlerForTest(
 		&gatewayModelsProviderRepoStub{
 			byGroup: map[int64][]provider.Record{
 				groupID: {
-					{ID: 1, Platform: capability.PlatformQoder},
+					qoderProvider,
 				},
 			},
 		},
@@ -682,18 +685,19 @@ func TestGatewayModels_QoderUsesExecutionModels(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 	require.Equal(t, "list", got.Object)
 	require.Contains(t, modelIDsForTest(got.Data), "deepseek-v4-pro")
-	require.Contains(t, modelIDsForTest(got.Data), "claude-opus-4-6")
+	require.Contains(t, modelIDsForTest(got.Data), "ultimate")
 }
 
 // TestGatewayModels_Grok45AdvertisesReasoningEffortForGrokBuild lists one
 // mapped Grok 4.5 candidate. It checks the shared reasoning helper observes
-// low/medium/high choices with high marked as the default and compatible
+// low/medium/high/xhigh choices with high marked as the default and compatible
 // display fields.
 func TestGatewayModels_Grok45AdvertisesReasoningEffortForGrokBuild(t *testing.T) {
 	assertGrokGatewayReasoningEfforts(t, 4409, "grok-4.5", []gatewayReasoningEffortOptionForTest{
 		{Value: "low", Label: "Low"},
 		{Value: "medium", Label: "Medium"},
 		{Value: "high", Label: "High", Default: true},
+		{Value: "xhigh", Label: "xHigh"},
 	})
 }
 
@@ -1323,14 +1327,17 @@ func TestGatewayModels_OpenAIEmptyListKeepsOpenAIResponseShape(t *testing.T) {
 
 // TestGatewayModels_QoderCustomModelsListFiltersConfiguredModels supplies three
 // whitelisted Qoder names and the same custom order. It checks the local
-// response returns those configured choices in that exact order.
+// response lists only the route still enabled in the account observation.
 func TestGatewayModels_QoderCustomModelsListFiltersConfiguredModels(t *testing.T) {
 	groupID := int64(29)
+	qoderProvider := provider.Record{ID: 1, Platform: capability.PlatformQoder, Type: capability.ProviderTypeCosy, Credentials: map[string]any{}}
+	qoderProvider.Credentials["model_whitelist"] = []string{"deepseek-v4-pro", "claude-sonnet-4-6", "lite"}
+	gatewaytestkit.SetQoderCatalog(&qoderProvider)
 	h := newGatewayModelsHandlerForTest(
 		&gatewayModelsProviderRepoStub{
 			byGroup: map[int64][]provider.Record{
 				groupID: {
-					{ID: 1, Platform: capability.PlatformQoder, Credentials: map[string]any{"model_whitelist": []string{"deepseek-v4-pro", "claude-sonnet-4-6", "lite"}}},
+					qoderProvider,
 				},
 			},
 		},
@@ -1355,7 +1362,7 @@ func TestGatewayModels_QoderCustomModelsListFiltersConfiguredModels(t *testing.T
 
 	var got gatewayModelsResponseForTest
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
-	require.Equal(t, []string{"deepseek-v4-pro", "claude-sonnet-4-6", "lite"}, modelIDsForTest(got.Data))
+	require.Equal(t, []string{"deepseek-v4-pro"}, modelIDsForTest(got.Data))
 }
 
 // TestGatewayModels_GroupRestrictionEmptyDoesNotFallBackToDefaults combines an
@@ -1484,7 +1491,7 @@ func TestResolveModelsListReadLimit(t *testing.T) {
 	t.Run("configured limit wins", func(t *testing.T) {
 		cfg := &config.Config{}
 		// Sixteen MiB supplies a distinct configured response-read byte limit.
-		cfg.Gateway.ModelsListReadMaxBytes = 16 << 20
+		cfg.Gateway.ModelsListResponseMaxBytes = 16 << 20
 		require.Equal(t, int64(16<<20), resolveModelsListReadLimit(cfg))
 	})
 

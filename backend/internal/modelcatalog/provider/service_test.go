@@ -34,20 +34,13 @@ import (
 // hotReloadCatalogJSON and fallbackOriginFixture supply base cache records and
 // competing source prices for reload and complete-identity assertions.
 const (
-	hotReloadCatalogJSON = `{"providers":{"openai":{"models":{"remote-model":{"cost":{"input":1,"output":2}}}}}}`
+	hotReloadCatalogJSON = `{"openai":{"id":"openai","models":{"remote-model":{"id":"remote-model","type":"chat","capabilities":{},"cost":{"text":{"input":{"price":1},"output":{"price":2}}}}}}}`
 
-	fallbackOriginFixture = `{"providers":{
-	"anthropic":{"models":{
-		"claude-opus-4-6":{"cost":{"input":5,"output":25}},
-		"claude-opus-4-6-20260101":{"cost":{"input":6,"output":30}}
-	}},
-	"openai":{"models":{"gpt-5.4":{"cost":{"input":2.5,"output":15}}}},
-	"relay":{"models":{
-		"claude-opus-4-6":{"cost":{"input":1,"output":2}},
-		"claude-opus-4-6-discount":{"cost":{"input":0,"output":0}},
-		"gpt-5.4":{"cost":{"input":1,"output":3}}
-	}}
-}}`
+	fallbackOriginFixture = `{
+	"anthropic":{"id":"anthropic","models":{"claude-opus-4-6":{"id":"claude-opus-4-6","type":"chat","capabilities":{},"cost":{"text":{"input":{"price":5},"output":{"price":25}}}},"claude-opus-4-6-20260101":{"id":"claude-opus-4-6-20260101","type":"chat","capabilities":{},"cost":{"text":{"input":{"price":6},"output":{"price":30}}}}}},
+	"openai":{"id":"openai","models":{"gpt-5.4":{"id":"gpt-5.4","type":"chat","capabilities":{},"cost":{"text":{"input":{"price":2.5},"output":{"price":15}}}}}},
+	"ollama-cloud":{"id":"ollama-cloud","models":{"claude-opus-4-6":{"id":"claude-opus-4-6","type":"chat","capabilities":{},"cost":{"text":{"input":{"price":1},"output":{"price":2}}}},"claude-opus-4-6-discount":{"id":"claude-opus-4-6-discount","type":"chat","capabilities":{},"cost":{"text":{"input":{"price":0},"output":{"price":0}}}},"gpt-5.4":{"id":"gpt-5.4","type":"chat","capabilities":{},"cost":{"text":{"input":{"price":1},"output":{"price":3}}}}}}
+}`
 )
 
 // structuredLogCaptureMu serializes captures that install and clear the global
@@ -1154,7 +1147,7 @@ func TestEmbeddedSupplementsCustomLayer(t *testing.T) {
 		price := service.GetModelPricing(name)
 		require.NotNil(t, price)
 		require.NotEqual(t, 99.0, price.InputCostPerToken, "自定义补充不能覆盖目录已有报价")
-		require.Zero(t, price.OutputCostPerToken)
+		require.Equal(t, 12e-6, price.OutputCostPerToken)
 		require.Zero(t, price.ImagePrices["1K"])
 	}
 	require.Zero(t, *service.BillingDefaults().WebSearchPricePerCall)
@@ -1208,9 +1201,9 @@ func TestModelsCatalogFallbackIsStable(t *testing.T) {
 }
 
 // TestModelsCatalogFallbackOriginAndSupplements compares original-provider and
-// relay prices through live and copied query services. Unknown variants remain
-// unresolved, catalog fields resist supplement replacement, and an exact new
-// supplement model becomes priced.
+// hosted service prices through live and copied query services. Unknown
+// variants remain unresolved, catalog fields resist supplement replacement,
+// and an exact new supplement model becomes priced.
 func TestModelsCatalogFallbackOriginAndSupplements(t *testing.T) {
 	dir := t.TempDir()
 	patch := filepath.Join(dir, "supplement.json")
@@ -1227,12 +1220,12 @@ func TestModelsCatalogFallbackOriginAndSupplements(t *testing.T) {
 				require.Nil(t, reader.GetModelPricing(model))
 			}
 		}
-		require.InDelta(t, 1e-6, reader.GetModelPricing("relay/claude-opus-4-6").InputCostPerToken, 1e-12)
-		require.Equal(t, "unpriced", reader.GetModelPricing("relay/claude-opus-4-6-thinking").Source)
+		require.InDelta(t, 1e-6, reader.GetModelPricing("ollama-cloud/claude-opus-4-6").InputCostPerToken, 1e-12)
+		require.Equal(t, "unpriced", reader.GetModelPricing("ollama-cloud/claude-opus-4-6-thinking").Source)
 		for _, model := range []string{"gpt-5.4-20990101", "gpt-5.4-openai-compact"} {
 			require.Nil(t, reader.GetModelPricing(model))
 		}
-		require.InDelta(t, 1e-6, reader.GetModelPricing("relay/gpt-5.4").InputCostPerToken, 1e-12)
+		require.InDelta(t, 1e-6, reader.GetModelPricing("ollama-cloud/gpt-5.4").InputCostPerToken, 1e-12)
 	}
 	check(service, 5e-6)
 	check(service.ReadOnlySnapshot(), 5e-6)
@@ -1246,17 +1239,23 @@ func TestModelsCatalogFallbackOriginAndSupplements(t *testing.T) {
 	require.InDelta(t, 8e-6, service.GetModelPricing("claude-opus-4-7").InputCostPerToken, 1e-12)
 }
 
-// TestModelsCatalogFallbackDoesNotBorrowRelayOnlyModel publishes one relay
-// record for a bare Claude identity. Its exact name can resolve that sole
-// price, while a thinking suffix remains unresolved in live and snapshot
-// queries.
+// TestModelsCatalogFallbackDoesNotBorrowRelayOnlyModel publishes public Claude
+// metadata alongside a filtered relay quote. Public attributes remain available,
+// while bare and qualified prices stay unpriced and unknown suffixes stay absent.
 func TestModelsCatalogFallbackDoesNotBorrowRelayOnlyModel(t *testing.T) {
-	remote := &catalogRemoteFixture{body: []byte(`{"providers":{"relay":{"models":{"claude-opus-4-6":{"cost":{"input":1,"output":2}}}}}}`)}
+	remote := &catalogRemoteFixture{body: []byte(`{"relay":{"id":"relay","models":{"claude-opus-4-6":{"id":"claude-opus-4-6","type":"chat","capabilities":{},"cost":{"text":{"input":{"price":1},"output":{"price":2}}}}}},"anthropic":{"id":"anthropic","models":{"claude-opus-4-6":{"id":"claude-opus-4-6","type":"chat","capabilities":{},"canonical_id":"anthropic/claude-opus-4-6","limit":{"context":200000}}}}}`)}
 	service := NewService(Options{DataDir: t.TempDir(), RemoteURL: "https://models.dev/catalog.json"}, remote)
 	require.NoError(t, service.ForceUpdate())
-	require.NotNil(t, service.GetModelPricing("claude-opus-4-6"))
-	require.Nil(t, service.GetModelPricing("claude-opus-4-6-thinking"))
-	require.Nil(t, service.ReadOnlySnapshot().GetModelPricing("claude-opus-4-6-thinking"))
+	for _, reader := range []*Service{service, service.ReadOnlySnapshot()} {
+		require.Nil(t, reader.GetModelPricing("claude-opus-4-6"))
+		price := reader.GetModelPricing("relay/claude-opus-4-6")
+		require.NotNil(t, price)
+		require.Equal(t, "unpriced", price.Source)
+		require.True(t, price.TokenPricingAbsent)
+		require.Equal(t, 200000, *reader.ModelAttributes("claude-opus-4-6").Context)
+		require.Nil(t, reader.ModelAttributes("relay/claude-opus-4-6").Context)
+		require.Nil(t, reader.GetModelPricing("claude-opus-4-6-thinking"))
+	}
 }
 
 // TestModelsCatalogExactMediaSupplementKeepsExplicitZero supplies different
@@ -1352,8 +1351,8 @@ func TestModelsCatalogInvalidLocalReloadReportsError(t *testing.T) {
 }
 
 // TestModelsCatalogMistralNativeAlias compares bare and qualified original
-// Mistral identities with a relay record. Original metadata and prices must
-// agree across its aliases, while the relay retains its distinct input price.
+// Mistral identities with a filtered relay record. Original metadata and prices
+// must agree across its aliases, while the relay is absent from default prices.
 func TestModelsCatalogMistralNativeAlias(t *testing.T) {
 	service := NewService(Options{DataDir: t.TempDir()}, nil)
 	require.NoError(t, service.Initialize())
@@ -1363,8 +1362,10 @@ func TestModelsCatalogMistralNativeAlias(t *testing.T) {
 	require.Equal(t, qualified, plain)
 	require.Equal(t, service.ModelAttributes("mistral/devstral-latest"), service.ModelAttributes("devstral-latest"))
 	require.NotNil(t, service.ModelAttributes("devstral-latest").Context)
-	// The qualified relay ID selects its separate input rate.
-	require.InDelta(t, 0.44e-6, catalogPriceForTest(t, service, "requesty/devstral-latest").InputPricePerToken, 1e-12)
+	removed := service.GetModelPricing("requesty/devstral-latest")
+	require.Equal(t, "unpriced", removed.Source)
+	require.True(t, removed.TokenPricingAbsent)
+	require.NotContains(t, service.ModelIDs(), "requesty/devstral-latest")
 }
 
 // TestModelsCatalogOfflineManualUpdate uses a regular file where the cache
@@ -1542,7 +1543,7 @@ func TestModelsCatalogRejectsLegacyRemote(t *testing.T) {
 	attrs := service.AttributesSnapshot()
 	disk := readCatalogTestFile(t, service.catalogFilePath())
 	remote.body = []byte(`{"gpt-test":{"input_cost_per_token":1}}`)
-	require.ErrorContains(t, service.ForceUpdate(), "legacy pricing JSON")
+	require.ErrorContains(t, service.ForceUpdate(), "invalid models.dev v2 provider")
 	require.Equal(t, before.Data, service.Snapshot().Data)
 	require.Equal(t, attrs.Items, service.AttributesSnapshot().Items)
 	require.Equal(t, before.LocalHash, service.Snapshot().LocalHash)
@@ -1559,7 +1560,7 @@ func TestModelsCatalogDroppedAbsoluteTierWarns(t *testing.T) {
 	remote := &catalogRemoteFixture{body: []byte(modelsCatalogFixture)}
 	service := NewService(Options{RemoteURL: "https://models.dev/catalog.json", DataDir: t.TempDir()}, remote)
 	require.NoError(t, service.ForceUpdate())
-	remote.body = []byte(`{"providers":{"anthropic":{"models":{"claude-test":{"cost":{"input":3,"output":15}}}}}}`)
+	remote.body = []byte(`{"anthropic":{"id":"anthropic","models":{"claude-test":{"id":"claude-test","type":"chat","capabilities":{},"cost":{"text":{"input":{"price":3},"output":{"price":15}}}}}}}`)
 	require.NoError(t, service.ForceUpdate())
 	require.True(t, sink.ContainsMessageAtLevel("Long-context ladder dropped", "warn"))
 }
@@ -1571,7 +1572,7 @@ func TestModelsCatalogAttributesOnlyWithUnknownPatch(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "supplement.json")
 	require.NoError(t, os.WriteFile(file, []byte(`{"typo":{"long_context_input_token_threshold":0}}`), 0o600))
-	remote := &catalogRemoteFixture{body: []byte(`{"providers":{"openai":{"models":{"attributes-only":{"name":"No prices"}}}}}`)}
+	remote := &catalogRemoteFixture{body: []byte(`{"openai":{"id":"openai","models":{"attributes-only":{"id":"attributes-only","type":"chat","capabilities":{},"name":"No prices"}}}}`)}
 	service := NewService(Options{RemoteURL: "https://models.dev/catalog.json", DataDir: dir, FallbackFile: file}, remote)
 	require.NoError(t, service.ForceUpdate())
 	require.NotContains(t, service.Snapshot().Data, "typo")
@@ -1587,7 +1588,7 @@ func TestIncompleteCatalogFieldsAreNotReplaced(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "prices.json")
 	require.NoError(t, os.WriteFile(file, []byte(`{"partial":{"input_cost_per_token":99,"output_cost_per_token":0}}`), 0o600))
-	remote := &catalogRemoteFixture{body: []byte(`{"providers":{"openai":{"models":{"partial":{"cost":{"input":2},"reasoning":false,"modalities":{"output":[]}}}}}}`)}
+	remote := &catalogRemoteFixture{body: []byte(`{"openai":{"id":"openai","models":{"partial":{"id":"partial","type":"chat","capabilities":{"reasoning":{"supported":false}},"modalities":{"output":[]},"cost":{"text":{"input":{"price":2}}}}}}}`)}
 	service := NewService(Options{DataDir: dir, RemoteURL: "https://models.dev/catalog.json", FallbackFile: file}, remote)
 	require.NoError(t, service.ForceUpdate())
 	price := service.GetModelPricing("partial")

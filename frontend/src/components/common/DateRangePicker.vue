@@ -216,6 +216,7 @@
 
 <script setup lang="ts">
 import { useFloatingMotion } from '@/composables/useFloatingMotion'
+import { useLocalDay } from '@/composables/useLocalDay'
 import MotionTransition from '@/components/common/MotionTransition.vue'
 import { ref, computed, watch, onMounted, onUnmounted, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -234,7 +235,17 @@ import { getFloatingPanelPosition, type FloatingPanelPosition } from '@/utils/fl
 // Two day clicks build a range, with reversed clicks sorted before preset recognition.
 // Date-only presets match exact strings, while minute presets compare elapsed duration
 // and endpoint freshness. Local calendar dates and timestamp strings remain distinct
-// so short presets retain their time components through selection and display.
+// so short presets retain their time components through selection and display. Passing
+// dateOnly hides sub-day and rolling-hour presets, and Escape closes an open calendar
+// during capture so enclosing dialogs stay open.
+//
+// Calendar highlighting and shortcut bounds follow the browser's current local day.
+// Midnight changes refresh labels without applying a different range; the parent owns
+// whether its selection follows today. Interaction resamples the date after suspended
+// timers. Parent updates replace the cancellation snapshot, so cancelling after a
+// parent rollover restores the newly applied range rather than its previous date.
+// Once the user edits an open draft, parent updates preserve its endpoints and any
+// incomplete two-click selection until the user applies or cancels that draft.
 
 // DatePreset pairs a translated range label with a fresh endpoint resolver.
 interface DatePreset {
@@ -282,6 +293,9 @@ interface Props {
   applyOnPreset?: boolean
   enableTime?: boolean
   quickPresets?: string[]
+  // Omits sub-day and rolling-hour presets for callers that only accept calendar YYYY-MM-DD
+  // bounds.
+  dateOnly?: boolean
 }
 
 // Emits defines the component notifications delivered to its parent listeners.
@@ -306,7 +320,10 @@ interface Emits {
 
 // props holds parent-supplied component options consumed by the rendering and
 // interaction handlers below.
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), {
+  applyOnPreset: false,
+  dateOnly: false,
+})
 // emit publishes the declared component notifications so the parent can update its
 // owned state.
 const emit = defineEmits<Emits>()
@@ -326,11 +343,15 @@ const pickerId = useId()
 const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone
 const dropdownPosition = ref<FloatingPanelPosition | null>(null)
 // localStartDate, localEndDate, and activePreset hold the editable range; snapshot
-// captures their opening values for trigger display and cancellation restoration.
+// tracks applied endpoints for trigger display and cancellation, including replacements
+// from the parent while the calendar remains open.
 const localStartDate = ref(props.startDate)
 const localEndDate = ref(props.endDate)
 const activePreset = ref<string | null>(null)
 const snapshot = ref<RangeSnapshot | null>(null)
+// draftEdited protects user-selected endpoints from parent updates during this open
+// session, even when an edit happens to match the currently applied range.
+const draftEdited = ref(false)
 
 // viewMonth stores the first local day of the displayed month as YYYY-MM-DD for
 // calendar navigation.
@@ -364,17 +385,10 @@ const dropdownStyle = computed(() => {
 // dateLocale follows application language; today and tomorrow use browser-local
 // calendar dates for current-day highlighting and the latest selectable date.
 const dateLocale = computed(() => locale.value)
-
-const today = computed(() => {
-  const now = new Date()
-  const year = now.getFullYear()
-  const month = String(now.getMonth() + 1).padStart(2, '0')
-  const day = String(now.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-})
+const { today, refreshToday } = useLocalDay()
 
 const tomorrow = computed(() => {
-  const d = new Date()
+  const d = new Date(`${today.value}T00:00:00`)
   d.setDate(d.getDate() + 1)
   return formatDateToString(d)
 })
@@ -462,7 +476,7 @@ const presets: DatePreset[] = [
     labelKey: 'dates.yesterday',
     value: 'yesterday',
     getRange: () => {
-      const d = new Date()
+      const d = new Date(`${today.value}T00:00:00`)
       d.setDate(d.getDate() - 1)
       const yesterday = formatDateToString(d)
       return { start: yesterday, end: yesterday }
@@ -488,7 +502,7 @@ const presets: DatePreset[] = [
     value: '7days',
     getRange: () => {
       const end = today.value
-      const d = new Date()
+      const d = new Date(`${end}T00:00:00`)
       // Include today as one of the seven calendar days.
       d.setDate(d.getDate() - 6)
       const start = formatDateToString(d)
@@ -500,7 +514,7 @@ const presets: DatePreset[] = [
     value: '14days',
     getRange: () => {
       const end = today.value
-      const d = new Date()
+      const d = new Date(`${end}T00:00:00`)
       // Include today as one of the fourteen calendar days.
       d.setDate(d.getDate() - 13)
       const start = formatDateToString(d)
@@ -512,7 +526,7 @@ const presets: DatePreset[] = [
     value: '30days',
     getRange: () => {
       const end = today.value
-      const d = new Date()
+      const d = new Date(`${end}T00:00:00`)
       // Include today as one of the thirty calendar days.
       d.setDate(d.getDate() - 29)
       const start = formatDateToString(d)
@@ -523,7 +537,7 @@ const presets: DatePreset[] = [
     labelKey: 'dates.thisMonth',
     value: 'thisMonth',
     getRange: () => {
-      const now = new Date()
+      const now = new Date(`${today.value}T00:00:00`)
       const start = formatDateToString(new Date(now.getFullYear(), now.getMonth(), 1))
       return { start, end: today.value }
     },
@@ -532,7 +546,7 @@ const presets: DatePreset[] = [
     labelKey: 'dates.lastMonth',
     value: 'lastMonth',
     getRange: () => {
-      const now = new Date()
+      const now = new Date(`${today.value}T00:00:00`)
       const start = formatDateToString(new Date(now.getFullYear(), now.getMonth() - 1, 1))
       const end = formatDateToString(new Date(now.getFullYear(), now.getMonth(), 0))
       return { start, end }
@@ -540,9 +554,9 @@ const presets: DatePreset[] = [
   },
 ]
 
-// presetGroupValues arranges duration, single-day, rolling-day, and month shortcuts
-// for display; presetGroups resolves those identifiers without changing preset
-// matching order.
+// presetGroupValues arranges duration, single-day, rolling-day, and month shortcuts for
+// display, while SUB_DAY_PRESET_VALUES identifies sub-day and rolling-hour presets
+// hidden when dateOnly restricts selection to YYYY-MM-DD calendar bounds.
 const presetGroupValues = [
   ['last15Minutes', 'last30Minutes', 'last24Hours'],
   ['today', 'yesterday'],
@@ -550,10 +564,12 @@ const presetGroupValues = [
   ['thisMonth', 'lastMonth'],
 ]
 
-const presetGroups = presetGroupValues.map((values) =>
-  values
-    .map((value) => presets.find((preset) => preset.value === value))
-    .filter((preset): preset is DatePreset => !!preset),
+const SUB_DAY_PRESET_VALUES = new Set(['last15Minutes', 'last30Minutes', 'last24Hours'])
+
+// availablePresets filters out sub-day shortcuts when dateOnly is active so preset
+// matching and trigger labels stay consistent with visible calendar presets.
+const availablePresets = computed(() =>
+  props.dateOnly ? presets.filter((preset) => !SUB_DAY_PRESET_VALUES.has(preset.value)) : presets,
 )
 
 const quickPresets = computed(() =>
@@ -562,7 +578,19 @@ const quickPresets = computed(() =>
     .filter((preset): preset is DatePreset => !!preset),
 )
 
-// displayValue shows the committed range while the panel is open, then updates after the draft is applied.
+// presetGroups resolves shortcut identifiers into grouped preset definitions for rendering.
+const presetGroups = computed(() => {
+  const visibleGroups = props.dateOnly ? presetGroupValues.slice(1) : presetGroupValues
+  return visibleGroups.map((values) =>
+    values
+      .map((value) => presets.find((preset) => preset.value === value))
+      .filter((preset): preset is DatePreset => !!preset),
+  )
+})
+
+// displayValue labels the committed range, using its opening snapshot during edits.
+// A preset label is retained only while its current bounds still match, so an
+// open snapshot cannot continue calling yesterday today after local midnight.
 const displayValue = computed(() => {
   const committed =
     isOpen.value && snapshot.value
@@ -570,8 +598,10 @@ const displayValue = computed(() => {
       : { start: localStartDate.value, end: localEndDate.value, preset: activePreset.value }
 
   if (committed.preset) {
-    const preset = presets.find((p) => p.value === committed.preset)
-    if (preset) return t(preset.labelKey)
+    const preset = availablePresets.value.find((p) => p.value === committed.preset)
+    if (preset && presetMatchesRange(preset, committed.start, committed.end)) {
+      return t(preset.labelKey)
+    }
   }
 
   if (committed.start && committed.end) {
@@ -725,8 +755,10 @@ const shiftMonth = (offset: number) => {
 //
 // A second click before the first day swaps the stored endpoints so calendar
 // highlighting and emitted ranges remain chronological. Preset recognition runs after
-// both endpoints are final, and application remains a separate action.
+// both endpoints are final, and application remains a separate action. Both clicks mark
+// the draft as edited so a parent rollover cannot replace either selection phase.
 const selectDay = (date: string) => {
+  draftEdited.value = true
   if (!selectingEnd.value) {
     localStartDate.value = date
     localEndDate.value = date
@@ -780,10 +812,12 @@ const rangeError = computed(() => {
 })
 
 const selectPreset = (preset: DatePreset) => {
+  refreshToday()
   const range = preset.getRange()
   localStartDate.value = range.start
   localEndDate.value = range.end
   activePreset.value = preset.value
+  draftEdited.value = true
   selectingEnd.value = false
   hoverDate.value = null
   showMonthOf(range.end)
@@ -797,15 +831,23 @@ const applyQuickPreset = (preset: DatePreset) => {
   if (!props.applyOnPreset) apply()
 }
 
-const presetMatchesRange = (preset: DatePreset): boolean => {
+// presetMatchesRange checks whether supplied endpoints still represent a particular preset.
+// Date-only presets compare endpoint strings exactly, while duration presets parse
+// both timestamps and reject invalid endpoints.
+//
+// Duration matching combines the elapsed range length with the age of its end: the
+// duration may drift by one second, and the endpoint may be at most ninety seconds
+// from now. Both conditions are needed so an older interval with the same length does
+// not keep a recent-range label.
+const presetMatchesRange = (preset: DatePreset, start: string, end: string): boolean => {
   const range = preset.getRange()
   if (!preset.durationMs) {
-    return range.start === localStartDate.value && range.end === localEndDate.value
+    return range.start === start && range.end === end
   }
-  if (localStartDate.value.length <= 10 || localEndDate.value.length <= 10) return false
+  if (start.length <= 10 || end.length <= 10) return false
 
-  const startMs = parseRangeTime(localStartDate.value)
-  const endMs = parseRangeTime(localEndDate.value)
+  const startMs = parseRangeTime(start)
+  const endMs = parseRangeTime(end)
   if (startMs === null || endMs === null) return false
 
   const durationDrift = Math.abs(endMs - startMs - preset.durationMs)
@@ -815,28 +857,35 @@ const presetMatchesRange = (preset: DatePreset): boolean => {
   return durationDrift <= 1000 && endDrift <= 90 * 1000
 }
 
-// onDateChange selects the first preset matching the current local endpoints. It
-// clears the previous preset before scanning, leaving null when the completed range is
-// a custom selection.
+// findMatchingPreset identifies the first available shortcut matching supplied endpoints.
+// Custom ranges and presets excluded by dateOnly return null. Applied snapshots and
+// editable drafts use this same recognition rule without changing each other's state.
+const findMatchingPreset = (start: string, end: string): string | null => {
+  return (
+    availablePresets.value.find((preset) => presetMatchesRange(preset, start, end))?.value ?? null
+  )
+}
+
+// onDateChange recognizes the current draft without changing its endpoints.
+// A custom range or shortcut excluded by dateOnly clears the previous preset, while
+// matching ranges use the first available shortcut's identifier.
 const onDateChange = () => {
-  activePreset.value = null
-  for (const preset of presets) {
-    if (presetMatchesRange(preset)) {
-      activePreset.value = preset.value
-      break
-    }
-  }
+  activePreset.value = findMatchingPreset(localStartDate.value, localEndDate.value)
 }
 
 // open captures the current endpoints and preset before starting a draft session. It
 // resets incomplete selection, shows the ending month, and measures the panel after
-// marking it open.
+// marking it open. The clock and preset label catch up before capturing the snapshot,
+// and the new session follows parent updates until the user edits a selection.
 const open = () => {
+  refreshToday()
+  onDateChange()
   snapshot.value = {
     start: localStartDate.value,
     end: localEndDate.value,
     preset: activePreset.value,
   }
+  draftEdited.value = false
   selectingEnd.value = false
   hoverDate.value = null
   showMonthOf(localEndDate.value)
@@ -844,20 +893,22 @@ const open = () => {
   updateDropdownPosition()
 }
 
-// close discards an open draft by restoring its captured endpoints and preset. It also
-// clears incomplete day selection and hover feedback; an already closed picker returns
-// without touching those values.
+// close discards an open draft by restoring its captured endpoints and recognizing
+// their current preset. Parent updates replace that snapshot while open. It also clears
+// incomplete selection, edit ownership, and hover feedback; an already closed picker
+// remains unchanged.
 const close = () => {
   if (!isOpen.value) return
-  // Cancellation restores the opening snapshot before hiding the panel, keeping
+  // Cancellation restores the latest applied snapshot before hiding the panel, keeping
   // abandoned preset and endpoint edits out of the applied trigger display.
   if (snapshot.value) {
     localStartDate.value = snapshot.value.start
     localEndDate.value = snapshot.value.end
-    activePreset.value = snapshot.value.preset
+    onDateChange()
   }
   selectingEnd.value = false
   hoverDate.value = null
+  draftEdited.value = false
   isOpen.value = false
 }
 
@@ -873,7 +924,7 @@ const toggle = () => {
 }
 
 // cancel delegates draft cancellation to the picker close handler. That handler
-// restores the opening snapshot when the panel is open and leaves an already closed
+// restores the latest applied snapshot when the panel is open and leaves an already closed
 // picker unchanged.
 const cancel = () => {
   close()
@@ -881,7 +932,9 @@ const cancel = () => {
 
 // apply publishes both endpoint updates followed by the aggregate range change. It
 // then closes the panel directly, allowing the selected draft to remain current rather
-// than restoring the opening snapshot.
+// than restoring the opening snapshot. A draft spanning midnight keeps its selected
+// endpoints and receives the preset name that matches them at application time.
+// Publishing ends edit ownership so subsequent parent updates can synchronize the control.
 const apply = () => {
   if (selectingEnd.value || rangeError.value) return
   if (props.enableTime) {
@@ -890,6 +943,13 @@ const apply = () => {
     if (localEndDate.value.length > 10)
       localEndDate.value = new Date(localEndDate.value).toISOString()
   }
+  refreshToday()
+  const preset = availablePresets.value.find((item) => item.value === activePreset.value)
+  if (!preset || !presetMatchesRange(preset, localStartDate.value, localEndDate.value)) {
+    onDateChange()
+  }
+  // Publish both endpoint updates before the aggregate change so parent handlers
+  // receive the individual model changes before acting on the complete range.
   emit('update:startDate', localStartDate.value)
   emit('update:endDate', localEndDate.value)
   emit('change', {
@@ -897,6 +957,7 @@ const apply = () => {
     endDate: localEndDate.value,
     preset: activePreset.value,
   })
+  draftEdited.value = false
   isOpen.value = false
 }
 
@@ -916,7 +977,6 @@ const updateDropdownPosition = () => {
       maxWidth: dropdownWidth,
       maxHeightRatio: 0.85,
       align: triggerCenter > window.innerWidth / 2 ? 'right' : 'left',
-      pinLeftOnMobile: false,
     },
   )
 }
@@ -934,11 +994,12 @@ const handleClickOutside = (event: MouseEvent) => {
   close()
 }
 
-// handleEscape cancels an open range picker when Escape is pressed. It delegates
-// snapshot restoration to close, while other keys and already closed pickers leave the
-// current draft untouched.
+// handleEscape cancels an open range picker when Escape is pressed and stops
+// propagation so an enclosing dialog stays open while the calendar popover closes
+// first. Other keys and already closed pickers leave the draft untouched.
 const handleEscape = (event: KeyboardEvent) => {
   if (event.key === 'Escape' && isOpen.value) {
+    event.stopPropagation()
     close()
   }
 }
@@ -954,27 +1015,42 @@ const handleViewportChange = () => {
 
 onDateChange()
 
+// Reclassify the selected dates after midnight without emitting a change: callers
+// own their applied range, while this control keeps shortcut labels and highlights current.
+watch(today, onDateChange)
+
 watch(
-  () => props.startDate,
-  (val) => {
-    localStartDate.value = val
+  () => props.dateOnly,
+  () => {
     onDateChange()
   },
 )
 
+// Parent rollovers update the applied snapshot independently of an edited draft.
+// Cancel must restore the latest applied range, while Apply must retain the user's
+// selection, including an unfinished first click or a shortcut awaiting confirmation.
 watch(
-  () => props.endDate,
-  (val) => {
-    localEndDate.value = val
-    onDateChange()
+  () => [props.startDate, props.endDate] as const,
+  ([start, end]) => {
+    // The parent's midnight timer can run before this picker's timer. Resample
+    // before labeling the applied snapshot so today's new bounds receive today's label.
+    refreshToday()
+    if (isOpen.value) {
+      snapshot.value = { start, end, preset: findMatchingPreset(start, end) }
+    }
+    if (!isOpen.value || !draftEdited.value) {
+      localStartDate.value = start
+      localEndDate.value = end
+      onDateChange()
+    }
   },
 )
 
-// Capture outside clicks before an enclosing dialog stops bubbling; viewport listeners
-// then keep the open calendar positioned during scrolling or resizing.
+// Capture outside clicks and Escape presses before an enclosing dialog consumes them;
+// viewport listeners then keep the open calendar positioned during scrolling or resizing.
 onMounted(() => {
   document.addEventListener('click', handleClickOutside, true)
-  document.addEventListener('keydown', handleEscape)
+  document.addEventListener('keydown', handleEscape, true)
   window.addEventListener('resize', handleViewportChange)
   window.addEventListener('scroll', handleViewportChange, true)
 })
@@ -983,7 +1059,7 @@ onMounted(() => {
 // picker cannot react to later clicks or request position updates.
 onUnmounted(() => {
   document.removeEventListener('click', handleClickOutside, true)
-  document.removeEventListener('keydown', handleEscape)
+  document.removeEventListener('keydown', handleEscape, true)
   window.removeEventListener('resize', handleViewportChange)
   window.removeEventListener('scroll', handleViewportChange, true)
 })
@@ -992,11 +1068,11 @@ onUnmounted(() => {
 <style scoped>
 /*
   The template combines input and input-trigger for baseline control styling.
-  Open-state outlines match Select, while selected dates and presets use the brand
-  color.
+  The open state keeps the hover border like Select, while selected dates and
+  presets use the brand color.
 */
 .date-picker-trigger-open {
-  @apply border-primary-900/10 ring-2 ring-black/10 dark:border-dark-400 dark:ring-white/6;
+  @apply border-black/20 dark:border-dark-500;
 }
 
 .date-picker-icon {

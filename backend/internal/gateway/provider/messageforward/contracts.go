@@ -40,7 +40,6 @@ type Options struct {
 	GeminiDebugHeaders   bool          // Gemini exchange header diagnostics
 	MaxLineSize          int           // SSE line byte limit
 	StreamInterval       time.Duration // upstream event idle duration
-	StreamKeepalive      time.Duration // downstream heartbeat idle duration
 	ResponseReadLimit    int64         // response body byte cap
 	PreserveContentType  bool          // upstream content type retention
 	URLAllowlistEnabled  bool          // upstream host allowlist permission
@@ -54,6 +53,9 @@ type Options struct {
 
 // AttemptState keeps beta policy and response restoration data for one attempt.
 type AttemptState struct {
+	// APIKeyID identifies the authenticated caller API Key from parsed session
+	// context so rejected-signature caching scopes entries per provider and key.
+	APIKeyID int64 // authenticated caller API Key identifier
 	// BetaEvaluated records successful evaluation even when BetaFilters is
 	// empty. Builders reuse BetaFilters after that flag is set, retaining
 	// one attempt policy decision during request construction.
@@ -68,6 +70,9 @@ type AttemptState struct {
 	// it when the upstream error contains both recognized Claude Code
 	// authorization phrases.
 	MimicDebug string // OAuth mimic diagnostic text
+	// CacheTTL1hApplied records that outer API key passthrough already applied
+	// one-hour ephemeral cache lifetimes so buildPassthroughRequest skips rescanning.
+	CacheTTL1hApplied bool // passthrough 1h cache TTL already applied
 	// PrepareStartedAt and PrepareRecorded measure post-slot provider preparation
 	// once before the attempt's first transport exchange begins.
 	PrepareStartedAt time.Time // attempt preparation start timestamp
@@ -99,17 +104,14 @@ type HTTPBoundary interface {
 	// SearchOutput returns search-emulation presentation backed by the
 	// current HTTP request.
 	SearchOutput() searchtools.Output
-	// ConversionOutput binds Chat or Responses presentation to the supplied
-	// attempt state. Its reverse callback reads ToolNames during output, so
-	// callers retain that state until conversion finishes.
-	ConversionOutput(responses bool, state *AttemptState) forward.Output
 	// ReadResponseBody reads bounded upstream bytes and presents oversize
 	// errors in the selected BodyKind format. The reader remains
 	// caller-owned, and callers inspect the returned error before further
 	// presentation.
 	ReadResponseBody(io.Reader, int64, BodyKind) ([]byte, error)
-	// Size returns the current response writer byte count for attempt
-	// accounting.
+	// Size reports accepted body bytes after excluding recorded heartbeats.
+	// Implementations return the unwritten sentinel for heartbeat-only output,
+	// preserving provider recovery after queue or header-wait commitment.
 	Size() int
 	// Written reports whether the response writer has begun its HTTP
 	// response.

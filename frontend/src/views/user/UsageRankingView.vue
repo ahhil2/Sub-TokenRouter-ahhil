@@ -35,14 +35,61 @@
         aria-busy="true"
         data-loading-skeleton
       >
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4" aria-hidden="true">
-          <div v-for="card in 3" :key="card" class="card min-w-0 space-y-3 p-4">
-            <Skeleton width="55%" :height="12" />
-            <Skeleton width="75%" :height="28" />
-            <Skeleton width="65%" :height="12" />
+        <div class="grid grid-cols-1 gap-4 md:grid-cols-3 md:items-end" aria-hidden="true">
+          <div
+            v-for="rank in 3"
+            :key="rank"
+            class="rounded-control border border-gray-200 bg-white p-5 shadow-sm dark:border-dark-700 dark:bg-dark-800"
+            :class="[topCardOrderClass(rank), rank === 1 ? 'md:p-6' : '']"
+          >
+            <Skeleton :width="72" :height="24" class="rounded-full" />
+            <div class="mt-7 flex flex-col items-center">
+              <Skeleton variant="circle" :width="64" :height="64" />
+              <Skeleton :width="116" :height="20" class="mt-4" />
+              <Skeleton :width="88" :height="30" class="mt-2" />
+              <Skeleton :width="58" :height="12" class="mt-1" />
+            </div>
+            <div class="mt-6 flex justify-evenly gap-2">
+              <div v-for="metric in 2" :key="metric" class="space-y-1">
+                <Skeleton :width="54" :height="12" class="mx-auto" />
+                <Skeleton :width="68" :height="12" />
+              </div>
+            </div>
           </div>
         </div>
-        <ContentSkeleton variant="list" :rows="5" class="card p-6" />
+        <section
+          class="rounded-control border border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-800"
+          aria-hidden="true"
+        >
+          <div
+            class="flex flex-col gap-2 border-b border-gray-100 px-5 py-4 dark:border-dark-700 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div class="space-y-1.5">
+              <Skeleton :width="124" :height="18" />
+              <Skeleton :width="186" :height="12" />
+            </div>
+            <Skeleton :width="136" :height="12" />
+          </div>
+          <div class="divide-y divide-gray-100 dark:divide-dark-700">
+            <div
+              v-for="rank in 5"
+              :key="rank"
+              class="grid grid-cols-[auto_minmax(0,1fr)] gap-3 px-5 py-4 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center"
+            >
+              <Skeleton :width="48" :height="32" class="mt-1 sm:mt-0" />
+              <div class="flex min-w-0 items-center gap-3">
+                <Skeleton variant="circle" :width="40" :height="40" class="shrink-0" />
+                <Skeleton :width="104" :height="16" class="max-w-full" />
+              </div>
+              <div class="col-span-2 flex justify-between gap-3 sm:col-span-1 sm:justify-end">
+                <div v-for="metric in 3" :key="metric" class="space-y-1">
+                  <Skeleton :width="56" :height="16" class="sm:ml-auto" />
+                  <Skeleton :width="72" :height="12" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
 
       <div
@@ -125,8 +172,16 @@
 <script setup lang="ts">
 import { useLatestRequest } from '@/composables/useLatestRequest'
 import Skeleton from '@/components/common/Skeleton.vue'
-import ContentSkeleton from '@/components/common/ContentSkeleton.vue'
-import { computed, defineComponent, h, onMounted, ref, type PropType } from 'vue'
+import {
+  computed,
+  defineComponent,
+  h,
+  onMounted,
+  onUnmounted,
+  ref,
+  watch,
+  type PropType,
+} from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   usageAPI,
@@ -139,6 +194,7 @@ import UserAvatar from '@/components/common/UserAvatar.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
+import { useLocalDay } from '@/composables/useLocalDay'
 import { formatNumber } from '@/utils/format'
 
 // UsageRankingView.vue renders the public usage ranking for a browser-local date range. The
@@ -150,6 +206,10 @@ import { formatNumber } from '@/utils/format'
 // primary; a token metric supplies the final default when none remain. The first three rows
 // receive rank styling, and desktop cards visually place the winner between second and
 // third place.
+//
+// Today's selection follows the browser calendar across midnight and resumed tabs.
+// Historical selections retain their explicit endpoints. Request generations keep a
+// delayed response for an earlier date from replacing the current ranking or error.
 
 // Translation and balance formatting provide ranking labels, configured unit names, and
 // four-decimal user spending values.
@@ -161,12 +221,16 @@ const { balanceUnitName, formatBalanceAmount } = useBalanceDisplay()
 const { loading, run: runLatest } = useLatestRequest()
 const response = ref<UsageRankingResponse | null>(null)
 const errorMessage = ref('')
+// requestGeneration identifies the only request allowed to publish results or release
+// loading state; unmounting invalidates pending work without changing server requests.
+let requestGeneration = 0
 
-// Local date state initializes the range to today and derives the displayed ranking and
-// first three featured records.
-const today = formatLocalDate(new Date())
-const startDate = ref(today)
-const endDate = ref(today)
+// Local date state follows today until a different preset or fixed range is applied.
+// The shared clock also catches up before manual refreshes after browser suspension.
+const { today, refreshToday } = useLocalDay()
+const followsToday = ref(true)
+const startDate = ref(today.value)
+const endDate = ref(today.value)
 const ranking = computed(() => response.value?.ranking || [])
 const topCards = computed(() => ranking.value.slice(0, 3))
 // UsageRankingMetric names the API-supported metric used by ranking cards and rows.
@@ -196,15 +260,6 @@ const dateRangeLabel = computed(() => {
   const end = response.value?.end_date || endDate.value
   return start === end ? start : `${start} - ${end}`
 })
-
-// formatLocalDate formats browser-local calendar components to initialize date input
-// values.
-function formatLocalDate(date: Date): string {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
 
 // topCardOrderClass places the winner between second and third on desktop screens. Other
 // ranks use the final order class, while narrow layouts retain the input order of cards.
@@ -334,21 +389,36 @@ function rankTheme(rank: number): {
   }
 }
 
-// onDateRangeChange stores both selected dates and reloads the ranking.
+// onDateRangeChange stores the applied range and reloads the ranking. Only the
+// today preset follows subsequent calendar changes; historical and other preset
+// endpoints remain fixed until the user applies another selection.
 function onDateRangeChange(range: {
   startDate: string // beginning calendar date
   endDate: string // ending calendar date
   preset: string | null // optional date preset identifier
 }) {
+  followsToday.value = range.preset === 'today'
   startDate.value = range.startDate
   endDate.value = range.endDate
   loadRanking()
 }
 
-// loadRanking retrieves the selected range and lets the server choose ranking size. A
-// failure stores its message while retaining the earlier response, and settlement releases
-// the loading flag.
+// loadRanking retrieves the selected range and lets the server choose ranking size.
+// Today's bounds are resampled before dispatch, including when browser timers have
+// been suspended. Other selections retain the endpoints supplied by the picker.
+//
+// A newer request or component unmount invalidates earlier completions. Only the
+// current generation can publish a result, report a failure, or release loading
+// state, so yesterday's delayed response cannot replace today's ranking. A current
+// failure retains the last successful response behind the error display.
 async function loadRanking() {
+  refreshToday()
+  if (followsToday.value) {
+    startDate.value = today.value
+    endDate.value = today.value
+  }
+  const generation = ++requestGeneration
+  loading.value = true
   errorMessage.value = ''
   try {
     const result = await runLatest((signal) =>
@@ -361,11 +431,19 @@ async function loadRanking() {
       ),
     )
     if (!result) return
-    response.value = result
+    if (generation === requestGeneration) response.value = result
   } catch (error: any) {
-    // Keep the previous successful ranking response after retrieval fails, while exposing
-    // the current failure message beside the selected date controls.
-    errorMessage.value = error?.message || t('usageRanking.loadError')
+    // Ignore replaced request failures so a late error for yesterday cannot hide
+    // today's successful ranking. Current failures retain the last response behind the error.
+    if (generation === requestGeneration) {
+      errorMessage.value = error?.message || t('usageRanking.loadError')
+    }
+  } finally {
+    // An earlier request settling must not clear the loading indicator while its
+    // replacement is still fetching the range currently selected by the user.
+    if (generation === requestGeneration) {
+      loading.value = false
+    }
   }
 }
 
@@ -528,7 +606,21 @@ const RankingRow = defineComponent({
   },
 })
 
+// Timer and resume changes reload only a still-followed day. Manual refresh already
+// updates both bounds synchronously, so its queued clock notification needs no second request.
+watch(today, (currentDay) => {
+  if (followsToday.value && (startDate.value !== currentDay || endDate.value !== currentDay)) {
+    void loadRanking()
+  }
+})
+
 onMounted(() => {
   loadRanking()
+})
+
+// Invalidate in-flight responses on navigation so this page's discarded reactive
+// state remains unchanged when older requests eventually resolve or reject.
+onUnmounted(() => {
+  requestGeneration++
 })
 </script>

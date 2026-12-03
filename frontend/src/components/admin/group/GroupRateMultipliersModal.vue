@@ -306,7 +306,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
 import type { GroupRateMultiplierEntry } from '@/api/admin/groups'
-import type { AdminGroup } from '@/api/groups.types'
+import type { AdminGroupSummary } from '@/api/groups.types'
 import type { AdminUser } from '@/api/admin/users.types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
@@ -324,7 +324,7 @@ interface LocalEntry extends GroupRateMultiplierEntry {}
 // props supplies parent-owned editor values and display controls consumed by the fields below.
 const props = defineProps<{
   show: boolean // dialog visibility flag
-  group: AdminGroup | null // selected administrator group
+  group: AdminGroupSummary | null // selected administrator group
 }>()
 
 // emit forwards typed edits and actions to the parent that owns the displayed draft.

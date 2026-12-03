@@ -109,7 +109,7 @@ func newDefaultOpenAIProviderScheduler(service *Compatible, stats *schedulercore
 // exclusion map. A fresh scope restores the checked execution target and its
 // release or wait handles from the returned scheduler result.
 func (s *compatiblePicker) Select(ctx context.Context, req schedulercore.PlatformSelectionInput) (*gatewayprovider.SelectionResult, schedulercore.PlatformDecision, error) {
-	core, scope := s.platformSelector()
+	core, scope := s.platformSelectorForContext(ctx)
 	v, decision, err := core.Select(ctx, cloneSelectionInput(req))
 	return scope.restore(v), decision, err
 }
@@ -196,7 +196,7 @@ func (s *compatiblePicker) isProviderRequestCompatibleReason(ctx context.Context
 	if s != nil && s.service != nil && !s.service.shadowProtocolsAllowed(ctx, provider) {
 		return false, "parent_protocol_unavailable"
 	}
-	if !gatewayprovider.ExecutionModelPolicy(provider).AllowsProtocol(ctx) {
+	if !gatewayprovider.ExecutionModelPolicy(provider).AllowsProtocol(ctx, "") {
 		return false, "protocol_unavailable"
 	}
 	if provider == nil {
@@ -208,7 +208,7 @@ func (s *compatiblePicker) isProviderRequestCompatibleReason(ctx context.Context
 	if req.RequirePrivacySet && !provider.View().IsPrivacySet() {
 		return false, "privacy_not_set"
 	}
-	if s != nil && s.service != nil && s.service.isOpenAIProviderRequestRuntimeBlocked(provider, requestRoutingModel(req)) {
+	if s != nil && s.service != nil && s.service.isOpenAIProviderRequestRuntimeBlocked(ctx, provider, requestRoutingModel(req)) {
 		return false, "runtime_blocked"
 	}
 	if s != nil && s.service != nil && s.service.isOpenAIProxyStreamQuarantined(ctx, provider) {
@@ -239,7 +239,8 @@ func (s *compatiblePicker) isProviderRequestCompatibleReason(ctx context.Context
 	if !providerSupportsOpenAICapabilities(ctx, provider, req.RequiredCapability, req.RequiredImageCapability) {
 		return false, "capability_mismatch"
 	}
-	return true, ""
+	reason := s.service.chatToolEligibilityReason(ctx, provider, req.GroupID, requestRoutingModel(req), req.RequireCompact, chatToolRanked)
+	return reason == "", reason
 }
 
 // ReportResult delegates provider feedback using optional captured alphas and
@@ -494,6 +495,17 @@ func (s *Compatible) selectProviderWithSchedulerForRouting(
 	// Retain typed admission failures until candidate selection has exhausted the
 	// pool; a supported route leaves capacity errors under scheduler control.
 	defer func() {
+		if err == nil && selection != nil && selection.Provider != nil {
+			return
+		}
+		// Only ordinary pool exhaustion can become this request error. Storage
+		// failures remain authoritative even when an earlier candidate lacked tools.
+		if requeststate.ChatFunctionToolsRequired(ctx) && (err == nil || errors.Is(err, schedulercore.ErrNoAvailableProviders)) {
+			if failure := capabilities.chatToolFailure(); failure != nil {
+				err = failure
+				return
+			}
+		}
 		if err != nil {
 			if local := capabilities.failure(); local != nil {
 				err = local
@@ -632,9 +644,10 @@ func (s *Compatible) loadOpenAIGroupRequiresPrivacySet(ctx context.Context, grou
 
 // selectProviderWithSchedulerForRoutingOnce chooses the current group's basic
 // or advanced path using captured candidate, quota, and privacy inputs.
-// Previous-response continuation suppresses guardian-parent lookup, and
-// preserved parent affinity prevents basic fallback from rewriting the parent's
-// session binding.
+// Immutable HTTP continuation resolves its response-bound provider before
+// either scheduler mode. Other previous-response requests suppress guardian
+// lookup, and preserved parent affinity prevents basic fallback from rewriting
+// the parent's session binding.
 //
 // Basic selection can retain a guardian target, then retries with a private
 // exclusion set when transport or image capability fails after choice. Advanced
@@ -668,6 +681,30 @@ func (s *Compatible) selectProviderWithSchedulerForRoutingOnce(
 		guardianParentProviderID = s.resolveOpenAIGuardianParentProviderID(ctx, groupID)
 	}
 	scheduler := s.getOpenAIProviderScheduler(ctx, groupID)
+	// HTTP continuation carries a provider-owned response reference. Resolve that
+	// binding before either scheduler mode so unavailable history cannot reach another credential.
+	source, _ := requeststate.ClientProtocolFromContext(ctx)
+	if strings.TrimSpace(previousResponseID) != "" && !previousResponseCanMove && source == protocol.ProtocolOpenAIResponses {
+		selection, err := s.selectHTTPResponseContinuation(ctx, schedulercore.PlatformSelectionInput{
+			GroupID: groupID, Platform: platform, PreviousResponseID: previousResponseID,
+			RequestedModel: requestedModel, RoutingModel: routingModel, ExcludedIDs: excludedIDs,
+			RequiredTransport: string(requiredTransport), RequiredCapability: requiredCapability,
+			RequiredImageCapability: requiredImageCapability, RequireCompact: requireCompact,
+		})
+		if err != nil {
+			return nil, decision, err
+		}
+		decision.Layer = "previous_response_id"
+		decision.StickyPreviousHit = true
+		decision.SelectedProviderID = selection.Provider.Record.ID
+		decision.SelectedProviderType = selection.Provider.Record.Type
+		if scheduler != nil {
+			selection.AdvancedScheduler = true
+			feedback := s.advancedSchedulerEffectiveSettingsForRequest(ctx, groupID).Feedback
+			selection.AdvancedSchedulerFeedback = &feedback
+		}
+		return selection, decision, nil
+	}
 	if scheduler == nil {
 		decision.Layer = openAIProviderScheduleLayerLoadBalance
 		// Basic mode can still reuse an eligible guardian parent provider. Preserve
@@ -843,14 +880,15 @@ func (s *Compatible) isOpenAIProviderTransportCompatible(provider *gatewayprovid
 // IDs return false; callers supply a constructed selector for feedback and
 // recovery state.
 //
-// Local model-attribute errors return before health or performance feedback.
+// Local model-attribute errors and client cancellations return before health or
+// performance feedback so non-provider failures never degrade scheduler scores.
 // A successful observation resets credential retry tracking and clears this
 // model's transient state. A target can also update the bound API Key health
 // observer from the first supplied error, then report picker feedback when a
 // health observer exists. Integer-only reporting uses the basic feedback path,
 // which clears successful model state but does not publish advanced statistics.
 func (s *Compatible) ReportOpenAIProviderScheduleResult(providerOrID any, model string, success bool, ttftMs *int, observedErr ...error) bool {
-	if !success && len(observedErr) > 0 && routing.IsModelAttributeError(observedErr[0]) {
+	if !success && len(observedErr) > 0 && (routing.IsModelAttributeError(observedErr[0]) || errors.Is(observedErr[0], context.Canceled)) {
 		return false
 	}
 	var provider *gatewayprovider.ExecutionProvider
@@ -1009,7 +1047,7 @@ func (s *Compatible) SessionStickyTTL() time.Duration {
 // exclusion map. It restores the execution target through this call's scope and
 // returns the core's escape indicator and selection error.
 func (s *compatiblePicker) selectBySessionHash(ctx context.Context, req schedulercore.PlatformSelectionInput) (*gatewayprovider.SelectionResult, bool, error) {
-	core, scope := s.platformSelector()
+	core, scope := s.platformSelectorForContext(ctx)
 	value, escaped, err := core.SelectBySessionHash(ctx, cloneSelectionInput(req))
 	return scope.restore(value), escaped, err
 }

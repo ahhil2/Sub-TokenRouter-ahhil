@@ -3,16 +3,20 @@ package provider
 import (
 	"context"
 
-	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/deepseek"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/kimi"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/zhipu"
 )
 
 // test_targets.go loads provider records and selects the platform executor for
 // administrative tests.
 // Provider test handles use the stored platform to choose execution after
-// loading the requested provider ID. Jev, Qoder, Gemini, Grok, OpenAI, CN, and
-// Antigravity have explicit routes; remaining platforms enter the Anthropic
+// loading the requested provider ID. OpenCode, Jev, Qoder, Gemini, Grok, OpenAI,
+// Kimi, Zhipu, DeepSeek, and Antigravity have explicit routes; remaining
+// platforms enter the Anthropic
 // executor, which validates supported provider types during execution. Automatic
 // text and image probes select their payload using declared final-model output;
 // explicit image probes require the same positive capability evidence.
@@ -35,7 +39,7 @@ type TestTargets struct {
 	Grok        *GrokProviderTest        // Grok platform probe executor
 	Anthropic   *AnthropicProviderTest   // default Anthropic probe executor
 	OpenAI      *OpenAIProviderTest      // OpenAI platform probe executor
-	CN          *CNProviderTest          // CN native-protocol probe executor
+	Native      *NativeProtocolTest      // shared API-key protocol probe executor
 	Antigravity *AntigravityProviderTest // Antigravity platform probe executor
 }
 
@@ -43,7 +47,7 @@ type TestTargets struct {
 // Routed probes retain the client entry in context for protocol-scoped profile matching.
 // The result retains target identity and conditional rules for sampling checks.
 // Profile failures propagate before the executor sends its upstream request.
-type ModelAttributeLookup func(context.Context, *provider.Record, int64, string, string) (modelcatalog.Resolution, error)
+type ModelAttributeLookup func(context.Context, *provider.Record, int64, string, string) (modelrules.Resolution, error)
 
 // LoadTestTarget reads the requested provider and returns its platform-bound
 // test handle. Read errors propagate; successful reads supply a nonnil record,
@@ -55,6 +59,8 @@ func (t *TestTargets) LoadTestTarget(ctx context.Context, request provider.TestR
 		return nil, err
 	}
 	switch value.Platform {
+	case provider.PlatformOpenCode:
+		return openCodeTestTarget{executor: t.Native, record: value}, nil
 	case provider.PlatformJev:
 		return t.Jev.Target(value), nil
 	case provider.PlatformQoder:
@@ -65,8 +71,12 @@ func (t *TestTargets) LoadTestTarget(ctx context.Context, request provider.TestR
 		return t.Grok.Target(value), nil
 	case provider.PlatformOpenAI:
 		return t.OpenAI.Target(value), nil
-	case provider.PlatformKimi, provider.PlatformZhipu, provider.PlatformDeepseek:
-		return t.CN.Target(value), nil
+	case provider.PlatformKimi:
+		return t.Native.Target(value, kimi.DefaultTestModel), nil
+	case provider.PlatformDeepseek:
+		return t.Native.Target(value, deepseek.DefaultTestModel), nil
+	case provider.PlatformZhipu:
+		return t.Native.Target(value, zhipu.DefaultTestModel), nil
 	case provider.PlatformAntigravity:
 		return t.Antigravity.Target(value), nil
 	default:
@@ -90,7 +100,7 @@ func (t *TestTargets) LoadTestTarget(ctx context.Context, request provider.TestR
 func resolveProbeType(ctx context.Context, lookup ModelAttributeLookup, value *provider.Record, groupID int64, model, protocol string, testTypes ...string) (string, error) {
 	kind, explicit := provider.ProviderTestTypeFromArgs(testTypes...)
 	if route := provider.TestProtocolRouteFromContext(ctx); route.ClientProtocol != "" {
-		resolved := modelcatalog.Resolution{}
+		resolved := modelrules.Resolution{}
 		if lookup != nil {
 			var err error
 			resolved, err = lookup(ctx, value, groupID, model, string(route.UpstreamProtocol))
@@ -126,7 +136,7 @@ func resolveProbeType(ctx context.Context, lookup ModelAttributeLookup, value *p
 	if value.Platform == provider.PlatformGrok || (value.Platform == provider.PlatformOpenAI && value.Type == provider.ProviderTypeAPIKey) {
 		imageProtocol = "openai_images_generations"
 	}
-	resolved := modelcatalog.Resolution{}
+	resolved := modelrules.Resolution{}
 	if lookup != nil {
 		var err error
 		resolved, err = lookup(ctx, value, groupID, model, imageProtocol)
@@ -170,7 +180,7 @@ func applyProbeSampling(run *TestRun, lookup ModelAttributeLookup, value *provid
 	if err != nil {
 		return err
 	}
-	resolved = resolved.ForRequest(modelcatalog.RequestState{})
+	resolved = resolved.ForRequest(modelrules.RequestState{})
 	if resolved.Attributes.Temperature != nil && !*resolved.Attributes.Temperature {
 		delete(payload, "temperature")
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"regexp"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/tidwall/gjson"
@@ -124,43 +125,40 @@ func NormalizeCodexClientNotifications(body []byte, maxBytes int64) ([]byte, int
 	return out.Bytes(), len(notices), nil
 }
 
-// isCodexClientNotification recognizes supported client event names using exact
-// namespace/name pairs, including browser, IDE, and LaTeX document context.
-// Each item has string type, id, namespace, name, and output fields, with an
-// fco_ identifier matching the supported format. Optional native metadata remains
-// event data. Any other field, including a null or blank call_id, declines conversion.
+// isCodexClientNotification recognizes client event records without a call_id.
+// Agent names may evolve independently of the gateway, and their optional item
+// IDs identify notification data rather than tool associations. Unknown fields,
+// invalid present IDs, or any call_id member decline conversion so actual tool
+// results still reach association validation. Callers apply the authenticated
+// actor's compatibility setting before invoking this recognition helper.
 func isCodexClientNotification(item gjson.Result) bool {
 	if !item.IsObject() {
 		return false
 	}
 	fields := item.Map()
-	// Counting fields before accepting metadata prevents unknown members,
-	// including call_id, from being hidden alongside a recognized notification.
-	if len(fields) != 5 && len(fields) != 6 {
-		return false
-	}
-	if len(fields) == 6 {
-		if _, exists := fields["internal_chat_message_metadata_passthrough"]; !exists {
+	for key := range fields {
+		switch key {
+		case "type", "id", "namespace", "name", "output", "internal_chat_message_metadata_passthrough":
+		default:
 			return false
 		}
 	}
-	for _, key := range []string{"type", "id", "namespace", "name", "output"} {
+	for _, key := range []string{"type", "namespace", "name", "output"} {
 		if fields[key].Type != gjson.String {
 			return false
 		}
 	}
-	if fields["type"].Str != "function_call_output" || !codexClientNotificationID.MatchString(fields["id"].Str) {
+	if fields["type"].Str != "function_call_output" || strings.TrimSpace(fields["name"].Str) == "" {
+		return false
+	}
+	if id, exists := fields["id"]; exists && (id.Type != gjson.String || !codexClientNotificationID.MatchString(id.Str)) {
 		return false
 	}
 	switch fields["namespace"].Str {
 	case "codex_app":
 		return fields["name"].Str == "automation_update"
 	case "agent":
-		switch fields["name"].Str {
-		case "goal_objective", "codex_apps_open_page", "codex_apps_selected_page_part_1_of_1",
-			"browser_tabs", "ide_context", "latex_document":
-			return true
-		}
+		return true
 	}
 	return false
 }

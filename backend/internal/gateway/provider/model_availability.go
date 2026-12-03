@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
@@ -60,8 +61,15 @@ func NewModelAvailability(source AvailabilityProviders, groupPolicies *routing.P
 				Platform: record.Platform,
 				Supports: func(ctx context.Context, model string) bool {
 					policy := ModelPolicy{Record: record}
-					if !policy.AllowsClientClass(ctx) || !policy.AllowsProtocol(ctx) {
+					if !policy.AllowsClientClass(ctx) || !policy.AllowsProtocol(ctx, model) {
 						return false
+					}
+					if record.IsQoderCosy() {
+						// Missing catalog evidence is temporary unavailability, not proof
+						// that the requested model is absent. Actual admission still rejects it.
+						if _, err := record.QoderCatalog(time.Now()); err != nil {
+							return true
+						}
 					}
 					if compatible {
 						return policy.SupportsCompatibleRouting(ctx, model)
@@ -97,9 +105,10 @@ func (r modelRejectionRules) GetConfiguredRequestModels() []string {
 }
 
 // IsModelSupported delegates provider support checks using current defaults
-// and platform rules.
+// and platform rules, including aliases exposed via effort_model_mapping so
+// rejection diagnostics advertise all requestable configured models.
 func (r modelRejectionRules) IsModelSupported(model string) bool {
-	return r.Record.IsModelSupported(model, provideradapter.ModelDefaults(), provideradapter.ModelRules(r.Record))
+	return (ModelPolicy{Record: r.Record}).SupportsAnyEffort(context.Background(), model)
 }
 
 // ModelRejectionProvider binds a nonnil provider's platform and current model

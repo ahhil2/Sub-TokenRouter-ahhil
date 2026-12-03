@@ -34,6 +34,8 @@ const (
 	EndpointSystemOne            = "/v1/systemone"              // SystemOne decision endpoint
 	EndpointEmbeddings           = "/v1/embeddings"             // vector embedding endpoint
 	EndpointAlphaSearch          = "/v1/alpha/search"           // Alpha search endpoint
+	EndpointDeepSeekSearch       = "/v1/tools/search"           // DeepSeek standalone search endpoint
+	EndpointDeepSeekFetch        = "/v1/tools/fetch"            // DeepSeek standalone fetch endpoint
 	EndpointResponses            = "/v1/responses"              // Responses inference endpoint
 	EndpointResponsesInputTokens = "/v1/responses/input_tokens" // Responses token preflight
 	EndpointResponsesCompact     = "/v1/responses/compact"      // legacy compaction endpoint
@@ -94,6 +96,10 @@ func NormalizeInboundEndpoint(path string) string {
 		return EndpointEmbeddings
 	case strings.Contains(path, EndpointAlphaSearch) || isBareOrSubpathOf(strings.TrimRight(path, "/"), "/alpha/search") || isBareOrSubpathOf(strings.TrimRight(path, "/"), "/backend-api/codex/alpha/search"):
 		return EndpointAlphaSearch
+	case strings.Contains(path, EndpointDeepSeekSearch) || isBareOrSubpathOf(strings.TrimRight(path, "/"), "/tools/search"):
+		return EndpointDeepSeekSearch
+	case strings.Contains(path, EndpointDeepSeekFetch) || isBareOrSubpathOf(strings.TrimRight(path, "/"), "/tools/fetch"):
+		return EndpointDeepSeekFetch
 	case strings.Contains(path, EndpointChatCompletions):
 		return EndpointChatCompletions
 	case strings.Contains(path, EndpointMessages):
@@ -184,7 +190,7 @@ func DeriveUpstreamEndpoint(inbound, rawRequestPath, platform string) string {
 
 	switch platform {
 	case capability.PlatformOpenAI, capability.PlatformGrok:
-		if inbound == EndpointSystemOne || inbound == EndpointEmbeddings || inbound == EndpointAlphaSearch || inbound == EndpointResponsesInputTokens || inbound == EndpointImagesGenerations || inbound == EndpointImagesEdits || inbound == EndpointVideosGenerations || inbound == EndpointVideosEdits || inbound == EndpointVideosExtensions || inbound == EndpointVideos {
+		if inbound == EndpointSystemOne || inbound == EndpointEmbeddings || inbound == EndpointAlphaSearch || inbound == EndpointDeepSeekSearch || inbound == EndpointDeepSeekFetch || inbound == EndpointResponsesInputTokens || inbound == EndpointImagesGenerations || inbound == EndpointImagesEdits || inbound == EndpointVideosGenerations || inbound == EndpointVideosEdits || inbound == EndpointVideosExtensions || inbound == EndpointVideos {
 			return inbound
 		}
 		// Other OpenAI and Grok requests default to the Responses observation.
@@ -296,14 +302,14 @@ func GetInboundEndpoint(c *gin.Context) string {
 
 // GetUpstreamEndpoint returns the actual endpoint when recorded, otherwise deriving it
 // from the inbound request and selected provider platform.
-// Callers provide a nonnil HTTP context for the fallback lookup. OpenAI, Grok,
-// and CN providers first consult the OpenAI runtime override, then the generic
-// attempt override; other platforms consult the generic override directly.
+// Callers provide a nonnil HTTP context for the fallback lookup. OpenAI-compatible
+// platforms first consult the OpenAI runtime override, then the generic attempt
+// override; other platforms consult the generic override directly.
 func GetUpstreamEndpoint(c *gin.Context, platform string) string {
 	// Runtime endpoint state takes precedence over inbound-path inference.
 	// A force_chat_completions failure may have no ForwardResult, so this state is
 	// needed to avoid reporting the inbound Responses path as the upstream endpoint.
-	if platform == capability.PlatformOpenAI || platform == capability.PlatformGrok || providererrors.IsCNProvider(platform) {
+	if providererrors.IsOpenAICompatible(platform) {
 		if endpoint := GetActualOpenAIUpstreamEndpoint(c); endpoint != "" {
 			return endpoint
 		}

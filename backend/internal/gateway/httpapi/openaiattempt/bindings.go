@@ -243,6 +243,8 @@ type openAIExecutionDependencies struct {
 	) []byte
 	// missing Messages error supplier
 	ensureAnthropicErrorResponse func(c *gin.Context, streamStarted bool) bool
+	// classified stream-read error output before the generic missing-error response
+	ensureOpenAIStreamReadErrorResponse func(c *gin.Context, err error, streamStarted bool) bool
 	// missing OpenAI error supplier
 	ensureOpenAIForwardErrorResponse func(c *gin.Context, streamStarted bool, err error) bool
 	// Messages terminal recovery writer
@@ -304,6 +306,7 @@ func New(b Bindings) *Runtime {
 		recordOpenAICyberWarning:                                support.RecordOpenAICyberWarning,
 		recordOpenAIForwardErrorCyberWarning:                    support.RecordOpenAIForwardErrorCyberWarning,
 		anthropicStreamingAwareError:                            output.WriteAnthropicStreamingError,
+		ensureOpenAIStreamReadErrorResponse:                     support.EnsureOpenAIStreamReadErrorResponse,
 		ensureOpenAIForwardErrorResponse:                        output.EnsureResponse,
 		handleStreamingAwareError:                               output.StreamError,
 		deriveOpenAIForwardAttemptBody:                          deriveOpenAIForwardAttemptBody,

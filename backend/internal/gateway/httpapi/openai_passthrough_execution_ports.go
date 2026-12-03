@@ -16,7 +16,10 @@ import (
 	forward "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/tierpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
-	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
+	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
@@ -38,14 +41,15 @@ import (
 // request reuse a shared budget. That budget is initialized by the sequential
 // request runner and later protected by the upstream retry types. Compact,
 // Agent Identity and field repairs remain distinct recovery decisions.
-// Successful HTTP turn-state provenance is recorded before response reading,
-// and the runner owns each body lifetime across retries and final output.
-// Streaming exchanges use the shared SSE heartbeat controller during header
-// waits, retaining comment accounting across local repairs and provider retry.
+// The output sink records turn-state provenance only while response metadata
+// remains applicable. The runner owns each body across retries and final output.
 
 // openAIResponsesRejectedFieldRetryBudgetContextKey identifies the request-wide repair allowance
 // reused by per-provider body-deduplication states during passthrough recovery.
 const openAIResponsesRejectedFieldRetryBudgetContextKey = "openai_responses_rejected_field_retry_budget"
+
+// Interface assertion confirms openAIPassthroughExecutionAdapter satisfies PassthroughPorts.
+var _ forward.PassthroughPorts = (*openAIPassthroughExecutionAdapter)(nil)
 
 // openAIPassthroughExecutionAdapter binds passthrough Responses execution to
 // shared text attempt services.
@@ -81,13 +85,11 @@ func (p *openAIPassthroughExecutionAdapter) ForwardModel(model string, compact b
 	// An absent executor override still leaves the provider's own Compact mapping
 	// applicable. Resolve through its model policy to retain dedicated mapping
 	// and raw-Chat normalization order.
-	return gatewayadapter.ExecutionModelPolicy(p.provider).OpenAIUpstream(model, compact)
-}
-
-// InstructionsRejection delegates Codex passthrough instruction-validation
-// reason extraction from raw body and model.
-func (p *openAIPassthroughExecutionAdapter) InstructionsRejection(model string, body []byte) string {
-	return openai.DetectOpenAIPassthroughInstructionsRejectReason(model, body)
+	policy := gatewayadapter.ExecutionModelPolicy(p.provider)
+	if p.c != nil && p.c.Request != nil {
+		policy = policy.WithContext(p.c.Request.Context())
+	}
+	return policy.OpenAIUpstream(model, compact)
 }
 
 // PolicyDenied marks this request as locally limited by provider admission
@@ -106,19 +108,6 @@ func (p *openAIPassthroughExecutionAdapter) LogInstructionsRejected(ctx context.
 // field.
 func (p *openAIPassthroughExecutionAdapter) Reject(status int, kind, message, param string) {
 	WriteOpenAIForwardRejection(p.c, status, kind, message, param)
-}
-
-// CodexModel reports whether the supplied model qualifies for Codex
-// compatibility handling.
-func (p *openAIPassthroughExecutionAdapter) CodexModel(model string) bool {
-	return openai.IsOpenAICodexModel(model)
-}
-
-// OAuthBody delegates raw OAuth passthrough normalization with the current
-// Compact flag. Updated bytes and change state return to RunPassthrough;
-// normalization errors stop the request before the exchange loop starts.
-func (p *openAIPassthroughExecutionAdapter) OAuthBody(body []byte, compact bool) ([]byte, bool, error) {
-	return openai.NormalizeOpenAIPassthroughOAuthBody(body, compact)
 }
 
 // ProviderIdentityRaw rewrites raw client metadata with the current Codex
@@ -147,14 +136,6 @@ func (p *openAIPassthroughExecutionAdapter) Fingerprint() *openai.FingerprintIDs
 	return provideradapter.CodexFingerprintIDsFromRequest(p.provider.View(), headers)
 }
 
-// FingerprintBody delegates raw metadata rewriting using the supplied
-// fingerprint IDs. Callers use the same IDs for outgoing headers, and
-// preparation errors prevent adoption of an incompatible metadata
-// representation before forwarding.
-func (p *openAIPassthroughExecutionAdapter) FingerprintBody(body []byte, ids *openai.FingerprintIDs) ([]byte, bool, error) {
-	return openai.ApplyCodexFingerprintClientMetadataRaw(body, ids)
-}
-
 // HasContext reports whether this adapter holds an active Gin request context.
 func (p *openAIPassthroughExecutionAdapter) HasContext() bool {
 	return p.c != nil
@@ -166,26 +147,11 @@ func (p *openAIPassthroughExecutionAdapter) LiteHeader() bool {
 	return gatewayadapter.ImageIntent().IsOpenAIResponsesLiteHeader(p.c.GetHeader(media.ResponsesLiteHeader))
 }
 
-// LitePayloadFlag reports whether raw input declares the Responses Lite
-// payload flag.
-func (p *openAIPassthroughExecutionAdapter) LitePayloadFlag(body []byte) bool {
-	return gatewayadapter.ImageIntent().IsOpenAIResponsesLiteWebSocketPayload(body)
-}
-
-// CompatibilityBody delegates credential-aware Responses compatibility
-// normalization for raw passthrough bytes. The shared helper orders its
-// preparation stages and returns original input on error, so RunPassthrough
-// adopts only a successful transformed request.
+// CompatibilityBody runs every credential-aware compatibility stage on the
+// current Responses body. The runner calls it after OAuth and model rewrites,
+// so input and tool changes are validated before transmission.
 func (p *openAIPassthroughExecutionAdapter) CompatibilityBody(body []byte, lite bool) ([]byte, bool, error) {
 	return gatewayadapter.NormalizeOpenAIResponsesWebSocketCompatibilityBody(body, gatewayadapter.ExecutionProtocolRecord(p.provider), lite)
-}
-
-// ReservedToolNames delegates reserved OAuth function-name aliasing with its
-// restoration mapping. It returns change state and any collision or parsing
-// error; the passthrough runner merges the mapping only after successful
-// preparation.
-func (p *openAIPassthroughExecutionAdapter) ReservedToolNames(body []byte) ([]byte, map[string]string, bool, error) {
-	return openai.AliasOpenAIOAuthReservedToolNamesBody(body)
 }
 
 // MergeToolNames merges this preparation's reverse aliases into request-local
@@ -222,12 +188,6 @@ func (p *openAIPassthroughExecutionAdapter) ImageIntent(model string, canonical 
 	return ResolveOpenAIPassthroughImageIntent(p.c, model, canonical, policy, body, invalidated, gatewayadapter.ImageIntent().IsImageGenerationIntent)
 }
 
-// ExplicitImageIntent delegates client-declared image detection at the
-// Responses endpoint.
-func (p *openAIPassthroughExecutionAdapter) ExplicitImageIntent(model string, body []byte) bool {
-	return gatewayadapter.ImageIntent().IsExplicitImageGenerationIntent(media.OpenAIResponsesEndpoint, model, body)
-}
-
 // ImageAllowed reports image admission for the current request's effective key
 // group.
 func (p *openAIPassthroughExecutionAdapter) ImageAllowed() bool {
@@ -240,12 +200,6 @@ func (p *openAIPassthroughExecutionAdapter) FeatureDenied() {
 	MarkOpsClientBusinessLimited(p.c, OpsClientBusinessLimitedReasonLocalFeatureGate)
 }
 
-// ImagePermissionMessage returns the shared client message for denied image
-// generation.
-func (p *openAIPassthroughExecutionAdapter) ImagePermissionMessage() string {
-	return media.ImageGenerationPermissionMessage
-}
-
 // ImageBilling resolves image model and size metadata from prepared Responses
 // bytes. It translates the provider helper's detailed result into runner
 // fields. Capability failures receive a local protocol error with their
@@ -256,18 +210,6 @@ func (p *openAIPassthroughExecutionAdapter) ImageBilling(body []byte, model stri
 		WriteOpenAIModelAttributeError(p.c, err, p.c.Writer.Written())
 	}
 	return forward.ImageBilling{Model: v.Model, SizeTier: v.SizeTier, InputSize: v.InputSize}, err
-}
-
-// UpstreamError records the supplied rejection status and message in request
-// Ops state.
-func (p *openAIPassthroughExecutionAdapter) UpstreamError(status int, message string) {
-	SetOpsUpstreamError(p.c, status, message, "")
-}
-
-// Log writes passthrough execution diagnostics under the OpenAI gateway
-// logging component.
-func (p *openAIPassthroughExecutionAdapter) Log(format string, args ...any) {
-	logging.LegacyPrintf("service.openai_gateway", format, args...)
 }
 
 // WarnTimeoutHeaders logs recognized inbound timeout headers and their
@@ -378,12 +320,6 @@ func (p *openAIPassthroughExecutionAdapter) CompactObserved(r *http.Response, bo
 	p.s.Compact.Observe(p.c, p.provider, r, body, message, true)
 }
 
-// ErrorCode extracts the upstream classification code from captured HTTP error
-// bytes.
-func (p *openAIPassthroughExecutionAdapter) ErrorCode(body []byte) string {
-	return upstream.ExtractErrorCode(body)
-}
-
 // ShouldFailover delegates passthrough HTTP classification for this selected
 // provider and payload.
 func (p *openAIPassthroughExecutionAdapter) ShouldFailover(status int, body []byte) bool {
@@ -406,14 +342,32 @@ func (p *openAIPassthroughExecutionAdapter) ErrorResponsePass(ctx context.Contex
 	return p.s.Output.PassthroughError(ctx, r, p.c, p.provider, body, payload)
 }
 
-// ObserveProvenance records this provider as the source of a nonblank
-// turn-state header. RunPassthrough invokes it after a successful HTTP
-// response and before the response reader, so this publication does not wait
-// for confirmed client delivery.
-func (p *openAIPassthroughExecutionAdapter) ObserveProvenance(h http.Header) {
-	if ExtractCodexTurnState(h) != "" {
-		p.s.Requests.Turns.Commit(p.c, p.provider, h)
+// WrapResponseBody installs client-tool SSE restoration from the stored IR
+// ToolMap when this request lowered client tools and the upstream declares
+// event-stream, preserving underlying response-body cleanup through Close.
+func (p *openAIPassthroughExecutionAdapter) WrapResponseBody(r *http.Response) {
+	if toolMap, ok := OpenAIResponsesClientToolMap(p.c); ok && openai.IsEventStreamResponse(r.Header) {
+		limit := OpenAIResponseDefaultMaxLineSize
+		if p.s.Output != nil && p.s.Output.Options.MaxLineSize > 0 {
+			limit = p.s.Output.Options.MaxLineSize
+		}
+		// Restore lowered client-tool SSE events through convert.NewResponsesToolStream
+		// while retaining closure of the underlying HTTP response body on Close.
+		r.Body = upstream.NewResponsesToolStreamBody(r.Body, toolMap, limit)
 	}
+}
+
+// Sink binds passthrough header ownership to actual response metadata application.
+// A heartbeat may already have committed the client response before upstream
+// headers arrive; those undelivered values must not replace the remembered provider.
+func (p *openAIPassthroughExecutionAdapter) Sink() upstream.OutputSink {
+	sink := NewResponseSink(p.c)
+	sink.headersApplied = func(headers http.Header) {
+		if ExtractCodexTurnState(headers) != "" {
+			p.s.Requests.Turns.Commit(p.c, p.provider, headers)
+		}
+	}
+	return sink
 }
 
 // ResponseOptions binds passthrough reading, health and output callbacks to
@@ -430,17 +384,6 @@ func (p *openAIPassthroughExecutionAdapter) ResponseOptions(ctx context.Context)
 // response cleanup.
 func (p *openAIPassthroughExecutionAdapter) CompactFromSignal(model string, body []byte, err error, tried bool, r *http.Response) ([]byte, string, bool) {
 	return p.s.Compact.ApplySignal(p.c, p.provider, model, body, err, tried, r)
-}
-
-// CompactSignal extracts recognized Compact failure data for the shared
-// runner. A miss returns false with empty data; recognized payload and message
-// are retained for final recovery classification or client presentation.
-func (p *openAIPassthroughExecutionAdapter) CompactSignal(err error) (forward.CompactFailure, bool) {
-	v, ok := compact.AsFailure(err)
-	if !ok {
-		return forward.CompactFailure{}, false
-	}
-	return forward.CompactFailure{Message: v.Message, Payload: v.Payload}, true
 }
 
 // CompactErrorResponse constructs the shared synthetic response and body for a
@@ -514,7 +457,7 @@ func openAIResponsesRejectedFieldRetryStateForRequest(c *gin.Context, initialBod
 // ModelAttributes resolves final passthrough capabilities before permission
 // checks and billing. The selected provider retains the resolution for later
 // image-tool identity selection within the same request snapshot.
-func (p *openAIPassthroughExecutionAdapter) ModelAttributes(ctx context.Context, model string) (modelcatalog.Resolution, error) {
+func (p *openAIPassthroughExecutionAdapter) ModelAttributes(ctx context.Context, model string) (modelrules.Resolution, error) {
 	result, err := gatewayadapter.ResolveModelAttributes(ctx, p.provider, model, p.s.modelAttributes(), "openai_responses")
 	if err == nil {
 		p.provider.Capabilities = &result
@@ -522,4 +465,98 @@ func (p *openAIPassthroughExecutionAdapter) ModelAttributes(ctx context.Context,
 		WriteOpenAIModelAttributeError(p.c, err, p.c.Writer.Written())
 	}
 	return result, err
+}
+
+// PrepareNativeResponsesReplay unpacks matching trc1 continuity envelopes or
+// strips incompatible items on native HTTP Responses passthrough. Carrier-free
+// payloads return body unchanged without resolving model catalog attributes.
+func (p *openAIPassthroughExecutionAdapter) PrepareNativeResponsesReplay(ctx context.Context, model string, body []byte) ([]byte, error) {
+	if p == nil {
+		return body, nil
+	}
+	ctx = p.resolveContext(ctx)
+	rewritten, _, err := gatewayadapter.PrepareNativeReplay(
+		ctx,
+		p.provider,
+		model,
+		body,
+		p.s.modelAttributes(),
+		protocol.ProtocolOpenAIResponses,
+		protocol.ProtocolOpenAIResponses,
+	)
+	return rewritten, err
+}
+
+// resolveContext returns ctx when non-nil for downstream attribute and replay
+// lookups. When ctx is nil, it falls back to the inbound Gin HTTP request
+// context or context.Background if no request is attached.
+func (p *openAIPassthroughExecutionAdapter) resolveContext(ctx context.Context) context.Context {
+	if ctx != nil {
+		return ctx
+	}
+	if p != nil && p.c != nil && p.c.Request != nil {
+		return p.c.Request.Context()
+	}
+	return context.Background()
+}
+
+// NeedsClientToolAdaptation clears any prior attempt's IR ToolMap from request
+// state before resolving model's target Dialect. It reports whether body
+// requires Responses client-tool lowering on this API Key passthrough attempt.
+func (p *openAIPassthroughExecutionAdapter) NeedsClientToolAdaptation(ctx context.Context, model string, body []byte) bool {
+	ClearOpenAIResponsesClientToolMap(p.c)
+	dialect := p.resolveClientToolDialect(ctx, model, body)
+	return convert.NeedsResponsesToolAdaptation(dialect, body, nil)
+}
+
+// AdaptClientTools lowers unsupported client tools via convert.AdaptResponsesTools
+// and publishes the resulting ToolMap on success. Validation or collision errors
+// write a local HTTP 400 invalid_request_error on tools and return a
+// MODEL_CAPABILITY_UNSUPPORTED error so failover and health penalties are skipped.
+func (p *openAIPassthroughExecutionAdapter) AdaptClientTools(ctx context.Context, model string, body []byte) ([]byte, error) {
+	dialect := p.resolveClientToolDialect(ctx, model, body)
+	updated, toolMap, losses, err := convert.AdaptResponsesTools(body, dialect, nil)
+	if err != nil {
+		SetOpsUpstreamError(p.c, http.StatusBadRequest, err.Error(), "")
+		MarkResponseCommitted(p.c)
+		WriteOpenAIForwardRejection(p.c, http.StatusBadRequest, "invalid_request_error", err.Error(), "tools")
+		return nil, apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", err.Error()).WithCause(err)
+	}
+	reqCtx := p.resolveContext(ctx)
+	if len(losses) > 0 {
+		logging.FromContext(reqCtx).Debug(
+			"gateway.openai_passthrough_tool_adaptation_losses",
+			zap.Int64("provider_id", p.provider.Record.ID),
+			zap.String("model", model),
+			zap.Int("loss_count", len(losses)),
+		)
+	}
+	upstream.ObserveToolAdaptedConversion(
+		reqCtx,
+		protocol.ProtocolOpenAIResponses,
+		protocol.ProtocolOpenAIResponses,
+		dialect,
+		toolMap,
+		losses,
+	)
+	// Publish the active ToolMap only after lowering succeeds so response
+	// restoration matches the outgoing request bytes adopted by RunPassthrough.
+	SetOpenAIResponsesClientToolMap(p.c, toolMap)
+	return updated, nil
+}
+
+// resolveClientToolDialect constructs the target convert.Dialect for passthrough
+// client-tool lowering. Catalog lookup failures fall back to zero resolution so
+// subsequent ModelAttributes admission retains ownership of model-lookup errors.
+func (p *openAIPassthroughExecutionAdapter) resolveClientToolDialect(ctx context.Context, model string, body []byte) convert.Dialect {
+	reqCtx := p.resolveContext(ctx)
+	// Fall back to a zero resolution when catalog lookup fails here so downstream
+	// ModelAttributes admission keeps ownership of reporting invalid model errors.
+	res, err := gatewayadapter.ResolveModelAttributes(reqCtx, p.provider, model, p.s.modelAttributes(), "openai_responses")
+	if err != nil {
+		res = modelrules.Resolution{}
+	} else {
+		res = res.ForRequest(gatewayadapter.ModelRequestState(body))
+	}
+	return gatewayadapter.ConversionDialect(reqCtx, p.provider, res, protocol.ProtocolOpenAIResponses)
 }

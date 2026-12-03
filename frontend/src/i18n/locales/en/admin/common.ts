@@ -5,16 +5,32 @@ import overview from './overview'
 import pricing from './pricing'
 import resources from './resources'
 import audit from './audit'
+import plugins from './plugins'
 
-// common.ts assembles the English shared administrator messages and defines protocol-
+// common.ts assembles the English administrator catalog and defines protocol-
 // control messages. Imported domain dictionaries contribute their top-level
 // namespaces in spread order, while protocol text describes native support,
 // conversion choices, and image-tool policies used by configuration forms.
 
 export default {
   providers: providerStatusMessages,
-  settings: { payment: paymentFieldMessages },
+  settings: {
+    payment: paymentFieldMessages,
+    unsavedChanges: 'You have unsaved changes',
+    discardChanges: 'Discard',
+  },
+  plugins,
   protocols: {
+    imageModes: {
+      title: 'Upstream modes',
+      hint: 'Requests are converted automatically. Non-streaming upstreams return the final image without intermediate previews.',
+      both: 'Both modes',
+      non_streaming: 'Non-streaming only',
+      streaming: 'Streaming only',
+      generationMode: 'Image generation modes',
+      editMode: 'Image editing modes',
+    },
+
     responsesWebSocketHTTPHint:
       'When conversion is allowed, the client keeps its WebSocket connection while the upstream receives regular HTTP Responses requests.',
     responsesWebSocket: 'Long conversations (WebSocket)',

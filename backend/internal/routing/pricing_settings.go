@@ -46,25 +46,28 @@ type BillingSettingsPatch struct {
 	PeakStart          *string  // peak window start clock
 	PeakEnd            *string  // peak window end clock
 	PeakRateMultiplier *float64 // peak-window amount scaling factor
-	// LongContextPricingEnabled, FreeOpenAIFast, BatchImageDiscountMultiplier, and
+	// LongContextPricingEnabled, BatchImageDiscountMultiplier, and
 	// BatchImageHoldMultiplier retain omitted pointer values. Supplied false and
 	// zero remain present, and Apply checks discount and hold factors together.
+	FreeOpenAIFast               *bool    // charge eligible OpenAI Fast at Standard
 	LongContextPricingEnabled    *bool    // enable built-in long-context pricing
-	FreeOpenAIFast               *bool    // charge eligible Fast at Standard
 	BatchImageDiscountMultiplier *float64 // batch image settlement scaling factor
 	// BatchImageHoldMultiplier cannot be below the merged discount factor. A
 	// smaller value rejects Apply even when the patch did not supply the existing
 	// discount.
 	BatchImageHoldMultiplier *float64 // batch image reservation scaling factor
 	// WebSearchPricePerCall, SearchPricePer1k, AudioRealtimePricePerMin,
-	// AudioTTSPricePerMillionChars, and AudioSTTPricePerHour use PriceUpdate
-	// presence rules. Explicit zero is free, explicit nil clears an override, and
-	// omitted updates retain it.
-	WebSearchPricePerCall        PriceUpdate // USD per web-search call
-	SearchPricePer1k             PriceUpdate // USD per thousand searches
-	AudioRealtimePricePerMin     PriceUpdate // USD per realtime audio minute
-	AudioTTSPricePerMillionChars PriceUpdate // USD per million speech characters
-	AudioSTTPricePerHour         PriceUpdate // USD per transcribed audio hour
+	// AudioTTSPricePerMillionChars, AudioSTTPricePerHour, DeepSeekSearchPricePer1k,
+	// and DeepSeekFetchPricePer1k use PriceUpdate presence rules. Explicit zero is
+	// free, explicit nil clears an override, and omitted updates retain it.
+	WebSearchPricePerCall           PriceUpdate // USD per web-search call
+	SearchPricePer1k                PriceUpdate // USD per thousand searches
+	AudioRealtimePricePerMin        PriceUpdate // USD per realtime audio minute
+	AudioTTSPricePerMillionChars    PriceUpdate // USD per million speech characters
+	AudioSTTPricePerHour            PriceUpdate // USD per transcribed audio hour
+	DeepSeekSearchPricePer1k        PriceUpdate // USD per thousand DeepSeek searches
+	DeepSeekFetchPricePer1k         PriceUpdate // USD per thousand DeepSeek fetches
+	DeepSeekModelToolBillingEnabled *bool       // charge DeepSeek model server-side tool calls
 }
 
 // Apply merges supplied billing settings and validates the complete working
@@ -89,11 +92,11 @@ func (p BillingSettingsPatch) Apply(s *pricing.BillingSettings) error {
 	if p.PeakRateMultiplier != nil {
 		s.PeakRateMultiplier = *p.PeakRateMultiplier
 	}
-	if p.LongContextPricingEnabled != nil {
-		s.LongContextPricingEnabled = *p.LongContextPricingEnabled
-	}
 	if p.FreeOpenAIFast != nil {
 		s.FreeOpenAIFast = *p.FreeOpenAIFast
+	}
+	if p.LongContextPricingEnabled != nil {
+		s.LongContextPricingEnabled = *p.LongContextPricingEnabled
 	}
 	if p.BatchImageDiscountMultiplier != nil {
 		s.BatchImageDiscountMultiplier = *p.BatchImageDiscountMultiplier
@@ -116,6 +119,15 @@ func (p BillingSettingsPatch) Apply(s *pricing.BillingSettings) error {
 	if p.AudioSTTPricePerHour.Set {
 		s.AudioSTTPricePerHour = p.AudioSTTPricePerHour.Value
 	}
+	if p.DeepSeekSearchPricePer1k.Set {
+		s.DeepSeekSearchPricePer1k = p.DeepSeekSearchPricePer1k.Value
+	}
+	if p.DeepSeekFetchPricePer1k.Set {
+		s.DeepSeekFetchPricePer1k = p.DeepSeekFetchPricePer1k.Value
+	}
+	if p.DeepSeekModelToolBillingEnabled != nil {
+		s.DeepSeekModelToolBillingEnabled = *p.DeepSeekModelToolBillingEnabled
+	}
 
 	// Validate the merged factors after applying supplied values, so existing
 	// settings and the patch jointly satisfy amount bounds and
@@ -125,7 +137,11 @@ func (p BillingSettingsPatch) Apply(s *pricing.BillingSettings) error {
 			return infraerrors.BadRequest("INVALID_BILLING_SETTINGS", "Multipliers must be finite nonnegative numbers")
 		}
 	}
-	for _, v := range []*float64{s.WebSearchPricePerCall, s.SearchPricePer1k, s.AudioRealtimePricePerMin, s.AudioTTSPricePerMillionChars, s.AudioSTTPricePerHour} {
+	for _, v := range []*float64{
+		s.WebSearchPricePerCall, s.SearchPricePer1k,
+		s.AudioRealtimePricePerMin, s.AudioTTSPricePerMillionChars, s.AudioSTTPricePerHour,
+		s.DeepSeekSearchPricePer1k, s.DeepSeekFetchPricePer1k,
+	} {
 		if v != nil && (math.IsNaN(*v) || math.IsInf(*v, 0) || *v < 0) {
 			return infraerrors.BadRequest("INVALID_BILLING_SETTINGS", "Prices must be finite nonnegative numbers")
 		}

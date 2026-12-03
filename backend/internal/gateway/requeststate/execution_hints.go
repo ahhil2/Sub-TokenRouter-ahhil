@@ -3,6 +3,8 @@ package requeststate
 import (
 	"context"
 	"strings"
+
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 )
 
 // execution_hints.go stores request execution observations in context values
@@ -40,27 +42,44 @@ type Hint[T bool | int | int64] struct {
 // updates, and consumers use individual Hint.Set flags where absence differs
 // from zero.
 type ExecutionHints struct {
-	// HealthModel 保存本次尝试规范化后的型号，健康观测直接使用该值。
-	HealthModel            string
-	SessionIsolationSource string
-	SessionIsolationHash   string
-	// 选择快照保存本次阈值、分组要求和单次降级标记。
-	QuotaAutoPauseThreshold5h   float64
-	QuotaAutoPauseThreshold7d   float64
-	GroupPrivacyRequirement     Hint[bool]
-	GroupPrivacyGroupID         int64
-	ProxyQuarantineBypass       bool
-	ClaudeCode                  bool
-	CodexClient                 Hint[bool]
-	ClaudeCodeVersion           string
-	OpenAIImageGenerationIntent bool
-	OpenAIImagesEndpoint        bool
-	IsMaxTokensOneHaikuRequest  Hint[bool]
-	ThinkingEnabled             Hint[bool]
-	PrefetchedStickyProviderID  Hint[int64]
-	PrefetchedStickyGroupID     Hint[int64]
-	SingleProviderRetry         Hint[bool]
-	ProviderSwitchCount         Hint[int]
+	CodexClient Hint[bool] // authenticated ingress client classification
+	HealthModel string     // model used for health observations
+	// SessionIsolationSource and SessionIsolationHash are captured together from
+	// the request entry. Group fallback reuses these values to revalidate the same
+	// parsed session against its new group.
+	SessionIsolationSource string // session identifier extraction source
+	SessionIsolationHash   string // parsed current isolation hash
+	// QuotaAutoPauseThreshold5h and QuotaAutoPauseThreshold7d are global usage
+	// fractions. Provider resolution uses them when that window lacks a positive
+	// override, clips values below zero or above one, and treats zero as no pause
+	// threshold.
+	QuotaAutoPauseThreshold5h float64 // five-hour quota pause threshold
+	QuotaAutoPauseThreshold7d float64 // seven-day quota pause threshold
+	// GroupPrivacyRequirement applies to GroupPrivacyGroupID. The selector reuses
+	// its Value when Set is true and that group matches the current selection;
+	// another group can load its own requirement after fallback.
+	GroupPrivacyRequirement     Hint[bool] // cached group privacy requirement
+	GroupPrivacyGroupID         int64      // group associated with privacy evidence
+	ProxyQuarantineBypass       bool       // selection proxy quarantine bypass flag
+	ClaudeCode                  bool       // entry Claude Code classification
+	ClaudeCodeVersion           string     // captured Claude Code version
+	OpenAIImageGenerationIntent bool       // entry image-generation intent flag
+	OpenAIImagesEndpoint        bool       // dedicated Images entry flag
+	IsMaxTokensOneHaikuRequest  Hint[bool] // explicit Haiku probe classification
+	ThinkingEnabled             Hint[bool] // explicit thinking enabled observation
+	// RoutingReasoningEffort and RoutingReasoningEffortSet capture the normalized
+	// effective reasoning effort used for provider effort_model_mapping selection.
+	// RoutingReasoningEffortSet distinguishes an explicit empty effort from an
+	// omitted context override so attempt resolution can clear a prior plan effort.
+	RoutingReasoningEffort    string // effective effort for provider model mapping
+	RoutingReasoningEffortSet bool   // explicit routing effort presence flag
+	// PrefetchedStickyProviderID and PrefetchedStickyGroupID describe the same
+	// prefetched sticky lookup. Their Set flags retain explicit zero results, and
+	// consumers compare the saved group before reusing the provider.
+	PrefetchedStickyProviderID Hint[int64] // prefetched sticky provider identifier
+	PrefetchedStickyGroupID    Hint[int64] // group owning prefetched stickiness
+	SingleProviderRetry        Hint[bool]  // explicit single-provider retry state
+	ProviderSwitchCount        Hint[int]   // explicit provider-switch count
 }
 
 // executionHintsKey identifies the scalar execution snapshot stored in request
@@ -208,6 +227,21 @@ func WithThinkingEnabled(ctx context.Context, value bool) context.Context {
 	return updateHints(ctx, func(h *ExecutionHints) { h.ThinkingEnabled = Hint[bool]{value, true} })
 }
 
+// WithRoutingReasoningEffort stores the normalized effective reasoning effort
+// for provider model mapping in derived execution hints. Setting a nonblank
+// effort or clearing a previously stored effort marks RoutingReasoningEffortSet
+// so attempt resolution distinguishes explicit overrides from effort-free
+// entries; nil ctx yields nil through updateHints.
+func WithRoutingReasoningEffort(ctx context.Context, effort string) context.Context {
+	normalized := protocol.NormalizeReasoningEffort(effort)
+	return updateHints(ctx, func(h *ExecutionHints) {
+		if normalized != "" || h.RoutingReasoningEffort != "" {
+			h.RoutingReasoningEffortSet = true
+		}
+		h.RoutingReasoningEffort = normalized
+	})
+}
+
 // WithPrefetchedStickySession stores provider and group lookup results with
 // both presence bits set. Zero identifiers remain explicit results, and nil ctx
 // yields nil; selection validates group applicability before reusing this
@@ -247,6 +281,22 @@ func IsMaxTokensOneHaikuRequestFromContext(ctx context.Context) (bool, bool) {
 func ThinkingEnabledFromContext(ctx context.Context) (bool, bool) {
 	h := ExecutionHintsFromContext(ctx).ThinkingEnabled
 	return h.Value, h.Set
+}
+
+// RoutingReasoningEffortFromContext returns the normalized effective reasoning
+// effort stored in execution hints for provider model mapping, or empty when
+// absent or nil ctx is supplied.
+func RoutingReasoningEffortFromContext(ctx context.Context) string {
+	return ExecutionHintsFromContext(ctx).RoutingReasoningEffort
+}
+
+// RoutingReasoningEffortLookupFromContext returns the normalized routing
+// reasoning effort and whether it was explicitly stored on ctx. Callers use
+// the presence flag to distinguish an explicit empty effort that clears a plan
+// override from an omitted context hint.
+func RoutingReasoningEffortLookupFromContext(ctx context.Context) (string, bool) {
+	hints := ExecutionHintsFromContext(ctx)
+	return hints.RoutingReasoningEffort, hints.RoutingReasoningEffortSet
 }
 
 // PrefetchedStickyProviderIDFromContext returns the prefetched provider

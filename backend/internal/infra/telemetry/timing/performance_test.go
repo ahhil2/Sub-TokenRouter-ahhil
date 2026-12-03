@@ -3,6 +3,8 @@ package timing
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -30,9 +32,9 @@ func TestPerformanceSeparatesMetadataAndContent(t *testing.T) {
 	require.Equal(t, 20.0, *p.TPS(20))
 }
 
-// TestPerformanceRejectsIncompleteThroughput exercises partial usage and failed
-// terminal observations. Single-chunk output becomes measurable only after both
-// completion and final usage have been recorded for a finished exchange.
+// TestPerformanceRejectsIncompleteThroughput supplies final counters after a terminal.
+// Single and coalesced outputs qualify only with complete usage, while a later error
+// invalidates throughput even if another successful terminal follows it.
 func TestPerformanceRejectsIncompleteThroughput(t *testing.T) {
 	p := NewPerformance(FirstOutput, 0)
 	p.Observe(`{"type":"message_start","message":{"usage":{"output_tokens":0}}}`, "", 0)
@@ -49,6 +51,80 @@ func TestPerformanceRejectsIncompleteThroughput(t *testing.T) {
 	p.Observe("[DONE]", "", 50)
 	require.False(t, p.Complete)
 	require.Nil(t, p.TPS(10))
+}
+
+// TestPerformanceTPSRequiresCompleteObservedInterval varies stored timing evidence.
+// Only complete streams with positive output and an ordered positive attempt interval
+// produce an estimate; first-output timing and event counts are not prerequisites.
+func TestPerformanceTPSRequiresCompleteObservedInterval(t *testing.T) {
+	complete := NewPerformance(FirstOutput, 100)
+	complete.Stream = true
+	complete.Complete = true
+	complete.UsageComplete = true
+	complete.Values["upstream_finished_ms"] = 900
+	wantSpeed := 21.3
+	for _, tc := range []struct {
+		name   string             // independent evidence scenario
+		change func(*Performance) // per-snapshot evidence mutation
+		tokens int                // final output token count
+		want   *float64           // nil means unavailable estimate
+	}{
+		{"completed_attempt", func(*Performance) {}, 17, &wantSpeed},
+		{"first_event_mode", func(p *Performance) { p.Mode = FirstEvent }, 17, &wantSpeed},
+		{"missing_start", func(p *Performance) { delete(p.Values, "upstream_started_ms") }, 17, nil},
+		{"missing_finish", func(p *Performance) { delete(p.Values, "upstream_finished_ms") }, 17, nil},
+		{"zero_interval", func(p *Performance) { p.Values["upstream_finished_ms"] = 100 }, 17, nil},
+		{"inverted_interval", func(p *Performance) { p.Values["upstream_finished_ms"] = 99 }, 17, nil},
+		{"nonstreaming", func(p *Performance) { p.Stream = false }, 17, &wantSpeed},
+		{"unfinished", func(p *Performance) { p.Complete = false }, 17, nil},
+		{"partial_usage", func(p *Performance) { p.UsageComplete = false }, 17, nil},
+		{"zero_tokens", func(*Performance) {}, 0, nil},
+		{"negative_tokens", func(*Performance) {}, -1, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := complete.Clone()
+			tc.change(p)
+			require.Equal(t, tc.want, p.TPS(tc.tokens))
+		})
+	}
+	var missing *Performance
+	require.Nil(t, missing.TPS(17))
+}
+
+// TestPerformanceTPSBufferedGemini uses timing offsets from buffered-output examples.
+// A lone final chunk and coalesced chunks include the preceding wait, even when
+// the first response byte arrives only milliseconds before all useful content.
+func TestPerformanceTPSBufferedGemini(t *testing.T) {
+	for _, tc := range []struct {
+		name      string  // buffered delivery scenario
+		started   int64   // attempt offset milliseconds
+		arrived   int64   // output offset milliseconds
+		tokens    int     // final output token count
+		coalesced bool    // additional same-arrival content event
+		want      float64 // expected rounded output speed
+	}{
+		{"single_chunk", 11103, 26297, 119, false, 7.8},
+		{"long_wait", 5198, 58731, 61, false, 1.1},
+		{"coalesced_chunks", 11103, 26297, 119, true, 7.8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewPerformance(FirstOutput, tc.started)
+			p.Values["upstream_first_response_byte_ms"] = tc.arrived - 6
+			if tc.coalesced {
+				p.Observe(`{"candidates":[{"content":{"parts":[{"text":"hello"}]}}]}`, "", tc.arrived)
+			}
+			terminal := fmt.Sprintf(`{"candidates":[{"content":{"parts":[{"text":"world"}]},"finishReason":"STOP"}],"usageMetadata":{"candidatesTokenCount":%d}}`, tc.tokens)
+			p.Observe(terminal, "", tc.arrived)
+			p.Values["upstream_finished_ms"] = tc.arrived
+			require.Equal(t, tc.want, *p.TPS(tc.tokens))
+			require.Equal(t, tc.arrived, p.Values["upstream_first_output_ms"])
+			require.Equal(t, tc.arrived, p.Values["upstream_last_output_ms"])
+			p.Observe("[DONE]", "", tc.arrived+500)
+			// Receiving a later terminal extends the full attempt denominator.
+			p.Values["upstream_finished_ms"] = tc.arrived + 1000
+			require.Equal(t, math.Round(float64(tc.tokens)*10000/float64(tc.arrived+1000-tc.started))/10, *p.TPS(tc.tokens))
+		})
+	}
 }
 
 // TestPerformanceClassifiesNativeProtocols verifies equal treatment of content across

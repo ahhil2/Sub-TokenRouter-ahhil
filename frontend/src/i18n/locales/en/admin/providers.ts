@@ -11,6 +11,19 @@ export default {
     jev: {
       description: 'Call TypeSafe SystemOne decision models with an API key.',
     },
+    opencode: {
+      baseUrlHint:
+        'Leave blank for the selected service mode. A custom root should end at /inference or /inference/go. Set individual protocol addresses in Requests & protocols.',
+      payg: 'Console / Zen (pay as you go)',
+      paygDesc: 'Pay per use through OpenCode Zen.',
+      go: 'OpenCode Go',
+      goDesc: 'Subscription with rolling five-hour, weekly, and monthly usage windows.',
+      modelProtocols: 'Model protocols',
+      modelProtocolsHint:
+        'View catalog suggestions or set an exact model override. Delete an override to use the catalog. Each service mode keeps its own overrides.',
+      catalogSuggestion: 'Catalog',
+      selectProtocol: 'Select a protocol',
+    },
     title: 'Provider Management',
     description: 'Manage upstream AI connections and credentials',
     tabs: {
@@ -124,7 +137,6 @@ export default {
     editProvider: 'Edit Provider',
     deleteProvider: 'Delete Provider',
     searchProviders: 'Search providers...',
-    filterHint: 'Filter by platform, type, status, Privacy, or group',
     privacyFilter: 'Privacy status',
     notes: 'Notes',
     notesPlaceholder: 'Enter notes',
@@ -175,13 +187,10 @@ export default {
         endpoints: 'Protocol endpoints',
         responsesFallbackDesc:
           'Responses requests are converted to Chat Completions because this provider has no native Responses endpoint.',
-        chatCompletions: 'Chat Completions',
         chatCompletionsDesc:
           'Standard OpenAI-compatible endpoint; requests in other formats are converted.',
-        anthropic: 'Anthropic',
         anthropicDesc:
           'Native passthrough to the provider’s Anthropic endpoint — ideal for Claude Code.',
-        responses: 'Responses',
         responsesDesc: 'Provider’s native Responses endpoint — ideal for Codex.',
       },
       zhipuTeam: {
@@ -401,10 +410,14 @@ export default {
         provider_overloaded: 'Provider overloaded',
         provider_rate_limited: 'Provider rate limited',
         provider_temporarily_unschedulable: 'Provider temporarily unschedulable',
+        oauth_required: 'Group requires OAuth providers',
         privacy_not_set: 'Privacy setup incomplete',
+        protocol_unavailable: 'Required protocol unavailable',
         model_unsupported: 'Requested model unsupported',
         model_runtime_blocked: 'Requested model is temporarily blocked',
         quota_auto_pause: 'Upstream quota auto-pause is active',
+        scheduling_threshold: 'Usage reached scheduling threshold',
+        grok_free_quota_exceeded: 'Grok free quota exceeded',
         runtime_blocked: 'Provider runtime block is active',
         proxy_stream_quarantined: 'Proxy streaming is quarantined',
         shadow_parent_unhealthy: 'Shadow parent provider is unhealthy',
@@ -473,6 +486,9 @@ export default {
       baseUrlPlaceholder: 'Use the provider forwarding base URL',
       baseUrlHint:
         'The selected adapter keeps its own fixed paths and request format. Leave blank to reuse the provider base URL.',
+      openCodeBaseUrlHint:
+        'Leave blank to query https://opencode.ai. The Go management address is configured independently of the inference address.',
+      status: { rateLimited: 'Usage limit reached' },
       derouterBaseUrlHint:
         'Uses the provider Account Key to query available USD. Leave blank to use https://cf-api.derouter.ai, or enter a management base URL.',
       walletAccessToken: 'New API user access token (optional)',
@@ -518,7 +534,7 @@ export default {
       notConfigured: 'Not configured',
       notRefreshed: 'Not refreshed',
       encryptionKeyRequired:
-        'Set a persistent TOTP_ENCRYPTION_KEY before storing a browser session.',
+        'Set a persistent security.secret_encryption_key before storing a browser session.',
       sessionLabel: 'Ollama browser Cookie',
       sessionPlaceholder: 'wos-session=...; __Secure-authjs.session-token.0=...',
       writeOnlyHint:
@@ -893,8 +909,9 @@ export default {
         'For non-streaming image results that only contain a URL, download the image and fill b64_json. Explicit URL-format requests are preserved; failed downloads keep the original URL.',
       responsesContinuationSupported: 'HTTP continuation support',
       responsesContinuationSupportedDesc:
-        'Enable only when the upstream supports HTTP previous_response_id. Disable this for nested Sub2API providers that may route to OAuth. This does not change text protocol routing.',
-      responsesContinuationSupportedEnabled: 'Allow sending and caching previous_response_id',
+        'Disabled by default. Enable only when the upstream API key supports HTTP previous_response_id on /v1/responses. Keep this off for relays that route to OAuth or stateless endpoints. This setting does not change text protocol routing.',
+      responsesContinuationSupportedEnabled:
+        'Allow HTTP /v1/responses requests to carry previous_response_id',
       planType: 'Plan tier (manual override)',
       planTypeDesc:
         "Manually correct this provider's ChatGPT plan tier (Plus / Pro / Free). Note: a token refresh near expiry or a 429 rate-limit response will auto-overwrite this with the real tier.",
@@ -922,6 +939,10 @@ export default {
       codexFingerprintFull: 'Full convergence',
       codexImageToolDesc:
         'Controls image-generation tools in conversations. Group settings take precedence over provider settings. Separate image generation and editing endpoints are unaffected.',
+      imageResponsesModel: 'Image Responses model',
+      imageResponsesModelDesc:
+        'Text model used to invoke the image tool for OAuth generation and editing. Leave blank to use the default. The image model is configured separately.',
+      imageResponsesModelDefault: 'Default (gpt-6-luna)',
       codexImageToolInherit: 'Follow group and global settings',
       codexImageToolInheritDesc:
         'This provider does not set its own policy. The group policy applies when set; otherwise the global setting is used.',
@@ -1022,6 +1043,25 @@ export default {
     supportsAllModels: 'An empty whitelist allows any model ID',
     requestModel: 'Request model',
     actualModel: 'Actual model',
+    effortScope: 'Reasoning effort',
+    effortScopeAny: 'Any (default)',
+    effortMappingDuplicate: 'A mapping for this source model and effort already exists',
+    batchAddEffortMapping: 'Generate by effort',
+    batchAddEffortBaseModel: 'Base model ID',
+    batchAddEffortBaseModelPlaceholder: 'e.g. claude-opus-5-5',
+    batchAddEffortPattern: 'Target naming pattern',
+    batchAddEffortPatternPlaceholder: '{model}-{effort}',
+    batchAddEffortLevels: 'Effort levels',
+    batchAddEffortSelectedCount: '{count} / {total} selected',
+    batchAddEffortPresetCommon: 'Common',
+    batchAddEffortSelectAll: 'All',
+    batchAddEffortPreviewEmpty: 'Enter a base model ID to generate effort-suffixed rules',
+    batchAddEffortPreview: 'Will add {count} rule(s), e.g.',
+    batchAddEffortPreviewAllExist: 'All selected effort rules already exist',
+    batchAddEffortApply: 'Generate rules',
+    stripEffortOnEffortModelMapping: 'Strip effort field when effort mapping matches',
+    stripEffortOnEffortModelMappingHint:
+      'When enabled, matching a (model, effort) rule removes the effort field from the upstream request body while preserving requested and effective effort in usage logs.',
     addMapping: 'Add Mapping',
     modelMappingEmpty: 'No model mappings configured',
     mappingExists: 'Mapping for {model} already exists',
@@ -1038,6 +1078,7 @@ export default {
     syncUpstreamModelsEmpty: 'Upstream returned no models to sync',
     syncUpstreamModelsFailed: 'Failed to sync upstream models',
     syncUpstreamModelsError: 'Failed to sync upstream models: {message}',
+    saveBeforeSync: 'Save the connection changes before syncing upstream models.',
     clearAllModels: 'Clear all models',
     customModelName: 'Custom model name',
     enterCustomModelName: 'Enter custom model name',
@@ -1509,7 +1550,7 @@ export default {
         projectIdLabel: 'Project ID (optional)',
         projectIdPlaceholder: 'e.g. my-gcp-project or cloud-ai-companion-xxxxx',
         projectIdHint:
-          'Leave empty to auto-detect after code exchange. If auto-detection fails, fill it in and re-generate the auth URL to try again.',
+          'Leave empty to auto-detect after code exchange. If auto-detection finds no project, enter your GCP Project ID here and click Complete Auth again without re-logging in.',
         howToGetProjectId: 'How to get',
         step2OpenUrl: 'Open the URL in your browser and complete authorization',
         openUrlDesc:
@@ -1533,7 +1574,7 @@ export default {
         missingExchangeParams: 'Missing auth code, session ID, or state',
         failedToExchangeCode: 'Failed to exchange Gemini auth code',
         missingProjectId:
-          'GCP Project ID retrieval failed: Your Google account is not linked to an active GCP project. Please activate GCP and bind a credit card in Google Cloud Console, or manually enter the Project ID during authorization.',
+          'GCP Project ID is required: enter an active GCP Project ID in the Project ID field above and click Complete Auth again, or create a project in Google Cloud Console.',
         modelPassthrough: 'Gemini Model Passthrough',
         modelPassthroughDesc:
           'Requests are forwarded to Gemini API using the configured model mappings and whitelist.',
@@ -1612,11 +1653,6 @@ export default {
         hint: 'Tip: The system will try to auto-detect the tier first; if auto-detection is unavailable or fails, your selected tier is used as a fallback (simulated quota).',
         aiStudioHint:
           'AI Studio quotas are per-model (Pro/Flash are limited independently). If billing is enabled, choose Pay-as-you-go.',
-        googleOne: {
-          free: 'Google One Free',
-          pro: 'Google One Pro',
-          ultra: 'Google One Ultra',
-        },
         gcp: {
           standard: 'GCP Standard',
           enterprise: 'GCP Enterprise',
@@ -1638,17 +1674,16 @@ export default {
         quotaLink: 'Quota guide',
       },
       oauthType: {
+        personalUseAntigravityNotice:
+          'Personal Google accounts and Google One (AI Pro / AI Ultra) subscriptions sign in through the Antigravity platform, and can still join Gemini groups for shared routing.',
         builtInTitle: 'Built-in OAuth (Gemini CLI / Code Assist)',
         builtInDesc: 'Uses Google built-in client ID. No admin configuration required.',
         builtInRequirement: 'Requires a GCP project and Project ID.',
         gcpProjectLink: 'Create project',
-        googleOneTitle: 'Google One',
-        googleOneDesc: 'Personal account using your Google One subscription quota',
         codeAssistTitle: 'GCP Code Assist',
-        codeAssistDesc: 'Enterprise use, requires a GCP project',
-        codeAssistRequirement: 'Requires an activated GCP project with billing enabled',
-        showAdvanced: 'Show advanced options (custom OAuth client)',
-        hideAdvanced: 'Hide advanced options (custom OAuth client)',
+        codeAssistDesc: 'Workspace or GCP accounts backed by a Google Cloud project',
+        codeAssistRequirement:
+          'Requires an active GCP project with Gemini for Google Cloud enabled',
         customTitle: 'Custom OAuth (AI Studio OAuth)',
         customDesc: 'Uses admin-configured OAuth client for org management.',
         customRequirement: 'Admin must configure Client ID and add you as a test user.',
@@ -1658,8 +1693,6 @@ export default {
           noAdmin: 'No admin setup',
           orgManaged: 'Org managed',
           adminRequired: 'Admin required',
-          personal: 'Recommended for individuals',
-          noGcp: 'No GCP needed',
           enterprise: 'Enterprise',
         },
       },
@@ -1697,12 +1730,6 @@ export default {
         },
         simulatedNote: 'Simulated quota, for reference only',
         rows: {
-          googleOne: {
-            channel: 'Google One OAuth (Individuals / Code Assist for Individuals)',
-            limitsFree: 'Shared pool: 1000 RPD / 60 RPM',
-            limitsPro: 'Shared pool: 1500 RPD / 120 RPM',
-            limitsUltra: 'Shared pool: 2000 RPD / 120 RPM',
-          },
           gcp: {
             channel: 'GCP Code Assist OAuth (Enterprise)',
             limitsStandard: 'Shared pool: 1500 RPD / 120 RPM',
@@ -1751,6 +1778,21 @@ export default {
     qoderProvider: 'Qoder Provider',
     grokProvider: 'Grok Provider',
     qoder: {
+      catalogTitle: 'Upstream model properties ({count})',
+      emptyCatalog: 'The upstream returned an empty model catalog.',
+      defaultModel: 'Default model',
+      alias: 'Request alias',
+      identity: 'Public model',
+      inputOutput: 'Input / output limit (tokens)',
+      windows: 'Context options (tokens)',
+      defaultWindow: 'Default context (tokens)',
+      efforts: 'Reasoning levels',
+      defaultThinking: 'Default reasoning',
+      canDisable: 'Can disable reasoning',
+      upstreamVision: 'Upstream vision support',
+      modelsNotObserved: 'Names absent from this account catalog: {models}',
+      viewUpstreamUsage: 'View upstream usage',
+      enterpriseUsage: 'Usage is managed by the upstream enterprise account.',
       site: {
         label: 'Qoder Site',
         global: 'International',
@@ -1836,6 +1878,39 @@ export default {
     inviteResetAlreadyRedeemed: 'This reset credit has already been used',
     inviteResetNoCredit: 'No reset credit is available',
     decisionTest: {
+      inputChanged: 'Inputs have changed. These are the previous test results.',
+      removedImageReference: 'Remove or replace references to deleted images before testing.',
+      images: 'Images',
+      addImages: 'Add images',
+      readingImages: 'Reading images…',
+      imageHint:
+        'PNG or JPEG, up to 16 MiB each. Width and height: 280 to 1568 px. Select a text field to insert a reference; edit JSON state manually.',
+      insertReference: 'Insert reference',
+      copyReference: 'Copy reference',
+      referenceCopied: 'Copied',
+      removeImage: 'Remove {name}',
+      remove: 'Remove',
+      experimentalImages:
+        'Images and Box are experimental. This test enables image support; Box requires Jev 1.14.',
+      invalidImageFormat: 'Choose a PNG or JPEG image.',
+      imageTooLarge: 'Choose a nonempty image up to 16 MiB.',
+      invalidImageDimensions: 'Width and height must each be between 280 and 1568 pixels.',
+      imageReadFailed: 'Could not read this image. Choose it again.',
+      copyFailed: 'Copy the reference shown beside the image manually.',
+      targetImage: 'Target image',
+      selectImage: 'Select an image',
+      missingBoxImage: 'Select a target image for every Box question.',
+      unusedImage: 'Insert a reference to {name}, select it as a Box target, or remove it.',
+      requestTooLarge: 'The encoded request exceeds 32 MiB. Remove an image or use a smaller file.',
+      box: 'Box · Location',
+      imageUnavailable: 'The submitted target image is unavailable. Coordinates are shown below.',
+      top: 'Top',
+      bottom: 'Bottom',
+      left: 'Left',
+      right: 'Right',
+      normalizedCoordinates:
+        'Coordinates are fractions of the image width and height, measured from the top-left corner.',
+      confidenceUnavailable: 'Not provided',
       output: 'Decision results',
       viewResult: 'Results',
       metricUsage: 'Input / output tokens',
@@ -1885,6 +1960,7 @@ export default {
       guideHint:
         'Enter a state and questions, then start the test. One request can include several question types.',
       guide: {
+        box: 'Locate a target and view its box on the submitted image.',
         noul: 'See the probabilities of true and false.',
         choice: 'Find the selected answer and compare option probabilities.',
         score: 'See the continuous score, level distribution, and confidence.',
@@ -2043,10 +2119,8 @@ export default {
       statsTitleDaily: 'Daily Usage Statistics',
       geminiProDaily: 'Pro',
       geminiFlashDaily: 'Flash',
-      gemini3Pro: 'G3P',
-      gemini3Flash: 'G3F',
-      gemini3Image: 'G31FI',
-      claude: 'Claude',
+      antigravityGeminiModels: 'Gemini',
+      antigravityClaudeGptModels: 'Claude & GPT',
       grokRequests: 'Req',
       grokTokens: 'Tok',
       grokFreeQuota24hHint:

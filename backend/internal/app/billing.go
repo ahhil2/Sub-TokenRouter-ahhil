@@ -48,14 +48,20 @@ import (
 // c with the supplied calendar. The configuration is required; the resulting
 // options retain that calendar for billing date calculations.
 func billingEligibilityOptions(c *config.Config, calendar timezone.Calendar) billing.EligibilityOptions {
-	return billing.EligibilityOptions{Dates: billing.DateRuntime{Now: time.Now, Calendar: &calendar}, Billing: billing.BillingOptions{MinimumBalanceReserve: c.Billing.MinimumBalanceReserve, CircuitBreaker: billing.CircuitBreakerOptions{Enabled: c.Billing.CircuitBreaker.Enabled, FailureThreshold: c.Billing.CircuitBreaker.FailureThreshold, ResetTimeoutSeconds: c.Billing.CircuitBreaker.ResetTimeoutSeconds, HalfOpenRequests: c.Billing.CircuitBreaker.HalfOpenRequests}}}
+	return billing.EligibilityOptions{Dates: billing.DateRuntime{Now: time.Now, Calendar: &calendar}, Billing: billing.BillingOptions{MinimumBalanceReserve: c.Billing.MinimumBalanceReserve, CircuitBreaker: billing.CircuitBreakerOptions{Enabled: c.Billing.BalanceCheckCircuitBreaker.Enabled, FailureThreshold: c.Billing.BalanceCheckCircuitBreaker.FailureThreshold, ResetTimeoutSeconds: c.Billing.BalanceCheckCircuitBreaker.ResetTimeoutSeconds, HalfOpenRequests: c.Billing.BalanceCheckCircuitBreaker.HalfOpenRequests}}}
+}
+
+// provideKeyUsageStore constructs PostgreSQL API-key quota and spending-window
+// storage over the shared Ent client and SQL pool.
+func provideKeyUsageStore(client *dbent.Client, db *sql.DB) *billingpostgres.KeyUsageStore {
+	return billingpostgres.NewKeyUsageStore(client, db)
 }
 
 // provideBillingEligibility constructs admission using shared balance and Key
 // caches. It captures options at assembly time and supplies tracked maintenance
 // callbacks; runtime lifecycle hooks start and drain the service's cache
 // workers separately.
-func provideBillingEligibility(cache billing.BillingCache, users *identitypostgres.UserStore, keys apikey.APIKeyRepository, cfg *config.Config, tasks *lifecycle.Tasks, calendar timezone.Calendar) *billing.Eligibility {
+func provideBillingEligibility(cache billing.BillingCache, users *identitypostgres.UserStore, keys *billingpostgres.KeyUsageStore, cfg *config.Config, tasks *lifecycle.Tasks, calendar timezone.Calendar) *billing.Eligibility {
 	options := billingEligibilityOptions(cfg, calendar)
 	return billing.NewEligibility(cache, billingIdentityUsers{Repository: users}, keys, func() billing.EligibilityOptions { return options }, logging.LegacyPrintf, func(name string, fn func()) { tasks.Go(name, fn) })
 }
@@ -128,7 +134,7 @@ func provideBillingPlans(client *dbent.Client, orders *paymentpostgres.InstanceS
 // settings and singleton leases. The generated owner identifies this instance;
 // the lease helper receives Redis and database acquisition capabilities, and
 // lifecycle startup begins the reminder loop.
-func provideSubscriptionExpiry(repo billing.UserSubscriptionRepository, settings settingscore.Repository, notification *notificationcore.NotificationEmailService, lock provider.CNMonitorLeader, db *sql.DB) *billing.SubscriptionExpiryService {
+func provideSubscriptionExpiry(repo billing.UserSubscriptionRepository, settings settingscore.Repository, notification *notificationcore.NotificationEmailService, lock provider.LeaderLocker, db *sql.DB) *billing.SubscriptionExpiryService {
 	return billing.NewSubscriptionExpiryService(repo, billing.ExpiryOptions{Interval: time.Minute, Owner: uuid.NewString(), Now: time.Now, Observe: func(format string, args ...any) { logging.LegacyPrintf("service.subscription_expiry", format, args...) }, Settings: settings, Notifier: expiryNotifications{Service: notification}, Lease: func(ctx context.Context, key, owner string, ttl time.Duration) (func(), bool) {
 		return provider.AcquireSingletonLease(ctx, lock, databaseAdvisoryLease(db), key, owner, ttl)
 	}})

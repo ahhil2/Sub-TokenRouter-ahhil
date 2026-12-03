@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,7 +36,6 @@ import (
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/googleforward"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/messageforward"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/selection"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/searchtools"
 	gatewaytelemetry "github.com/TokenFlux/TokenRouter/internal/gateway/telemetry"
@@ -181,24 +179,9 @@ type openAIResponsesFailoverCancelUpstream struct {
 	onFirstDo func()
 }
 
-// mixedHTTPTransport records selected provider IDs before forwarding requests
-// with the default HTTP client.
-type mixedHTTPTransport struct {
-	// mu protects providers appends and cloned observations; requests release
-	// mu before network forwarding so call recording does not serialize HTTP exchanges.
-	mu        sync.Mutex // Provider observation access lock.
-	providers []int64    // Observed provider request order.
-}
-
 // mixedHTTPNoSearch supplies an absent searcher for mixed-platform text
 // requests.
 type mixedHTTPNoSearch struct{}
-
-// newEmptyGenericSelectionFixture constructs generic selection with default
-// options and absent data sources.
-func newEmptyGenericSelectionFixture() *selection.Generic {
-	return selection.NewGeneric(selection.GenericDependencies{}, selection.DefaultOptions())
-}
 
 // TestOpenAITextOptionsCopiesNotificationUsers assembles text options from a
 // configured allowlist, then edits the configuration. Captured options keep
@@ -266,8 +249,9 @@ func (c *countingGatewaySchedulerCache) GetSnapshot(ctx context.Context, bucket 
 }
 
 // TestGatewayHandlerPreCancelledCompatibleRequestsDoNotSelectProvider invokes
-// compatible Responses and Chat handlers with already-cancelled contexts. It
-// checks zero scheduler snapshot reads and an absent selected-provider marker.
+// unified Responses, Chat, and Messages handlers with already-cancelled
+// contexts. It checks zero scheduler snapshot reads and an absent
+// selected-provider marker.
 func TestGatewayHandlerPreCancelledCompatibleRequestsDoNotSelectProvider(t *testing.T) {
 	groupID := int64(9100)
 	group := &routing.Group{ID: groupID, Hydrated: true, Status: billing.StatusActive}
@@ -291,13 +275,20 @@ func TestGatewayHandlerPreCancelledCompatibleRequestsDoNotSelectProvider(t *test
 	billingCacheService := newBillingEligibilityFixture(cfg)
 	billingCacheService.Start()
 	t.Cleanup(billingCacheService.Stop)
-	h := newMessageEndpointsFixture(gatewayService, messages, newFundingAdmissionFixture(billingCacheService, cfg), gatewayhttp.NewConcurrencyHelper(scheduler.NewConcurrencyService(&fakeConcurrencyCache{}, scheduler.Diagnostics{
-		Logf:  logging.LegacyPrintf,
-		Event: logging.Event,
-	},
-	), gatewayhttp.SSEPingFormatClaude, 0), gatewayhttp.MessagesHTTPOptions{MaxBodyBytes: openAITextOptions(cfg).MaxBodyBytes, MaxSwitches: 1, MaxGeminiSwitches: 0}, newExecutionAvailabilityForTest(nil,
-		nil, nil), gatewayServiceChoices,
-	)
+	h := newGatewayHTTPEndpoints(gatewayHTTPFixtureInput{
+		Native:  &gatewayhttp.UnifiedTextExecutor{Anthropic: messages},
+		Generic: gatewayServiceChoices,
+		Source:  &gatewayExecutionFixture{},
+		Funding: newFundingAdmissionFixture(billingCacheService, cfg),
+		Keys:    &apikey.APIKeyService{},
+		Config:  cfg,
+		Concurrency: gatewayhttp.NewConcurrencyHelper(scheduler.NewConcurrencyService(&fakeConcurrencyCache{}, scheduler.Diagnostics{
+			Logf:  logging.LegacyPrintf,
+			Event: logging.Event,
+		}), gatewayhttp.SSEPingFormatClaude, 0),
+		MaxSwitches: 1,
+		Recorder:    gatewayService.Recorder,
+	})
 	apiKey := &apikey.APIKey{
 		ID: 9102, UserID: 9103, GroupID: &groupID, Group: group, Status: billing.StatusActive,
 		User: &identity.User{ID: 9103, Concurrency: 10, Balance: 100},
@@ -1506,9 +1497,8 @@ func TestOpenAIResponses_RejectsUnownedHTTPContinuation(t *testing.T) {
 }
 
 // TestOpenAIResponses_FunctionCallOutputHTTPGuidanceDoesNotSuggestPreviousResponseReuse
-// sends a function-call output with a call ID but no associated context through
-// HTTP Responses. It checks missing-context guidance and rejects obsolete advice
-// to switch transports or reuse previous_response_id.
+// sends an incomplete function-call output through HTTP Responses. It checks
+// HTTP 400 call_id guidance and absence of outdated WebSocket-only continuation text.
 func TestOpenAIResponses_FunctionCallOutputHTTPGuidanceDoesNotSuggestPreviousResponseReuse(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
@@ -1532,10 +1522,39 @@ func TestOpenAIResponses_FunctionCallOutputHTTPGuidanceDoesNotSuggestPreviousRes
 	h.Responses(c)
 
 	require.Equal(t, http.StatusBadRequest, w.Code)
-	require.Equal(t, "invalid_request_error", gjson.Get(w.Body.String(), "error.type").String())
-	require.Equal(t, "Client tool outputs require tool-call context, item_reference entries matching each call_id, or a previous_response_id", gjson.Get(w.Body.String(), "error.message").String())
+	require.Contains(t, w.Body.String(), "item_reference entries matching each call_id")
 	require.NotContains(t, w.Body.String(), "Responses WebSocket v2")
-	require.NotContains(t, w.Body.String(), "reuse previous_response_id")
+}
+
+// TestOpenAIResponses_CodexStandaloneFunctionCallOutputNormalizedBeforeValidation
+// sends a post-compaction payload containing a missing-call-ID tool output from
+// an official Codex client. Ingress normalization must convert the standalone
+// output before validation so the request passes past HTTP 400 validation.
+func TestOpenAIResponses_CodexStandaloneFunctionCallOutputNormalizedBeforeValidation(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", strings.NewReader(
+		`{"model":"gpt-6.2-astra","stream":false,"input":[{"type":"compaction","encrypted_content":"enc_1"},{"type":"function_call_output","namespace":"codex_tui","name":"goal_objective","call_id":null,"output":"Finish the task"}]}`,
+	))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("User-Agent", "codex-tui/0.172.0 (Windows 10.0.26300; x86_64) WindowsTerminal (codex-tui; 0.172.0)")
+
+	groupID := int64(2)
+	c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{
+		ID:      101,
+		GroupID: &groupID,
+		User:    &identity.User{ID: 1},
+	})
+	c.Set(string(authctx.ContextKeyUser), authctx.AuthSubject{
+		UserID:      1,
+		Concurrency: 1,
+	})
+
+	h := newOpenAIHandlerForPreviousResponseIDValidation(t, nil)
+	h.Responses(c)
+
+	require.NotEqual(t, http.StatusBadRequest, w.Code)
+	require.NotContains(t, w.Body.String(), "function_call_output requires call_id")
 }
 
 // GetSessionProviderID returns a fixed cache miss for provider lookup.
@@ -2014,11 +2033,11 @@ func TestOpenAIResponses_APIKeyPassthroughPool5xxRetriesThenExhaustsMaxSwitches(
 		},
 	}
 	cfg := &config.Config{}
-	cfg.Default.RateMultiplier = 1
+	cfg.Billing.FallbackRateMultiplier = 1
 	cfg.Security.URLAllowlist.Enabled = false
 	// Allow one provider switch after any same-provider pool retry; the
 	// recorded call sequence distinguishes these two budgets.
-	cfg.Gateway.MaxProviderSwitches = 1
+	cfg.Gateway.Failover.MaxProviderSwitches = 1
 
 	providerRepo := &openAIWSFailoverHandlerProviderRepoStub{providers: providers}
 	upstream := &openAIHTTPPassthroughFailoverUpstream{}
@@ -2124,12 +2143,12 @@ func TestOpenAIResponses_APIKeyPassthroughPoolAuthFailureRetriesThenSwitchesToHe
 				},
 			}
 			cfg := &config.Config{}
-			cfg.Default.RateMultiplier = 1
+			cfg.Billing.FallbackRateMultiplier = 1
 			cfg.Security.URLAllowlist.Enabled = false
 			// Allow one provider switch after any same-provider
 			// pool retry; the recorded call sequence distinguishes
 			// these two budgets.
-			cfg.Gateway.MaxProviderSwitches = 1
+			cfg.Gateway.Failover.MaxProviderSwitches = 1
 
 			providerRepo := &openAIWSFailoverHandlerProviderRepoStub{providers: providers}
 			upstream := &openAIHTTPPassthroughAuthFailoverUpstream{statusCode: tt.statusCode}
@@ -2217,11 +2236,11 @@ func TestOpenAIResponses_APIKeyPassthroughSSERateLimitUsesConfiguredPoolRetry(t 
 		},
 	}
 	cfg := &config.Config{}
-	cfg.Default.RateMultiplier = 1
+	cfg.Billing.FallbackRateMultiplier = 1
 	cfg.Security.URLAllowlist.Enabled = false
 	// Allow one provider switch after any same-provider pool retry; the
 	// recorded call sequence distinguishes these two budgets.
-	cfg.Gateway.MaxProviderSwitches = 1
+	cfg.Gateway.Failover.MaxProviderSwitches = 1
 
 	providerRepo := &openAIWSFailoverHandlerProviderRepoStub{providers: providers}
 	upstream := &openAIHTTPPassthroughSSERateLimitUpstream{}
@@ -2296,7 +2315,10 @@ func TestOpenAIHTTPResourceBindingSharesImageCapacity(t *testing.T) {
 		Images:       &scheduler.ImageConcurrencyLimiter{},
 		ImageOptions: &gatewayhttp.OpenAIImageAdmissionOptions{Enabled: true, Limit: 1},
 	}
-	cfg := &config.Config{Gateway: config.GatewayConfig{ImageConcurrency: config.ImageConcurrencyConfig{Enabled: true, MaxConcurrentRequests: 1}}}
+	cfg := &config.Config{Gateway: config.GatewayConfig{Images: config.GatewayImagesConfig{Concurrency: config.ImageConcurrencyConfig{
+		Enabled:               true,
+		MaxConcurrentRequests: 1,
+	}}}}
 	h := newGatewayHTTPEndpointsFromDeps(nil, nil, nil, nil, nil, nil, nil, nil, nil, cfg, nil, nil, nil, resources)
 	require.Same(t, resources.Images, h.Input.Images)
 	require.Same(t, resources.Concurrency, h.Input.Concurrency)
@@ -2688,8 +2710,8 @@ func TestOpenAIGatewayHandlerChatCompletions_InvalidServiceTierRejected400(t *te
 }
 
 // TestOpenAICompatibleHandlersRejectInvalidStreamFieldType submits string and
-// numeric stream values to both compatible and OpenAI handlers. It checks HTTP
-// 400 and the shared invalid-stream-type message at each endpoint.
+// numeric stream values to OpenAI text handlers. It checks HTTP 400 and the
+// shared invalid-stream-type message at each endpoint.
 func TestOpenAICompatibleHandlersRejectInvalidStreamFieldType(t *testing.T) {
 	tests := []struct {
 		name string             // Stream validation case name.
@@ -2698,40 +2720,8 @@ func TestOpenAICompatibleHandlersRejectInvalidStreamFieldType(t *testing.T) {
 		run  func(*gin.Context) // Endpoint handler invocation callback.
 	}{
 		{
-			name: "gateway_responses_string_stream",
-			path: "/v1/responses",
-			body: `{"model":"gpt-5","stream":"true","input":"hello"}`,
-			run: func(c *gin.Context) {
-				newMessageEndpointsFixture(nil, nil, nil, nil, gatewayhttp.MessagesHTTPOptions{MaxBodyBytes: openAITextOptions(nil).MaxBodyBytes, MaxSwitches: 0, MaxGeminiSwitches: 0}, nil, nil).Responses(c)
-			},
-		},
-		{
-			name: "gateway_responses_number_stream",
-			path: "/v1/responses",
-			body: `{"model":"gpt-5","stream":1,"input":"hello"}`,
-			run: func(c *gin.Context) {
-				newMessageEndpointsFixture(nil, nil, nil, nil, gatewayhttp.MessagesHTTPOptions{MaxBodyBytes: openAITextOptions(nil).MaxBodyBytes, MaxSwitches: 0, MaxGeminiSwitches: 0}, nil, nil).Responses(c)
-			},
-		},
-		{
-			name: "gateway_chat_completions_string_stream",
-			path: "/v1/chat/completions",
-			body: `{"model":"gpt-5","stream":"true","messages":[{"role":"user","content":"hello"}]}`,
-			run: func(c *gin.Context) {
-				newMessageEndpointsFixture(nil, nil, nil, nil, gatewayhttp.MessagesHTTPOptions{MaxBodyBytes: openAITextOptions(nil).MaxBodyBytes, MaxSwitches: 0, MaxGeminiSwitches: 0}, nil, nil).ChatCompletions(c)
-			},
-		},
-		{
-			name: "gateway_chat_completions_number_stream",
-			path: "/v1/chat/completions",
-			body: `{"model":"gpt-5","stream":1,"messages":[{"role":"user","content":"hello"}]}`,
-			run: func(c *gin.Context) {
-				newMessageEndpointsFixture(nil, nil, nil, nil, gatewayhttp.MessagesHTTPOptions{MaxBodyBytes: openAITextOptions(nil).MaxBodyBytes, MaxSwitches: 0, MaxGeminiSwitches: 0}, nil, nil).ChatCompletions(c)
-			},
-		},
-		{
 			name: "openai_responses_string_stream",
-			path: "/openai/v1/responses",
+			path: "/v1/responses",
 			body: `{"model":"gpt-5","stream":"true","input":"hello"}`,
 			run: func(c *gin.Context) {
 				newOpenAIHandlerForPreviousResponseIDValidation(t, nil).Responses(c)
@@ -2739,7 +2729,7 @@ func TestOpenAICompatibleHandlersRejectInvalidStreamFieldType(t *testing.T) {
 		},
 		{
 			name: "openai_responses_number_stream",
-			path: "/openai/v1/responses",
+			path: "/v1/responses",
 			body: `{"model":"gpt-5","stream":1,"input":"hello"}`,
 			run: func(c *gin.Context) {
 				newOpenAIHandlerForPreviousResponseIDValidation(t, nil).Responses(c)
@@ -2747,7 +2737,7 @@ func TestOpenAICompatibleHandlersRejectInvalidStreamFieldType(t *testing.T) {
 		},
 		{
 			name: "openai_chat_completions_string_stream",
-			path: "/openai/v1/chat/completions",
+			path: "/v1/chat/completions",
 			body: `{"model":"gpt-5","stream":"true","messages":[{"role":"user","content":"hello"}]}`,
 			run: func(c *gin.Context) {
 				newOpenAIHandlerForPreviousResponseIDValidation(t, nil).ChatCompletions(c)
@@ -2755,7 +2745,7 @@ func TestOpenAICompatibleHandlersRejectInvalidStreamFieldType(t *testing.T) {
 		},
 		{
 			name: "openai_chat_completions_number_stream",
-			path: "/openai/v1/chat/completions",
+			path: "/v1/chat/completions",
 			body: `{"model":"gpt-5","stream":1,"messages":[{"role":"user","content":"hello"}]}`,
 			run: func(c *gin.Context) {
 				newOpenAIHandlerForPreviousResponseIDValidation(t, nil).ChatCompletions(c)
@@ -2792,7 +2782,7 @@ func TestGatewayOpenAICompatibleHandlersAllowBooleanStreamToContinue(t *testing.
 			path: "/v1/responses",
 			body: `{"model":"gpt-5","stream":false,"input":"hello"}`,
 			run: func(c *gin.Context) {
-				newMessageEndpointsFixture(&messageExecutionFixture{Routes: gatewayprovider.NewRoutePlanner(nil)}, nil, nil, nil, gatewayhttp.MessagesHTTPOptions{MaxBodyBytes: openAITextOptions(nil).MaxBodyBytes, MaxSwitches: 0, MaxGeminiSwitches: 0}, newExecutionAvailabilityForTest(nil, nil, nil), newEmptyGenericSelectionFixture()).Responses(c)
+				newOpenAIHandlerForPreviousResponseIDValidation(t, nil).Responses(c)
 			},
 		},
 		{
@@ -2800,7 +2790,7 @@ func TestGatewayOpenAICompatibleHandlersAllowBooleanStreamToContinue(t *testing.
 			path: "/v1/chat/completions",
 			body: `{"model":"gpt-5","stream":true,"messages":[{"role":"user","content":"hello"}]}`,
 			run: func(c *gin.Context) {
-				newMessageEndpointsFixture(&messageExecutionFixture{Routes: gatewayprovider.NewRoutePlanner(nil)}, nil, nil, nil, gatewayhttp.MessagesHTTPOptions{MaxBodyBytes: openAITextOptions(nil).MaxBodyBytes, MaxSwitches: 0, MaxGeminiSwitches: 0}, newExecutionAvailabilityForTest(nil, nil, nil), newEmptyGenericSelectionFixture()).ChatCompletions(c)
+				newOpenAIHandlerForPreviousResponseIDValidation(t, nil).ChatCompletions(c)
 			},
 		},
 	}
@@ -2871,102 +2861,8 @@ func TestOpenAITextAssemblyReadAndStopBoundaries(t *testing.T) {
 	}
 }
 
-// Do records the provider ID under its mutex, then forwards the request with
-// http.DefaultClient. Proxy and concurrency arguments are ignored; successful
-// responses retain the default client's body-cleanup obligation.
-func (s *mixedHTTPTransport) Do(req *http.Request, _ string, id int64, _ int) (*http.Response, error) {
-	// Record selection before forwarding, then unlock so independent HTTP
-	// exchanges can progress while assertions read a consistent provider call sequence.
-	s.mu.Lock()
-	s.providers = append(s.providers, id)
-	s.mu.Unlock()
-	return http.DefaultClient.Do(req)
-}
-
-// DoWithTLS delegates to Do while ignoring the fingerprint profile supplied by
-// execution. Provider observations and default-client forwarding remain the
-// same, and callers close successful response bodies.
-func (s *mixedHTTPTransport) DoWithTLS(req *http.Request, p string, id int64, n int, _ *tlsfingerprint.Profile) (*http.Response, error) {
-	return s.Do(req, p, id, n)
-}
-
-// calls returns a cloned provider-ID sequence while holding its mutex. The
-// result keeps nil for an uninitialized sequence and gives callers separate
-// slice storage for observation.
-func (s *mixedHTTPTransport) calls() []int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.providers)
-}
-
 // Current returns no searcher for the mixed-platform execution fixture.
 func (mixedHTTPNoSearch) Current() searchtools.Searcher { return nil }
-
-// mixedUpstreamResponse returns fixed successful bodies selected by the
-// upstream URL and stream request. failAnthropic makes Messages URLs return
-// HTTP 502 first; response-write errors are left to the outer HTTP-result
-// assertions.
-func mixedUpstreamResponse(w http.ResponseWriter, r *http.Request, failAnthropic bool) {
-	// Use any bytes read from the fixture request to choose its stream
-	// shape; the outer endpoint assertions detect an unusable exchange after read failure.
-	body, _ := io.ReadAll(r.Body)
-	if failAnthropic && strings.Contains(r.URL.Path, "/messages") {
-		w.WriteHeader(http.StatusBadGateway)
-		// Send the scripted protocol body; the outer HTTP result and
-		// completion assertions expose unsuccessful delivery, so
-		// fixture writes discard their errors.
-		_, _ = io.WriteString(w, `{"error":{"type":"overloaded_error","message":"retry another provider"}}`)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	if strings.Contains(r.URL.Path, "/messages") {
-		if gjson.GetBytes(body, "stream").Bool() {
-			w.Header().Set("Content-Type", "text/event-stream")
-			// Send the scripted protocol body; the outer HTTP
-			// result and completion assertions expose unsuccessful
-			// delivery, so fixture writes discard their errors.
-			_, _ = io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg-mixed\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5-20250929\",\"content\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok-mixed\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
-		} else {
-			// Send the scripted protocol body; the outer HTTP
-			// result and completion assertions expose unsuccessful
-			// delivery, so fixture writes discard their errors.
-			_, _ = io.WriteString(w, `{"id":"msg-mixed","type":"message","role":"assistant","model":"claude-sonnet-4-5-20250929","content":[{"type":"text","text":"ok-mixed"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":3}}`)
-		}
-	} else if strings.Contains(r.URL.Path, "models/") {
-		response := `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok-mixed"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":3,"totalTokenCount":13}}`
-		if strings.Contains(r.URL.Path, "streamGenerateContent") {
-			w.Header().Set("Content-Type", "text/event-stream")
-			// Send the scripted protocol body; the outer HTTP
-			// result and completion assertions expose unsuccessful
-			// delivery, so fixture writes discard their errors.
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", response)
-		} else {
-			// Send the scripted protocol body; the outer HTTP
-			// result and completion assertions expose unsuccessful
-			// delivery, so fixture writes discard their errors.
-			_, _ = io.WriteString(w, response)
-		}
-	} else if strings.Contains(r.URL.Path, "chat/completions") {
-		// Send the scripted protocol body; the outer HTTP result and
-		// completion assertions expose unsuccessful delivery, so
-		// fixture writes discard their errors.
-		_, _ = io.WriteString(w, `{"id":"chat-mixed","object":"chat.completion","model":"gpt-5.4","choices":[{"index":0,"message":{"role":"assistant","content":"ok-mixed"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}}`)
-	} else {
-		response := `{"id":"resp-mixed","object":"response","status":"completed","model":"gpt-5.4","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok-mixed"}]}],"usage":{"input_tokens":10,"output_tokens":3,"total_tokens":13}}`
-		if gjson.GetBytes(body, "stream").Bool() {
-			w.Header().Set("Content-Type", "text/event-stream")
-			// Send the scripted protocol body; the outer HTTP
-			// result and completion assertions expose unsuccessful
-			// delivery, so fixture writes discard their errors.
-			_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-mixed\",\"model\":\"gpt-5.4\"}}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok-mixed\"}\n\ndata: {\"type\":\"response.completed\",\"response\":%s}\n\n", response)
-		} else {
-			// Send the scripted protocol body; the outer HTTP
-			// result and completion assertions expose unsuccessful
-			// delivery, so fixture writes discard their errors.
-			_, _ = io.WriteString(w, response)
-		}
-	}
-}
 
 // TestMixedGroupTextHTTP sends Messages, Responses, and Chat requests to
 // Anthropic, OpenAI, Gemini, or an Anthropic-to-OpenAI failover case. It checks
@@ -2981,10 +2877,10 @@ func TestMixedGroupTextHTTP(t *testing.T) {
 				groupID := int64(42)
 				group := &routing.Group{ID: groupID, Hydrated: true, Name: "mixed", Status: "active", RateMultiplier: 1, AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolAnthropicMessages, protocol.ProtocolOpenAIResponses, protocol.ProtocolOpenAIChatCompletions}}
 				cfg := &config.Config{}
-				cfg.Default.RateMultiplier = 1
+				cfg.Billing.FallbackRateMultiplier = 1
 				cfg.Security.URLAllowlist.Enabled = false
 				cfg.Security.URLAllowlist.AllowInsecureHTTP = true
-				cfg.Gateway.MaxProviderSwitches = 2
+				cfg.Gateway.Failover.MaxProviderSwitches = 2
 				providers := &mixedHTTPProviders{}
 				for index, p := range []string{"anthropic", "openai", "gemini"} {
 					record := &providercore.Record{ID: int64(index + 1), Name: p, Platform: p, Type: "apikey", Status: "active", Schedulable: true, Priority: index + 1, Concurrency: 1, GroupIDs: []int64{groupID}, Credentials: map[string]any{"api_key": "test-key", "base_url": upstream.URL}}

@@ -11,7 +11,7 @@ import (
 )
 
 // ops_repo_request_details.go queries paginated request details by combining
-// usage records and final-client error observations.
+// customer usage records and final-client error observations.
 // Request drilldown combines usage rows labeled success with final-client error
 // rows through UNION ALL. Both observations can exist for one request, and the
 // query retains that distinction instead of producing one deduplicated HTTP
@@ -27,7 +27,7 @@ import (
 // breaker for equal creation times.
 
 // ListRequestDetails returns a page and separately queried total of combined
-// usage and final-client error observations. A nil filter uses one hour, page
+// customer usage and final-client error observations. A nil filter uses one hour, page
 // one, and fifty rows; Normalize caps size at one hundred and orders supplied
 // endpoints without changing filter fields.
 //
@@ -37,9 +37,10 @@ import (
 // ID/model/message with retained wildcards. SLAOnly affects error eligibility
 // but neither branch gains a count-probe filter. Count executes before sort
 // validation and the independent page read, so totals can diverge during
-// writes. Nullable numerics preserve zero through new pointers, with unchecked
-// native-int narrowing for duration/status, and blank returned platform becomes
-// unknown.
+// writes. Error rows return the client HTTP status with the legacy fallback while
+// logical status_code >= 400 governs admission; nullable numerics preserve zero
+// through new pointers, with unchecked native-int narrowing for
+// duration/status, and blank returned platform becomes unknown.
 func (r *Store) ListRequestDetails(ctx context.Context, filter *ops.OpsRequestDetailFilter) ([]*ops.OpsRequestDetail, int64, error) {
 	if r == nil || r.db == nil {
 		return nil, 0, fmt.Errorf("nil ops repository")
@@ -153,6 +154,7 @@ WITH combined AS (
     ul.stream AS stream
   FROM usage_logs ul
   WHERE ul.created_at >= $1 AND ul.created_at < $2
+    AND ul.request_source = 'user'
 
   UNION ALL
 
@@ -163,7 +165,7 @@ WITH combined AS (
     COALESCE(NULLIF(o.platform, ''), 'unknown') AS platform,
     o.model AS model,
     o.duration_ms AS duration_ms,
-    o.status_code AS status_code,
+    ops_client_http_status(o.client_status_code, o.status_code, o.legacy_client_status) AS status_code,
     o.id AS error_id,
     o.error_phase AS phase,
     o.severity AS severity,

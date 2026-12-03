@@ -61,14 +61,38 @@ type ProviderStatsPricingRule struct {
 // presence: nil is unspecified and zero is supplied free pricing where that
 // bucket's calculation permits it.
 type ModelPricingEntry struct {
-	ID                 int64       `json:"id,omitempty"`
-	PricingConfigID    int64       `json:"pricing_config_id,omitempty"`
-	Models             []string    `json:"models"`
-	BillingMode        BillingMode `json:"billing_mode"`
-	IndependentPricing bool        `json:"independent_pricing,omitempty"`
-	PriceMultiplier    *float64    `json:"price_multiplier"`     // 最终定价倍率；nil 表示不调整价格
-	FastModeMultiplier *float64    `json:"fast_mode_multiplier"` // OpenAI Fast 模式收费倍率；nil 表示沿用模型默认 Fast 定价
-	// FastMultiplier 是新的通用 Fast/priority 倍率；为空时兼容旧字段。
+	IndependentPricing bool `json:"independent_pricing,omitempty"` // bypass user rate multipliers
+	// ReferenceModel selects another model in the same price configuration.
+	// Reference entries contain no amounts or modifiers; resolution uses the
+	// target card and its catalog identity together.
+	ReferenceModel string `json:"reference_model,omitempty"`
+
+	ID int64 `json:"id,omitempty"` // stored model-card identifier
+	// owning shared pricing configuration
+	PricingConfigID int64 `json:"pricing_config_id,omitempty"`
+	// Models holds complete model names or trailing-star prefix patterns. User
+	// card matching normalizes case and surrounding whitespace; statistics
+	// matching expects trimmed input.
+	Models []string `json:"models"` // configured model identity patterns
+	// BillingMode selects token, request, image, or video units. Empty means token
+	// in resolution; changing mode changes which amount fields establish effective
+	// pricing.
+	// configured billing-unit selection
+	BillingMode BillingMode `json:"billing_mode"`
+	// PriceMultiplier scales supplied amounts after overrides. Nil leaves amounts
+	// unchanged; configuration validation requires an amount, and direct negative
+	// stored factors normalize to zero.
+	// configured amount scaling factor
+	PriceMultiplier *float64 `json:"price_multiplier"`
+	// FastModeMultiplier is the legacy Fast factor. FastMultiplier takes
+	// precedence when applying a card, while a legacy factor alone does not make a
+	// card effective.
+	// legacy configured Fast scaling factor
+	FastModeMultiplier *float64 `json:"fast_mode_multiplier"`
+	// FastMultiplier overrides Fast or priority scaling when supplied and takes
+	// precedence over FastModeMultiplier during card application. Runtime copies
+	// its value into resolved metadata.
+	// preferred configured Fast scaling factor
 	FastMultiplier *float64 `json:"fast_multiplier,omitempty"`
 	// FlexMultiplier overrides flex scaling when supplied. Nil inherits base
 	// metadata; configuration validation requires a finite positive factor for
@@ -82,13 +106,13 @@ type ModelPricingEntry struct {
 	MaxReasoningEffortMultiplier *float64 `json:"max_reasoning_effort_multiplier,omitempty"`
 	InputPrice                   *float64 `json:"input_price"`  // USD per text-input token
 	OutputPrice                  *float64 `json:"output_price"` // USD per text-output token
-	// USD per short-TTL cache-write token
-	CacheWritePrice *float64 `json:"cache_write_price"`
-	// CacheWrite1hPrice supplies an independent hourly cache amount, including
-	// zero. When it is absent, a CacheWritePrice override also replaces the hourly
-	// amount.
-	// USD per hourly cache-write token
-	CacheWrite1hPrice *float64 `json:"cache_write_1h_price"`
+	// CacheWritePrice overrides uniform cache-write pricing across inherited TTL
+	// buckets unless an explicit TTL field is also supplied at the same level.
+	CacheWritePrice    *float64 `json:"cache_write_price"`     // USD per uniform cache-write token
+	CacheWrite5mPrice  *float64 `json:"cache_write_5m_price"`  // USD per five-minute write token
+	CacheWrite1hPrice  *float64 `json:"cache_write_1h_price"`  // USD per hourly cache-write token
+	CacheWrite30mPrice *float64 `json:"cache_write_30m_price"` // USD per thirty-minute write token
+	CacheWrite12hPrice *float64 `json:"cache_write_12h_price"` // USD per twelve-hour write token
 	// USD per cache-read token
 	CacheReadPrice *float64 `json:"cache_read_price"`
 	// ImageInputPrice supplies the image-input subset rate. During token-card
@@ -181,13 +205,13 @@ type PricingInterval struct {
 	TierLabel   string   `json:"tier_label"`   // request or media tier label
 	InputPrice  *float64 `json:"input_price"`  // USD per interval input token
 	OutputPrice *float64 `json:"output_price"` // USD per interval output token
-	// USD per short-TTL cache-write token
-	CacheWritePrice *float64 `json:"cache_write_price"`
-	// CacheWrite1hPrice sets a separate hourly cache amount and enables TTL
-	// details. An interval CacheWritePrice override also covers hourly amounts
-	// when this is nil.
-	// USD per hourly cache-write token
-	CacheWrite1hPrice *float64 `json:"cache_write_1h_price"`
+	// CacheWritePrice sets a uniform interval cache-write rate across inherited
+	// TTL buckets unless an explicit interval TTL field is also supplied.
+	CacheWritePrice    *float64 `json:"cache_write_price"`     // USD per uniform cache-write token
+	CacheWrite5mPrice  *float64 `json:"cache_write_5m_price"`  // USD per five-minute write token
+	CacheWrite1hPrice  *float64 `json:"cache_write_1h_price"`  // USD per hourly cache-write token
+	CacheWrite30mPrice *float64 `json:"cache_write_30m_price"` // USD per thirty-minute write token
+	CacheWrite12hPrice *float64 `json:"cache_write_12h_price"` // USD per twelve-hour write token
 	// USD per interval cache-read token
 	CacheReadPrice *float64 `json:"cache_read_price"`
 	// interval input-price scaling factor
@@ -287,7 +311,7 @@ func (p *ModelPricingEntry) HasEffectivePricing() bool {
 		if p.InputPrice != nil ||
 			p.OutputPrice != nil ||
 			p.CacheWritePrice != nil ||
-			p.CacheWrite1hPrice != nil ||
+			p.CacheWrite5mPrice != nil || p.CacheWrite1hPrice != nil || p.CacheWrite30mPrice != nil || p.CacheWrite12hPrice != nil ||
 			p.CacheReadPrice != nil ||
 			p.ImageInputPrice != nil ||
 			p.ImageOutputPrice != nil ||
@@ -302,7 +326,7 @@ func (p *ModelPricingEntry) HasEffectivePricing() bool {
 			if iv.InputPrice != nil ||
 				iv.OutputPrice != nil ||
 				iv.CacheWritePrice != nil ||
-				iv.CacheWrite1hPrice != nil ||
+				iv.CacheWrite5mPrice != nil || iv.CacheWrite1hPrice != nil || iv.CacheWrite30mPrice != nil || iv.CacheWrite12hPrice != nil ||
 				iv.CacheReadPrice != nil ||
 				iv.InputMultiplier != nil ||
 				iv.OutputMultiplier != nil ||
@@ -324,8 +348,8 @@ func (p ModelPricingEntry) Clone() ModelPricingEntry {
 	// Independent amount and multiplier pointers let callers alter the cloned card
 	// while the cached source remains readable.
 	ClonePricingAmounts(&cp.PriceMultiplier, &cp.FastModeMultiplier, &cp.FastMultiplier, &cp.FlexMultiplier,
-		&cp.MaxReasoningEffortMultiplier, &cp.InputPrice, &cp.OutputPrice, &cp.CacheWritePrice,
-		&cp.CacheWrite1hPrice, &cp.CacheReadPrice, &cp.ImageInputPrice, &cp.ImageOutputPrice, &cp.PerRequestPrice)
+		&cp.MaxReasoningEffortMultiplier, &cp.InputPrice, &cp.OutputPrice, &cp.CacheWritePrice, &cp.CacheWrite5mPrice,
+		&cp.CacheWrite1hPrice, &cp.CacheWrite30mPrice, &cp.CacheWrite12hPrice, &cp.CacheReadPrice, &cp.ImageInputPrice, &cp.ImageOutputPrice, &cp.PerRequestPrice)
 	if p.Models != nil {
 		cp.Models = make([]string, len(p.Models))
 		copy(cp.Models, p.Models)
@@ -335,7 +359,7 @@ func (p ModelPricingEntry) Clone() ModelPricingEntry {
 		copy(cp.Intervals, p.Intervals)
 		for i := range cp.Intervals {
 			iv := &cp.Intervals[i]
-			ClonePricingAmounts(&iv.InputPrice, &iv.OutputPrice, &iv.CacheWritePrice, &iv.CacheWrite1hPrice,
+			ClonePricingAmounts(&iv.InputPrice, &iv.OutputPrice, &iv.CacheWritePrice, &iv.CacheWrite5mPrice, &iv.CacheWrite1hPrice, &iv.CacheWrite30mPrice, &iv.CacheWrite12hPrice,
 				&iv.CacheReadPrice, &iv.InputMultiplier, &iv.OutputMultiplier, &iv.CacheWriteMultiplier,
 				&iv.CacheReadMultiplier, &iv.PerRequestPrice)
 			if iv.MaxTokens != nil {
@@ -448,7 +472,10 @@ func ValidateIntervalPrices(iv *PricingInterval, idx int) error {
 		{"input_price", iv.InputPrice},
 		{"output_price", iv.OutputPrice},
 		{"cache_write_price", iv.CacheWritePrice},
+		{"cache_write_5m_price", iv.CacheWrite5mPrice},
 		{"cache_write_1h_price", iv.CacheWrite1hPrice},
+		{"cache_write_30m_price", iv.CacheWrite30mPrice},
+		{"cache_write_12h_price", iv.CacheWrite12hPrice},
 		{"cache_read_price", iv.CacheReadPrice},
 		{"per_request_price", iv.PerRequestPrice},
 	}

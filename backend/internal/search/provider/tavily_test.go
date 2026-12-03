@@ -1,11 +1,18 @@
 package provider
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+// tavilyCaptureTransport inspects outgoing requests without contacting a supplier.
+type tavilyCaptureTransport func(*http.Request) (*http.Response, error)
 
 // Tavily fixtures check JSON field names and decoded result values
 // independently of a network exchange. They serialize a request value and
@@ -21,11 +28,10 @@ func TestTavilyProvider_Name(t *testing.T) {
 }
 
 // TestTavilyProvider_Search_RequestConstruction serializes a tavilyRequest
-// fixture with credentials, query, count, and basic depth. Decoded JSON exposes
+// fixture with query, count, and basic depth. Decoded JSON exposes
 // the expected field values without invoking the provider's HTTP Search method.
 func TestTavilyProvider_Search_RequestConstruction(t *testing.T) {
 	req := tavilyRequest{
-		APIKey:      "test-key",
 		Query:       "golang",
 		MaxResults:  3,
 		SearchDepth: tavilySearchDepthBasic,
@@ -35,7 +41,7 @@ func TestTavilyProvider_Search_RequestConstruction(t *testing.T) {
 
 	var parsed map[string]any
 	require.NoError(t, json.Unmarshal(data, &parsed))
-	require.Equal(t, "test-key", parsed["api_key"])
+	require.NotContains(t, parsed, "api_key")
 	require.Equal(t, "golang", parsed["query"])
 	require.Equal(t, float64(3), parsed["max_results"])
 	require.Equal(t, "basic", parsed["search_depth"])
@@ -81,4 +87,32 @@ func TestTavilyProvider_Search_EmptyResults(t *testing.T) {
 func TestTavilyProvider_Search_InvalidJSON(t *testing.T) {
 	var resp tavilyResponse
 	require.Error(t, json.Unmarshal([]byte("not json"), &resp))
+}
+
+// RoundTrip invokes the test capture with the fully constructed request.
+func (capture tavilyCaptureTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return capture(req)
+}
+
+// TestTavilySearchBearerAuthentication exercises the public Search method with
+// an isolated transport. Credentials appear in Authorization, query JSON excludes
+// them, and the actual adapter returns the decoded supplier results.
+func TestTavilySearchBearerAuthentication(t *testing.T) {
+	called := false
+	client := &http.Client{Transport: tavilyCaptureTransport(func(req *http.Request) (*http.Response, error) {
+		called = true
+		require.Equal(t, http.MethodPost, req.Method)
+		require.Equal(t, "Bearer tvly-test-key", req.Header.Get("Authorization"))
+		require.Equal(t, "application/json", req.Header.Get("Content-Type"))
+		body, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		require.NotContains(t, string(body), "tvly-test-key")
+		require.JSONEq(t, `{"query":"golang","max_results":3,"search_depth":"basic"}`, string(body))
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"results":[{"url":"https://go.dev","title":"Go","content":"Go language"}]}`)), Header: make(http.Header)}, nil
+	})}
+	result, err := NewTavilyProvider("tvly-test-key", client).Search(context.Background(), SearchRequest{Query: "golang", MaxResults: 3})
+	require.NoError(t, err)
+	require.True(t, called)
+	require.Equal(t, "golang", result.Query)
+	require.Equal(t, []SearchResult{{URL: "https://go.dev", Title: "Go", Snippet: "Go language"}}, result.Results)
 }

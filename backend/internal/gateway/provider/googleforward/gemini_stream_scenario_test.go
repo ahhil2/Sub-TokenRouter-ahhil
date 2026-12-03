@@ -19,13 +19,14 @@ import (
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/googleforward"
+	protocolcore "github.com/TokenFlux/TokenRouter/internal/protocol"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
 
 // gemini_stream_scenario_test.go exercises failed HTTP-200 generations
-// through gemini_attempts.go, gemini_response.go, gemini_openai.go, and the real
+// through gemini_attempts.go, gemini_response.go, gemini_converted.go, and the real
 // HTTP error output. Each client protocol
 // must receive one framed failure while completion retains the usage received
 // before truncation, malformed data, or an embedded provider error.
@@ -78,11 +79,11 @@ func TestGeminiFailedStreamRetainsUsageAndProtocolError(t *testing.T) {
 				case "native":
 					result, err = svc.ForwardNative(context.Background(), output, provider, "gemini-2.5-flash", "streamGenerateContent", true, body)
 				case "messages":
-					result, err = svc.Forward(context.Background(), output, provider, body)
+					result, err = svc.ForwardConverted(context.Background(), output, provider, protocolcore.ProtocolAnthropicMessages, body)
 				case "chat":
-					result, err = svc.ForwardAsChatCompletions(context.Background(), output, provider, body)
+					result, err = svc.ForwardConverted(context.Background(), output, provider, protocolcore.ProtocolOpenAIChatCompletions, body)
 				case "responses":
-					result, err = svc.ForwardAsResponses(context.Background(), output, provider, body, nil)
+					result, err = svc.ForwardConverted(context.Background(), output, provider, protocolcore.ProtocolOpenAIResponses, body)
 				}
 				var streamError *upstream.GeminiStreamError
 				require.ErrorAs(t, err, &streamError)

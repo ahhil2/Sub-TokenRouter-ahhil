@@ -28,6 +28,46 @@ type navigationSettingsSource struct {
 	prepared          *composite.Snapshot // captured normalized settings snapshot
 }
 
+// TestMergeNormalizedSettingsFieldsPreservesPresence covers normalized scalar
+// defaults and pointer-backed values in a partial update. Only supplied scalar
+// fields replace earlier values, while pointer-backed fields retain their
+// prepared representation even when absent from the raw request.
+func TestMergeNormalizedSettingsFieldsPreservesPresence(t *testing.T) {
+	for _, supplied := range []bool{false, true} {
+		name := "omitted"
+		if supplied {
+			name = "supplied"
+		}
+		t.Run(name, func(t *testing.T) {
+			fields := settings.Fields{
+				"registration_enabled": json.RawMessage("true"),
+				"site_name":            json.RawMessage(`"retained"`),
+				"unrelated":            json.RawMessage(`"value"`),
+			}
+			sent := map[string]json.RawMessage{}
+			if supplied {
+				sent["registration_enabled"] = json.RawMessage("false")
+				sent["site_name"] = json.RawMessage(`""`)
+			}
+			err := mergeNormalizedSettingsFields(fields, map[string]any{
+				"registration_enabled": false,
+				"site_name":            "",
+				"team_enabled":         nil,
+			}, sent)
+			require.NoError(t, err)
+			require.Equal(t, json.RawMessage(`"value"`), fields["unrelated"])
+			require.Equal(t, json.RawMessage("null"), fields["team_enabled"])
+			if supplied {
+				require.Equal(t, json.RawMessage("false"), fields["registration_enabled"])
+				require.Equal(t, json.RawMessage(`""`), fields["site_name"])
+			} else {
+				require.Equal(t, json.RawMessage("true"), fields["registration_enabled"])
+				require.Equal(t, json.RawMessage(`"retained"`), fields["site_name"])
+			}
+		})
+	}
+}
+
 // TestRemovedCrossClientModelMappingField submits the retired mapping switch
 // as true, false, and null through a handler with no services. Each request
 // returns bad request with model_mapping text before dependencies are accessed.
@@ -371,12 +411,12 @@ func (s *navigationSettingsSource) OIDCSecurityWriteDefaults(context.Context) (b
 	return false, false, nil
 }
 
-// PrepareSettingsWithAuthSourceDefaults captures values after HTTP input preparation.
+// NormalizeSettingsSnapshot captures values after HTTP input preparation.
 // Returning an error stops the handler before registry preparation, persistence,
 // runtime callbacks, or audit logging can require additional fixture dependencies.
-func (s *navigationSettingsSource) PrepareSettingsWithAuthSourceDefaults(_ context.Context, snapshot *composite.Snapshot, _ *identity.AuthSourceDefaultSettings, _ settings.OmittedKeys) (map[string]string, error) {
+func (s *navigationSettingsSource) NormalizeSettingsSnapshot(snapshot *composite.Snapshot) error {
 	s.prepared = snapshot
-	return nil, errors.New("navigation preparation captured")
+	return errors.New("navigation preparation captured")
 }
 
 // TestUpdateSettingsRegistrationIntervalPresence submits omitted, cleared, and

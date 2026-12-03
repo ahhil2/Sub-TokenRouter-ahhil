@@ -335,7 +335,7 @@ func TestEntryLogFailureCapturesUpstreamTransportErrors(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 			gatewayhttp.SetOpenAIClientTransport(c, gatewayhttp.OpenAIClientTransportWS)
-			c.Set(gatewayhttp.OpsStreamTurnKey, 1)
+			gatewayhttp.BeginOpsStreamTurn(c, 1)
 			target := &openAIWSEntryTarget{
 				root:     &openAIWSEntryAdapter{c: c, log: zap.NewNop()},
 				provider: &gatewayprovider.ExecutionProvider{Record: provider.Record{ID: 39}},
@@ -353,7 +353,7 @@ func TestEntryLogFailureCapturesUpstreamTransportErrors(t *testing.T) {
 			require.True(t, observed[0].CountTowardsSLA)
 			target.LogFailure(err)
 			require.Len(t, gatewayhttp.GetOpsStreamErrors(c), 1)
-			c.Set(gatewayhttp.OpsStreamTurnKey, 2)
+			gatewayhttp.BeginOpsStreamTurn(c, 2)
 			gatewayhttp.MarkOpsStreamFailure(c, "upstream_error", "existing_event", "upstream error event", http.StatusServiceUnavailable)
 			target.LogFailure(err)
 			observed = gatewayhttp.GetOpsStreamErrors(c)

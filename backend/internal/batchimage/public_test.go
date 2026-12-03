@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -17,9 +15,7 @@ import (
 	batchimageprovider "github.com/TokenFlux/TokenRouter/internal/batchimage/provider"
 	billingcore "github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
-	pricingprovider "github.com/TokenFlux/TokenRouter/internal/billing/provider"
 	billingtestkit "github.com/TokenFlux/TokenRouter/internal/billing/testkit"
-	"github.com/TokenFlux/TokenRouter/internal/config"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/modeltrace"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
@@ -30,82 +26,42 @@ import (
 	testassert "github.com/TokenFlux/TokenRouter/internal/testutil/assertion"
 )
 
-// Batch admission combines group permission, concrete catalogue names,
-// provider mapping and per-image pricing before upstream submission. The
-// public fixtures expose stored snapshots and recorded funding, provider and
-// queue calls, so cases can inspect model identities, expanded requests,
-// failure compensation and owner-scoped result conversion.
-
-// batchCataloguePolicyReads counts catalogue policy and pricing-source reads
-// while supplying configured names.
-type batchCataloguePolicyReads struct {
-	*routing.PricingConfigService          // delegated routing policy implementation
-	policyReads, pricingReads     int      // policyReads: group policy lookup count; pricingReads: pricing source lookup count
-	modelsList                    []string // injected concrete group catalogue
-}
-
-// changingMediaPricingGroupRepo returns successive group views to expose
-// extra snapshot reads.
-type changingMediaPricingGroupRepo struct {
-	calls int // group view lookup count
-	// oldGroup and newGroup are shared fixture views. GetByIDLite returns oldGroup
-	// on its first call and newGroup thereafter so the test can expose accidental
-	// rereads.
-	oldGroup, newGroup *batchimage.GroupView // oldGroup: first group rate snapshot; newGroup: later group rate snapshot
-}
-
-// publicPricingConfigFixture supplies one price configuration and group
-// policy to shared routing code.
-type publicPricingConfigFixture struct {
-	routing.PricingConfigRepository                            // unused pricing repository methods
-	pricingConfig                   routing.PricingConfig      // linked image pricing configuration
-	platforms                       map[int64]string           // fixture group platform map
-	policy                          routing.GroupRoutingPolicy // fixture group routing policy
-}
-
-// fakeBatchImageAuthCacheInvalidator records key, user and group invalidation
-// requests from public operations.
-type fakeBatchImageAuthCacheInvalidator struct {
-	keys     []string // invalidated API key spellings
-	userIDs  []int64  // invalidated payer user identities
-	groupIDs []int64  // invalidated group identity values
-}
-
-// submitCompensationRepository records failed submission writes and injects persistence failures.
-type submitCompensationRepository struct {
-	*fakeBatchImageRepository                               // delegated in-memory job storage
-	onCall                    func(context.Context, string) // ordered operation observation
-	cancel                    context.CancelFunc            // submission cancellation at failure
-	itemErr                   error                         // injected item creation error
-	recordErr                 error                         // injected failure record error
-	hideErr                   error                         // injected record hiding error
-	message                   string                        // attempted diagnostic message text
-}
-
-// submitCompensationFunding observes refund attempts through the existing funding fixture.
-type submitCompensationFunding struct {
-	*fakeBatchImageBillingRepo                               // delegated task funding fixture
-	onCall                     func(context.Context, string) // ordered operation observation
-}
-
-// submitCompensationQueue observes billing retry publication through the existing queue fixture.
-type submitCompensationQueue struct {
-	*publicBatchImageQueue                               // delegated batch queue fixture
-	onCall                 func(context.Context, string) // ordered operation observation
-}
-
-// submitCompensationProvider supplies unusable submission outcomes after cancelling the caller context.
-type submitCompensationProvider struct {
-	*publicBatchImageProvider                               // delegated provider fixture methods
-	onCall                    func(context.Context, string) // ordered operation observation
-	cancel                    context.CancelFunc            // cancellation before failed return
-	result                    *batchimage.BatchProviderJob  // injected upstream job result
-}
-
-// submitCompensationError observes diagnostic formatting while retaining the underlying error category.
-type submitCompensationError struct {
-	err     error  // underlying submission failure
-	onError func() // diagnostic formatting observation
+// TestBatchImageSubmissionRanksBothBackends supplies competing Gemini and Vertex
+// records. New jobs follow ascending priority and ID across authentication types,
+// while an explicit platform restricts selection to that backend.
+func TestBatchImageSubmissionRanksBothBackends(t *testing.T) {
+	for _, tc := range []struct {
+		name           string // selection scenario name
+		geminiPriority int    // API key numeric priority
+		vertexPriority int    // service account numeric priority
+		geminiID       int64  // API key provider identity
+		vertexID       int64  // service account provider identity
+		platform       string // requested backend restriction
+		wantID         int64  // expected bound provider identity
+		wantPlatform   string // expected bound backend identity
+	}{
+		{"Vertex priority", 20, 10, 101, 202, "", 202, batchimage.BatchImageProviderVertex},
+		{"Gemini priority", 10, 20, 101, 202, "", 101, batchimage.BatchImageProviderGeminiAPI},
+		{"ID tie", 10, 10, 202, 101, "", 101, batchimage.BatchImageProviderVertex},
+		{"explicit Gemini", 20, 10, 101, 202, batchimage.BatchImageProviderGeminiAPI, 101, batchimage.BatchImageProviderGeminiAPI},
+		{"explicit Vertex", 10, 20, 101, 202, batchimage.BatchImageProviderVertex, 202, batchimage.BatchImageProviderVertex},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, repo, _, _, _, _ := newTestBatchImagePublicService()
+			source := testassert.MustType[*publicBatchImageProviderRepo](testassert.MustType[*batchProviderFixture](svc.ProviderRepo).source)
+			apiKey := testBatchImageProvider(tc.geminiID, capability.ProviderTypeAPIKey)
+			apiKey.Priority = tc.geminiPriority
+			serviceAccount := testBatchImageProvider(tc.vertexID, capability.ProviderTypeServiceAccount)
+			serviceAccount.Priority = tc.vertexPriority
+			source.providers = []providercore.Record{serviceAccount, apiKey}
+			req := validBatchImageSubmitRequest()
+			req.Platform = tc.platform
+			job, err := svc.Submit(context.Background(), testBatchImageOwner(), req, "")
+			require.NoError(t, err)
+			require.Equal(t, tc.wantPlatform, job.Platform)
+			require.Equal(t, tc.wantID, *repo.jobs[job.ID].ProviderID)
+		})
+	}
 }
 
 // TestBatchImagePublicService_SubmitCompensation exercises item persistence errors,
@@ -174,7 +130,7 @@ func TestBatchImagePublicService_SubmitCompensation(t *testing.T) {
 				{name: "release and queue failure", releaseErr: errors.New("funding unavailable"), queueErr: errors.New("queue unavailable")},
 			} {
 				t.Run(failure.name, func(t *testing.T) {
-					svc, repo, queue, gemini, _, authCache := newTestBatchImagePublicService(true)
+					svc, repo, queue, gemini, _, authCache := newTestBatchImagePublicService()
 					ctx, cancel := context.WithCancel(routing.WithModelAttributes(context.Background(), svc.Attributes))
 					defer cancel()
 					var calls []string
@@ -278,286 +234,6 @@ func TestBatchImagePublicService_SubmitCompensation(t *testing.T) {
 	}
 }
 
-// BulkCreateBatchImageItems records item persistence and returns the configured error.
-// A failing write cancels the request before compensation starts so tests can
-// detect a replacement context in later operations.
-func (r *submitCompensationRepository) BulkCreateBatchImageItems(ctx context.Context, params []batchimage.CreateBatchImageItemParams) error {
-	r.onCall(ctx, "items")
-	if r.itemErr != nil {
-		r.cancel()
-		return r.itemErr
-	}
-	return r.fakeBatchImageRepository.BulkCreateBatchImageItems(ctx, params)
-}
-
-// RecordBatchImageJobSubmitFailure captures the attempted diagnostic before applying
-// the configured persistence outcome. A configured error leaves the stored job
-// unchanged so later hiding attempts still exercise its state check.
-func (r *submitCompensationRepository) RecordBatchImageJobSubmitFailure(ctx context.Context, batchID, code, message string, markFailed bool) error {
-	r.onCall(ctx, "record:"+code)
-	r.message = message
-	if r.recordErr != nil {
-		return r.recordErr
-	}
-	return r.fakeBatchImageRepository.RecordBatchImageJobSubmitFailure(ctx, batchID, code, message, markFailed)
-}
-
-// MarkBatchImageJobUserDeleted records every hiding attempt before returning a
-// configured rejection or delegating the ownership and terminal-state checks.
-// Failed writes leave the fixture's user deletion timestamp absent.
-func (r *submitCompensationRepository) MarkBatchImageJobUserDeleted(ctx context.Context, userID, apiKeyID int64, batchID string, deletedAt time.Time) error {
-	r.onCall(ctx, "hide")
-	if r.hideErr != nil {
-		return r.hideErr
-	}
-	return r.fakeBatchImageRepository.MarkBatchImageJobUserDeleted(ctx, userID, apiKeyID, batchID, deletedAt)
-}
-
-// Release records refund ordering before forwarding the supplied funding command.
-func (f *submitCompensationFunding) Release(ctx context.Context, cmd *billingcore.TaskFundsCommand) (*billingcore.TaskFundsResult, error) {
-	f.onCall(ctx, "release")
-	return f.fakeBatchImageBillingRepo.Release(ctx, cmd)
-}
-
-// Enqueue records retry publication before forwarding the supplied batch identity.
-func (q *submitCompensationQueue) Enqueue(ctx context.Context, batchID string) error {
-	q.onCall(ctx, "enqueue")
-	return q.publicBatchImageQueue.Enqueue(ctx, batchID)
-}
-
-// Submit returns the configured failed upstream outcome and cancels its request.
-// Cancellation precedes compensation so every subsequent release and repository
-// write can be checked against the same cancelled context.
-func (p *submitCompensationProvider) Submit(ctx context.Context, _ *batchimage.BatchImageJob, _ *providercore.Record, input batchimage.BatchImageInput) (*batchimage.BatchProviderJob, error) {
-	p.onCall(ctx, "submit")
-	p.submits = append(p.submits, input)
-	p.cancel()
-	return p.result, p.submitErr
-}
-
-// Error records diagnostic evaluation before returning the underlying failure text.
-func (e submitCompensationError) Error() string {
-	e.onError()
-	return e.err.Error()
-}
-
-// Unwrap exposes the underlying category for submission error classification.
-func (e submitCompensationError) Unwrap() error {
-	return e.err
-}
-
-// TestBatchImageCatalogueIncludesGroupMappingTargets enumerates concrete
-// group mapping sources and targets with valid image pricing. It checks the
-// visible names before requested-stage restrictions or provider allowlists
-// remove otherwise configured targets.
-func TestBatchImageCatalogueIncludesGroupMappingTargets(t *testing.T) {
-	for _, source := range []string{"draw-alias", "draw-*"} {
-		t.Run(source, func(t *testing.T) {
-			service, _, _, _, _, _ := newTestBatchImagePublicService(true)
-			service.ProviderExists = func(name string) bool { return name == batchimage.BatchImageProviderGeminiAPI }
-			owner := testBatchImageOwner()
-			value := testBatchImageMappedProvider(303, "apikey", nil)
-			service.ProviderRepo = rebindBatchFixtureProviders(service, &publicBatchImageProviderRepo{providers: []providercore.Record{value}})
-			policy := makePublicPricingConfigFixture(routing.PricingConfig{ID: 1, Status: "active", GroupIDs: []int64{*owner.GroupID}}, nil, routing.GroupRoutingPolicy{Enabled: true, ModelMapping: map[string]string{source: "custom-image"}})
-			service.PricingConfigService = newPublicPricingConfigFixture(policy)
-			service.Pricing = &fakeBatchImagePricingResolver{unitPrice: 0.1}
-			service.Attributes = &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{Lookup: func(model string) modelcatalog.Attributes {
-				image := []string{"image"}
-				if model == "custom-image" {
-					return modelcatalog.Attributes{OutputModalities: &image}
-				}
-				return modelcatalog.Attributes{}
-			}}}
-			result, err := service.ListModels(context.Background(), owner)
-			require.NoError(t, err)
-			var ids []string
-			for _, model := range result.Data {
-				ids = append(ids, model.ID)
-			}
-			want := []string{"custom-image"}
-			if source == "draw-alias" {
-				want = append(want, source)
-			}
-			require.ElementsMatch(t, want, ids)
-
-			policy.policy.RestrictModels = true
-			policy.policy.RestrictionModelSource = routing.BillingModelSourceRequested
-			policy.policy.AllowedModels = []string{source}
-			result, err = service.ListModels(context.Background(), owner)
-			require.NoError(t, err)
-			for _, model := range result.Data {
-				require.NotEqual(t, "custom-image", model.ID)
-			}
-
-			policy.policy.RestrictModels = false
-			value.Credentials["model_whitelist"] = []string{"other-model"}
-			result, err = service.ListModels(context.Background(), owner)
-			require.NoError(t, err)
-			for _, model := range result.Data {
-				require.NotEqual(t, "custom-image", model.ID)
-			}
-		})
-	}
-}
-
-// TestBatchImageUnboundKeyCannotUseGlobalProviders submits an owner with no
-// group while providers are available. Permission rejection occurs before job
-// creation and provider submission, protecting the bound-group requirement
-// for batch admission.
-func TestBatchImageUnboundKeyCannotUseGlobalProviders(t *testing.T) {
-	svc, repo, _, platform, _, _ := newTestBatchImagePublicService(true)
-	owner := testBatchImageOwner()
-	owner.GroupID = nil
-	_, err := svc.Submit(context.Background(), owner, validBatchImageSubmitRequest(), "")
-	require.ErrorIs(t, err, batchimage.ErrBatchImageGroupDisabled)
-	require.Empty(t, repo.jobs)
-	require.Empty(t, platform.submits)
-}
-
-// TestBatchImageCatalogueResolvesBeforeModalities combines wildcard and
-// staged mappings with image, text and unknown final modalities. It checks
-// visible request names and final pricing models while provider restrictions
-// exclude unsupported candidates.
-func TestBatchImageCatalogueResolvesBeforeModalities(t *testing.T) {
-	for _, tc := range []struct {
-		name            string            // scenario display name
-		groupMapping    map[string]string // group model mapping
-		providerMapping map[string]any    // provider model mapping
-		whitelist       []string          // allowed upstream models
-		final           string            // resolved upstream model
-		visible         bool              // expected catalogue visibility
-	}{
-		{name: "provider wildcard", providerMapping: map[string]any{"gpt-*": "catalog-image"}, whitelist: []string{"catalog-image"}, final: "catalog-image", visible: true},
-		{name: "group wildcard", groupMapping: map[string]string{"gpt-*": "catalog-image"}, whitelist: []string{"catalog-image"}, final: "catalog-image", visible: true},
-		{name: "two mapping stages", groupMapping: map[string]string{"gpt-*": "route-model"}, providerMapping: map[string]any{"route-*": "catalog-image"}, whitelist: []string{"catalog-image"}, final: "catalog-image", visible: true},
-		{name: "unknown configured final", providerMapping: map[string]any{"gpt-*": "nano-banana-pro"}, whitelist: []string{"nano-banana-pro"}, final: "nano-banana-pro", visible: false},
-		{name: "mapped text final", providerMapping: map[string]any{"gpt-*": "catalog-text"}, whitelist: []string{"catalog-text"}, final: "catalog-text"},
-		{name: "provider restriction", providerMapping: map[string]any{"gpt-*": "catalog-image"}, whitelist: []string{"catalog-text"}, final: "catalog-image"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			svc, _, _, _, _, _ := newTestBatchImagePublicService(true)
-			owner := testBatchImageOwner()
-			group := *owner.GroupID
-			value := testBatchImageMappedProvider(303, "apikey", tc.providerMapping)
-			value.Credentials["model_whitelist"] = tc.whitelist
-			svc.ProviderRepo = rebindBatchFixtureProviders(svc, &publicBatchImageProviderRepo{providers: []providercore.Record{value}})
-			image, text := []string{"image"}, []string{"text"}
-			svc.Attributes = nil
-			svc.ModelOutputModalities = func(id string) *[]string {
-				switch id {
-				case "catalog-image":
-					return &image
-				case "gpt-5.4", "catalog-text":
-					return &text
-				default:
-					return nil
-				}
-			}
-			policy := newPublicPricingConfigFixture(makePublicPricingConfigFixture(routing.PricingConfig{ID: 1, Status: "active", GroupIDs: []int64{group}, BillingModelSource: routing.BillingModelSourceUpstream}, nil, routing.GroupRoutingPolicy{Enabled: true, AllowedModels: []string{"gpt-5.4"}, ModelMapping: tc.groupMapping}))
-			svc.PricingConfigService = policy
-			price := &fakeBatchImagePricingResolver{unitPrice: 0.1}
-			svc.Pricing = price
-			result, err := svc.ListModels(context.Background(), owner)
-			require.NoError(t, err)
-			ids := []string{}
-			for _, model := range result.Data {
-				ids = append(ids, model.ID)
-			}
-			if tc.visible {
-				require.Contains(t, ids, "gpt-5.4")
-				require.Contains(t, price.models, tc.final)
-			} else {
-				require.NotContains(t, ids, "gpt-5.4")
-			}
-			require.NotContains(t, ids, "unconfigured-unknown")
-			require.NotContains(t, ids, "catalog-text")
-		})
-	}
-}
-
-// TestBatchImageCatalogueUsesOnePolicySnapshot queries each restriction stage
-// through counting policy and price-source readers. It checks one read of
-// each source and excludes text models while retaining the mapped image
-// request.
-func TestBatchImageCatalogueUsesOnePolicySnapshot(t *testing.T) {
-	for _, stage := range []string{routing.BillingModelSourceRequested, routing.BillingModelSourceGroupMapped, routing.BillingModelSourceUpstream} {
-		t.Run(stage, func(t *testing.T) {
-			svc, _, _, _, _, _ := newTestBatchImagePublicService(true)
-			owner := testBatchImageOwner()
-			group := *owner.GroupID
-			allowed := map[string]string{routing.BillingModelSourceRequested: "gpt-5.4", routing.BillingModelSourceGroupMapped: "route-model", routing.BillingModelSourceUpstream: "catalog-image"}[stage]
-			policies := &batchCataloguePolicyReads{PricingConfigService: newPublicPricingConfigFixture(makePublicPricingConfigFixture(routing.PricingConfig{ID: 1, Status: "active", GroupIDs: []int64{group}, BillingModelSource: routing.BillingModelSourceUpstream}, nil, routing.GroupRoutingPolicy{Enabled: true, ModelMapping: map[string]string{"gpt-*": "route-model", "gpt-5.4": "route-model"}, RestrictModels: true, RestrictionModelSource: stage, AllowedModels: []string{allowed}}))}
-			svc.PricingConfigService = policies
-			value := testBatchImageMappedProvider(303, "apikey", map[string]any{"route-*": "catalog-image"})
-			value.Credentials["model_whitelist"] = []string{"catalog-image"}
-			svc.ProviderRepo = rebindBatchFixtureProviders(svc, &publicBatchImageProviderRepo{providers: []providercore.Record{value}})
-
-			image, text := []string{"image"}, []string{"text"}
-			svc.Attributes = nil
-			svc.ModelOutputModalities = func(id string) *[]string {
-				if id == "catalog-image" {
-					return &image
-				}
-				return &text
-			}
-			svc.Pricing = &fakeBatchImagePricingResolver{unitPrice: 0.1}
-			result, err := svc.ListModels(context.Background(), owner)
-			require.NoError(t, err)
-			ids := []string{}
-			for _, model := range result.Data {
-				ids = append(ids, model.ID)
-			}
-			require.Contains(t, ids, "gpt-5.4")
-			require.NotContains(t, ids, "text-0")
-			require.Equal(t, 1, policies.policyReads)
-			require.Equal(t, 1, policies.pricingReads)
-		})
-	}
-}
-
-// TestBatchImageCatalogueRejectsMissingPrice makes a mapped final model
-// image-capable but injects missing image pricing. The catalogue still
-// returns successfully with no entries, protecting price admission alongside
-// output-modality checks.
-func TestBatchImageCatalogueRejectsMissingPrice(t *testing.T) {
-	svc, _, _, _, _, _ := newTestBatchImagePublicService(true)
-	value := testBatchImageMappedProvider(303, "apikey", map[string]any{"gpt-*": "catalog-image"})
-	svc.ProviderRepo = rebindBatchFixtureProviders(svc, &publicBatchImageProviderRepo{providers: []providercore.Record{value}})
-	image := []string{"image"}
-	svc.Attributes = nil
-	svc.ModelOutputModalities = func(string) *[]string { return &image }
-	svc.Pricing = &fakeBatchImagePricingResolver{err: batchimage.ErrBatchImageSettlementPricingMissing}
-	result, err := svc.ListModels(context.Background(), testBatchImageOwner())
-	require.NoError(t, err)
-	require.Empty(t, result.Data)
-}
-
-// TestBatchImageAutomaticCandidates supplies unconfigured catalogue names and
-// a configured image name mapped to text. The catalogue remains empty,
-// protecting finite configured candidates and checks against the final
-// model's output.
-func TestBatchImageAutomaticCandidates(t *testing.T) {
-	svc, _, _, _, _, _ := newTestBatchImagePublicService(true)
-	value := testBatchImageMappedProvider(303, "apikey", map[string]any{"source-image": "final-text"})
-	svc.ProviderRepo = rebindBatchFixtureProviders(svc, &publicBatchImageProviderRepo{providers: []providercore.Record{value}})
-	image, text := []string{"image"}, []string{"text"}
-	svc.Attributes = nil
-	svc.ModelOutputModalities = func(id string) *[]string {
-		switch id {
-		case "catalog-image", "source-image":
-			return &image
-		case "final-text":
-			return &text
-		default:
-			return nil
-		}
-	}
-	svc.Pricing = &fakeBatchImagePricingResolver{unitPrice: 0.1}
-	result, err := svc.ListModels(context.Background(), testBatchImageOwner())
-	require.NoError(t, err)
-	require.Empty(t, result.Data)
-}
-
 // TestBatchImagePricingSnapshotUsesOneGroupVersion changes group rates
 // between successive reads while resolving an image snapshot. It checks one
 // GroupView read and billable and hold prices derived from that first
@@ -599,14 +275,15 @@ func TestBatchImageIndependentPricingSnapshot(t *testing.T) {
 func TestBatchImagePublicService_Submit(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("rejects when disabled", func(t *testing.T) {
-		svc, _, _, _, _, _ := newTestBatchImagePublicService(false)
+	t.Run("rejects when storage is unavailable", func(t *testing.T) {
+		svc, _, _, _, _, _ := newTestBatchImagePublicService()
+		svc.Repo = nil
 		_, err := svc.Submit(ctx, testBatchImageOwner(), validBatchImageSubmitRequest(), "")
 		require.ErrorIs(t, err, batchimage.ErrBatchImageDisabled)
 	})
 
 	t.Run("accepts valid request stores refs and enqueues once", func(t *testing.T) {
-		svc, repo, queue, gemini, _, authCache := newTestBatchImagePublicService(true)
+		svc, repo, queue, gemini, _, authCache := newTestBatchImagePublicService()
 		req := validBatchImageSubmitRequest()
 		req.SessionID = batchimage.BatchImageStringPtr("batch-session-123")
 
@@ -633,7 +310,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 		require.Equal(t, "files/gemini_api/input", batchimage.BatchImageDerefString(job.ProviderInputRef))
 		require.Equal(t, "files/gemini_api/output", batchimage.BatchImageDerefString(job.ProviderOutputRef))
 		require.NotNil(t, job.ProviderID)
-		require.Equal(t, int64(202), *job.ProviderID)
+		require.Equal(t, int64(101), *job.ProviderID)
 		require.Equal(t, 3, job.PricingSnapshotVersion)
 		require.InDelta(t, 0.25, job.BaseUnitPrice, 1e-12)
 		require.InDelta(t, 1.0, job.GroupRateMultiplier, 1e-12)
@@ -646,7 +323,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("persists composite route identity and separates idempotency", func(t *testing.T) {
-		svc, repo, _, _, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, _, _, _, _ := newTestBatchImagePublicService()
 		groupID := int64(7)
 		otherGroupID := int64(8)
 		svc.GroupRepo = batchGroupReader{&publicBatchImageGroupRepo{groups: map[int64]*batchimage.GroupView{
@@ -688,7 +365,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("applies channel and provider model mappings before platform submit", func(t *testing.T) {
-		svc, repo, _, gemini, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, _, gemini, _, _ := newTestBatchImagePublicService()
 		groupID := int64(7)
 		svc.GroupRepo = batchGroupReader{&publicBatchImageGroupRepo{groups: map[int64]*batchimage.GroupView{
 			groupID: {
@@ -759,11 +436,11 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("combines user group image rate provider rate discount and hold margin", func(t *testing.T) {
-		svc, repo, _, _, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, _, _, _, _ := newTestBatchImagePublicService()
 		groupID := int64(7)
 		providerMultiplier := 1.25
 		providerRepo := testassert.MustType[*publicBatchImageProviderRepo](testassert.MustType[*batchProviderFixture](svc.ProviderRepo).source)
-		providerRepo.providers[1].RateMultiplier = &providerMultiplier
+		providerRepo.providers[0].RateMultiplier = &providerMultiplier
 		svc.GroupRepo = batchGroupReader{&publicBatchImageGroupRepo{groups: map[int64]*batchimage.GroupView{
 			groupID: {
 				ID:                           groupID,
@@ -798,7 +475,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("uses subscription plan group rate before user balance rate", func(t *testing.T) {
-		svc, repo, _, _, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, _, _, _, _ := newTestBatchImagePublicService()
 		groupID := int64(7)
 		svc.GroupRepo = batchGroupReader{&publicBatchImageGroupRepo{groups: map[int64]*batchimage.GroupView{
 			groupID: {
@@ -840,7 +517,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("uses configured group 1k image price for batch image base price", func(t *testing.T) {
-		svc, repo, _, _, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, _, _, _, _ := newTestBatchImagePublicService()
 		groupID := int64(7)
 		imagePrice := 0.134
 		svc.GroupRepo = batchGroupReader{&publicBatchImageGroupRepo{groups: map[int64]*batchimage.GroupView{
@@ -867,7 +544,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("pricing missing rejects before platform submit", func(t *testing.T) {
-		svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService()
 		svc.Pricing = &fakeBatchImagePricingResolver{err: batchimage.ErrBatchImageSettlementPricingMissing}
 
 		_, err := svc.Submit(ctx, testBatchImageOwner(), validBatchImageSubmitRequest(), "")
@@ -878,7 +555,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("group batch image disabled rejects before platform submit", func(t *testing.T) {
-		svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService()
 		groupID := int64(7)
 		svc.GroupRepo = batchGroupReader{&publicBatchImageGroupRepo{groups: map[int64]*batchimage.GroupView{
 			groupID: {
@@ -898,7 +575,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("group pricing load failure rejects before platform submit", func(t *testing.T) {
-		svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService()
 		groupID := int64(404)
 
 		_, err := svc.Submit(ctx, batchimage.BatchImageOwner{UserID: 11, APIKeyID: 22, GroupID: &groupID}, validBatchImageSubmitRequest(), "")
@@ -909,7 +586,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("generates custom ids deterministically", func(t *testing.T) {
-		svc, _, _, gemini, _, _ := newTestBatchImagePublicService(true)
+		svc, _, _, gemini, _, _ := newTestBatchImagePublicService()
 		req := validBatchImageSubmitRequest()
 		req.Items[0].CustomID = ""
 		req.Items[1].CustomID = ""
@@ -922,7 +599,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("expands output count into separate billable items", func(t *testing.T) {
-		svc, repo, _, gemini, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, _, gemini, _, _ := newTestBatchImagePublicService()
 		req := validBatchImageSubmitRequest()
 		req.Items = []batchimage.BatchImageSubmitItem{
 			{CustomID: "cover", Prompt: "hero", OutputCount: 3, ReferenceImages: []batchimage.BatchImageReferenceInput{{MimeType: "image/png", Data: []byte("ref")}}},
@@ -980,7 +657,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				svc, _, _, _, _, _ := newTestBatchImagePublicService(true)
+				svc, _, _, _, _, _ := newTestBatchImagePublicService()
 				req := validBatchImageSubmitRequest()
 				tt.mutate(&req)
 
@@ -991,7 +668,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("rejects too many items", func(t *testing.T) {
-		svc, _, _, _, _, _ := newTestBatchImagePublicService(true)
+		svc, _, _, _, _, _ := newTestBatchImagePublicService()
 		req := validBatchImageSubmitRequest()
 		req.Items = append(req.Items, batchimage.BatchImageSubmitItem{CustomID: "too_many", Prompt: "x"})
 
@@ -1000,7 +677,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("rejects too many output images", func(t *testing.T) {
-		svc, _, _, _, _, _ := newTestBatchImagePublicService(true)
+		svc, _, _, _, _, _ := newTestBatchImagePublicService()
 		svc.Options.MaxOutputImagesPerJob = 3
 		req := validBatchImageSubmitRequest()
 		req.Items[0].OutputCount = 2
@@ -1011,7 +688,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("rejects too many reference images across request", func(t *testing.T) {
-		svc, _, _, _, _, _ := newTestBatchImagePublicService(true)
+		svc, _, _, _, _, _ := newTestBatchImagePublicService()
 		svc.Options.MaxReferenceImagesPerJob = 3
 		req := validBatchImageSubmitRequest()
 		req.Model = "gemini-2.5-flash-image"
@@ -1029,7 +706,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("rejects too much inline reference image data across request", func(t *testing.T) {
-		svc, _, _, _, _, _ := newTestBatchImagePublicService(true)
+		svc, _, _, _, _, _ := newTestBatchImagePublicService()
 		svc.Options.MaxReferenceImagesPerJob = 10
 		svc.Options.MaxReferenceInlineBytesPerJob = 4
 		req := validBatchImageSubmitRequest()
@@ -1042,7 +719,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("selects requested platform", func(t *testing.T) {
-		svc, _, _, gemini, vertex, _ := newTestBatchImagePublicService(true)
+		svc, _, _, gemini, vertex, _ := newTestBatchImagePublicService()
 		req := validBatchImageSubmitRequest()
 		req.Platform = batchimage.BatchImageProviderVertex
 
@@ -1054,7 +731,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("insufficient balance rejects before platform submit", func(t *testing.T) {
-		svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService()
 		billing := &fakeBatchImageBillingRepo{err: batchimage.ErrBatchImageInsufficientBalance}
 		svc.Funding = nativeTaskFundingFixture(billing)
 
@@ -1084,7 +761,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 		}
 		for _, test := range tests {
 			t.Run(test.name, func(t *testing.T) {
-				svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService(true)
+				svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService()
 				billing := &fakeBatchImageBillingRepo{err: test.err}
 				svc.Funding = nativeTaskFundingFixture(billing)
 				preferredSubscriptionID := int64(301)
@@ -1112,7 +789,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("platform failure marks failed and does not enqueue", func(t *testing.T) {
-		svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService()
 		gemini.submitErr = errors.New("projects/secret-platform-job failed")
 		billing := testassert.MustType[*fakeBatchImageBillingRepo](taskFixtureBilling(svc))
 
@@ -1132,7 +809,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("platform failure with release failure enqueues billing retry", func(t *testing.T) {
-		svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService()
 		gemini.submitErr = errors.New("projects/secret-platform-job failed")
 		billing := testassert.MustType[*fakeBatchImageBillingRepo](taskFixtureBilling(svc))
 		billing.releaseErr = errors.New("billing database timeout")
@@ -1150,7 +827,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("queue failure is recorded after platform submit", func(t *testing.T) {
-		svc, repo, queue, _, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, queue, _, _, _ := newTestBatchImagePublicService()
 		queue.err = errors.New("redis unavailable")
 		billing := testassert.MustType[*fakeBatchImageBillingRepo](taskFixtureBilling(svc))
 
@@ -1167,7 +844,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("idempotency returns same batch without platform resubmit", func(t *testing.T) {
-		svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService()
 		req := validBatchImageSubmitRequest()
 		req.SessionID = batchimage.BatchImageStringPtr("original-session")
 
@@ -1184,7 +861,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("idempotency conflict rejects changed request", func(t *testing.T) {
-		svc, _, _, _, _, _ := newTestBatchImagePublicService(true)
+		svc, _, _, _, _, _ := newTestBatchImagePublicService()
 		req := validBatchImageSubmitRequest()
 		first, err := svc.Submit(ctx, testBatchImageOwner(), req, "client-key")
 		require.NoError(t, err)
@@ -1197,7 +874,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 	})
 
 	t.Run("public response does not expose internals", func(t *testing.T) {
-		svc, _, _, _, _, _ := newTestBatchImagePublicService(true)
+		svc, _, _, _, _, _ := newTestBatchImagePublicService()
 		got, err := svc.Submit(ctx, testBatchImageOwner(), validBatchImageSubmitRequest(), "")
 		require.NoError(t, err)
 
@@ -1212,7 +889,7 @@ func TestBatchImagePublicService_Submit(t *testing.T) {
 // reports a short page with no more-data indicator.
 func TestBatchImagePublicService_List(t *testing.T) {
 	ctx := context.Background()
-	svc, repo, _, _, _, _ := newTestBatchImagePublicService(true)
+	svc, repo, _, _, _, _ := newTestBatchImagePublicService()
 	visibleKeyID := int64(22)
 	otherKeyID := int64(23)
 
@@ -1245,105 +922,6 @@ func TestBatchImagePublicService_List(t *testing.T) {
 	require.False(t, got.HasMore)
 }
 
-// TestBatchImagePublicService_ListModels uses concrete and wildcard provider
-// mappings with group and price controls. It checks backend-specific
-// catalogue entries, missing-price filtering and group permission rejection
-// before exposing available models.
-func TestBatchImagePublicService_ListModels(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("requires explicit provider model mapping", func(t *testing.T) {
-		svc, _, _, _, _, _ := newTestBatchImagePublicService(true)
-
-		got, err := svc.ListModels(ctx, testBatchImageOwner())
-		require.NoError(t, err)
-		require.Equal(t, "list", got.Object)
-		require.Empty(t, got.Data)
-	})
-
-	t.Run("returns priced models from selected provider group", func(t *testing.T) {
-		svc, _, _, _, _, _ := newTestBatchImagePublicService(true)
-		groupID := int64(7)
-		svc.GroupRepo = batchGroupReader{&publicBatchImageGroupRepo{groups: map[int64]*batchimage.GroupView{
-			groupID: {
-				ID:                           groupID,
-				RateMultiplier:               1,
-				AllowBatchImageGeneration:    true,
-				BatchImageDiscountMultiplier: 0.5,
-				BatchImageHoldMultiplier:     0.6,
-			},
-		}}}
-		providerRepo := testassert.MustType[*publicBatchImageProviderRepo](testassert.MustType[*batchProviderFixture](svc.ProviderRepo).source)
-		providerRepo.providers = []providercore.Record{testBatchImageMappedProvider(303, capability.ProviderTypeAPIKey, map[string]any{
-			"gemini-2.5-flash-image": "gemini-2.5-flash-image",
-		})}
-
-		got, err := svc.ListModels(ctx, batchimage.BatchImageOwner{UserID: 11, APIKeyID: 22, GroupID: &groupID})
-		require.NoError(t, err)
-		require.Equal(t, []batchimage.BatchImagePublicModel{{
-			ID:       "gemini-2.5-flash-image",
-			Object:   "image.batch.model",
-			Platform: batchimage.BatchImageProviderGeminiAPI,
-		}, {
-			ID:       "gemini-2.5-flash-image",
-			Object:   "image.batch.model",
-			Platform: batchimage.BatchImageProviderVertex,
-		}}, got.Data)
-	})
-
-	t.Run("wildcard mappings enumerate configured targets", func(t *testing.T) {
-		svc, _, _, _, _, _ := newTestBatchImagePublicService(true)
-		providerRepo := testassert.MustType[*publicBatchImageProviderRepo](testassert.MustType[*batchProviderFixture](svc.ProviderRepo).source)
-		providerRepo.providers = []providercore.Record{testBatchImageMappedProvider(303, capability.ProviderTypeAPIKey, map[string]any{
-			"gemini-3.1-*": "gemini-3.1-flash-lite-image",
-		})}
-
-		got, err := svc.ListModels(ctx, testBatchImageOwner())
-		require.NoError(t, err)
-		require.NotEmpty(t, got.Data)
-		ids := make([]string, 0, len(got.Data))
-		for _, model := range got.Data {
-			ids = append(ids, model.ID)
-		}
-		require.NotContains(t, ids, "gemini-3.1-flash-image")
-		require.Contains(t, ids, "gemini-3.1-flash-lite-image")
-		require.NotContains(t, ids, "gemini-2.5-flash-image")
-	})
-
-	t.Run("filters models without batch image pricing", func(t *testing.T) {
-		svc, _, _, _, _, _ := newTestBatchImagePublicService(true)
-		svc.Pricing = &fakeBatchImagePricingResolver{
-			unitPrice:     0.25,
-			missingModels: map[string]bool{"gemini-3.1-flash-lite-image": true},
-		}
-		providerRepo := testassert.MustType[*publicBatchImageProviderRepo](testassert.MustType[*batchProviderFixture](svc.ProviderRepo).source)
-		providerRepo.providers = []providercore.Record{testBatchImageMappedProvider(303, capability.ProviderTypeAPIKey, map[string]any{
-			"gemini-2.5-flash-image":      "gemini-2.5-flash-image",
-			"gemini-3.1-flash-lite-image": "gemini-3.1-flash-lite-image",
-		})}
-
-		got, err := svc.ListModels(ctx, testBatchImageOwner())
-		require.NoError(t, err)
-		ids := make([]string, 0, len(got.Data))
-		for _, model := range got.Data {
-			ids = append(ids, model.ID)
-		}
-		require.Contains(t, ids, "gemini-2.5-flash-image")
-		require.NotContains(t, ids, "gemini-3.1-flash-lite-image")
-	})
-
-	t.Run("rejects when group disables batch image", func(t *testing.T) {
-		svc, _, _, _, _, _ := newTestBatchImagePublicService(true)
-		groupID := int64(7)
-		svc.GroupRepo = batchGroupReader{&publicBatchImageGroupRepo{groups: map[int64]*batchimage.GroupView{
-			groupID: {ID: groupID, AllowBatchImageGeneration: false},
-		}}}
-
-		_, err := svc.ListModels(ctx, batchimage.BatchImageOwner{UserID: 11, APIKeyID: 22, GroupID: &groupID})
-		require.ErrorIs(t, err, batchimage.ErrBatchImageGroupDisabled)
-	})
-}
-
 // TestBatchImagePublicService_StatusItemsAndCancel queries owner-scoped
 // status and filtered result pages before exercising cancellation. It checks
 // scrubbed public diagnostics, pending upstream cancellation with held funds,
@@ -1352,7 +930,7 @@ func TestBatchImagePublicService_StatusItemsAndCancel(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("status is owner scoped and maps public status", func(t *testing.T) {
-		svc, repo, _, _, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, _, _, _, _ := newTestBatchImagePublicService()
 		apiKeyID := int64(22)
 		providerID := int64(101)
 		repo.jobs["imgbatch_status"] = &batchimage.BatchImageJob{
@@ -1379,7 +957,7 @@ func TestBatchImagePublicService_StatusItemsAndCancel(t *testing.T) {
 	})
 
 	t.Run("items are filtered paginated and sanitized", func(t *testing.T) {
-		svc, repo, _, _, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, _, _, _, _ := newTestBatchImagePublicService()
 		apiKeyID := int64(22)
 		repo.jobs["imgbatch_items"] = &batchimage.BatchImageJob{
 			BatchID:   "imgbatch_items",
@@ -1425,7 +1003,7 @@ func TestBatchImagePublicService_StatusItemsAndCancel(t *testing.T) {
 	})
 
 	t.Run("cancel active job calls platform and waits for confirmed terminal state", func(t *testing.T) {
-		svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, queue, gemini, _, _ := newTestBatchImagePublicService()
 		apiKeyID := int64(22)
 		providerID := int64(101)
 		holdAmount := 0.5
@@ -1457,7 +1035,7 @@ func TestBatchImagePublicService_StatusItemsAndCancel(t *testing.T) {
 	})
 
 	t.Run("cancel terminal job is idempotent", func(t *testing.T) {
-		svc, repo, _, gemini, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, _, gemini, _, _ := newTestBatchImagePublicService()
 		apiKeyID := int64(22)
 		repo.jobs["imgbatch_done"] = &batchimage.BatchImageJob{
 			BatchID:   "imgbatch_done",
@@ -1476,7 +1054,7 @@ func TestBatchImagePublicService_StatusItemsAndCancel(t *testing.T) {
 	})
 
 	t.Run("cancel hides platform raw errors behind public error", func(t *testing.T) {
-		svc, repo, _, gemini, _, _ := newTestBatchImagePublicService(true)
+		svc, repo, _, gemini, _, _ := newTestBatchImagePublicService()
 		gemini.cancelErr = errors.New("projects/secret-platform-job not found")
 		apiKeyID := int64(22)
 		providerID := int64(101)
@@ -1506,248 +1084,4 @@ func TestBatchImagePublicService_StatusItemsAndCancel(t *testing.T) {
 func TestBatchImageServiceAccountErrorCode(t *testing.T) {
 	err := batchimage.BatchImageProviderSubmitPublicError(batchimage.ErrBatchImageProviderMissingServiceAccount)
 	require.Equal(t, "BATCH_IMAGE_PROVIDER_MISSING_SERVICE_ACCOUNT", apperror.Reason(err))
-}
-
-// TestBatchImageConfiguredAlias queries a custom image alias and its
-// configured target with differing provider allowlists. Both names appear
-// when allowed and are filtered when the provider permits another model.
-func TestBatchImageConfiguredAlias(t *testing.T) {
-	for _, allowed := range []bool{true, false} {
-		t.Run(fmt.Sprintf("allowed=%t", allowed), func(t *testing.T) {
-			svc, _, _, _, _, _ := newTestBatchImagePublicService(true)
-			repo := testassert.MustType[*publicBatchImageProviderRepo](testassert.MustType[*batchProviderFixture](svc.ProviderRepo).source)
-			value := testBatchImageMappedProvider(303, capability.ProviderTypeAPIKey, map[string]any{"public-image": "nano-banana-pro"})
-			if !allowed {
-				value.Credentials["model_whitelist"] = []string{"other-model"}
-			}
-			repo.providers = []providercore.Record{value}
-			svc.Pricing = &fakeBatchImagePricingResolver{unitPrice: 0.1}
-			svc.Attributes = &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{Lookup: func(model string) modelcatalog.Attributes {
-				image := []string{"image"}
-				if model == "nano-banana-pro" {
-					return modelcatalog.Attributes{OutputModalities: &image}
-				}
-				return modelcatalog.Attributes{}
-			}}}
-			result, err := svc.ListModels(context.Background(), testBatchImageOwner())
-			require.NoError(t, err)
-			ids := []string{}
-			for _, model := range result.Data {
-				ids = append(ids, model.ID)
-			}
-			if allowed {
-				require.Contains(t, ids, "public-image")
-				require.Contains(t, ids, "nano-banana-pro")
-			} else {
-				require.NotContains(t, ids, "public-image")
-				require.NotContains(t, ids, "nano-banana-pro")
-			}
-		})
-	}
-}
-
-// GetGroupPolicy counts the group read and delegates to the real pricing
-// service. A returned policy receives the fixture's ModelsList, allowing
-// catalogue tests to inject concrete names alongside production restriction
-// handling.
-func (p *batchCataloguePolicyReads) GetGroupPolicy(ctx context.Context, id int64) (*routing.GroupPolicyView, error) {
-	p.policyReads++
-	policy, err := p.PricingConfigService.GetGroupPolicy(ctx, id)
-	if policy != nil {
-		policy.ModelsList = p.modelsList
-	}
-	return policy, err
-}
-
-// GetPricingConfigForGroup counts the pricing-source lookup before delegating
-// to the configured service.
-func (p *batchCataloguePolicyReads) GetPricingConfigForGroup(ctx context.Context, id int64) (*routing.PricingConfig, error) {
-	p.pricingReads++
-	return p.PricingConfigService.GetPricingConfigForGroup(ctx, id)
-}
-
-// GetByIDLite counts reads and returns oldGroup for the first lookup, then
-// newGroup for later lookups. The pricing test detects accidental rereads by
-// comparing totals and the number of calls.
-func (r *changingMediaPricingGroupRepo) GetByIDLite(context.Context, int64) (*batchimage.GroupView, error) {
-	r.calls++
-	if r.calls == 1 {
-		return r.oldGroup, nil
-	}
-	return r.newGroup, nil
-}
-
-// testPtrFloat64 returns fresh pointer storage for an optional fixture price.
-func testPtrFloat64(value float64) *float64 { return &value }
-
-// rebindBatchFixtureProviders replaces the record source while retaining the
-// public fixture's existing backend registry. It requires the current
-// ProviderRepo to be a batchProviderFixture and returns production candidate
-// conversion over the new source.
-func rebindBatchFixtureProviders(core *batchimage.Public, source batchProvidersFixtureSource) batchimage.ProviderReader {
-	return &batchProviderFixture{source: source, registry: testassert.MustType[*batchProviderFixture](core.ProviderRepo).registry}
-}
-
-// ListAll returns one outer copy of the configured pricing record in a fresh
-// slice. Nested configuration fields remain shared with this fixture, so tests
-// can change the retained configuration before later service reads.
-func (r *publicPricingConfigFixture) ListAll(context.Context) ([]routing.PricingConfig, error) {
-	return []routing.PricingConfig{r.pricingConfig}, nil
-}
-
-// GetGroupPlatforms returns the retained platform map and ignores the requested
-// group IDs. Callers changing that map also change later fixture reads; absent
-// configuration returns the retained nil map successfully.
-func (r *publicPricingConfigFixture) GetGroupPlatforms(context.Context, []int64) (map[int64]string, error) {
-	return r.platforms, nil
-}
-
-// makePublicPricingConfigFixture stores the price configuration, platform map
-// and first supplied policy. With no policy it retains a zero policy, and
-// later optional policies are ignored by this fixture.
-func makePublicPricingConfigFixture(pricingConfig routing.PricingConfig, platforms map[int64]string, policies ...routing.GroupRoutingPolicy) *publicPricingConfigFixture {
-	policy := routing.GroupRoutingPolicy{}
-	if len(policies) > 0 {
-		policy = policies[0]
-	}
-	return &publicPricingConfigFixture{pricingConfig: pricingConfig, platforms: platforms, policy: policy}
-}
-
-// newPublicPricingConfigFixture constructs the shared routing service over
-// this fixture and a group-read callback. Each group read clones the
-// configured policy, while warning, clock and pricing-location callbacks use
-// production helpers.
-func newPublicPricingConfigFixture(repo *publicPricingConfigFixture) *routing.PricingConfigService {
-	return routing.NewPricingConfigService(repo, nil, routing.PricingConfigOptions{Warn: slog.Warn, Now: time.Now, LoadLocation: pricingprovider.LoadPricingLocation, ReadGroup: func(_ context.Context, id int64) (*routing.Group, error) {
-		return &routing.Group{ID: id, RoutingPolicy: repo.policy.Clone()}, nil
-	}})
-}
-
-// testImageModelPricing creates a wildcard image price card from the supplied
-// size tiers. The generated interval slice is new, while each optional price
-// pointer remains shared with the map values supplied by the test.
-func testImageModelPricing(prices map[string]*float64) []routing.ModelPricingEntry {
-	card := routing.ModelPricingEntry{Models: []string{"*"}, BillingMode: routing.BillingModeImage}
-	for tier, price := range prices {
-		card.Intervals = append(card.Intervals, routing.PricingInterval{TierLabel: tier, PerRequestPrice: price})
-	}
-	return []routing.ModelPricingEntry{card}
-}
-
-// newTestBatchImagePublicService builds shared recording dependencies and a
-// public service with the requested enable flag. Tight item and prompt caps
-// keep validation cases small, while two registered backends expose provider
-// selection.
-func newTestBatchImagePublicService(enabled bool) (*batchimage.Public, *fakeBatchImageRepository, *publicBatchImageQueue, *publicBatchImageProvider, *publicBatchImageProvider, *fakeBatchImageAuthCacheInvalidator) {
-	repo := newFakeBatchImageRepository()
-	queue := &publicBatchImageQueue{}
-	gemini := &publicBatchImageProvider{name: batchimage.BatchImageProviderGeminiAPI}
-	vertex := &publicBatchImageProvider{name: batchimage.BatchImageProviderVertex}
-	authCache := &fakeBatchImageAuthCacheInvalidator{}
-	svc := newBatchPublicFixture(repo,
-		&publicBatchImageProviderRepo{providers: []providercore.Record{testBatchImageProvider(101, capability.ProviderTypeAPIKey), testBatchImageProvider(202, capability.ProviderTypeServiceAccount)}}, nil, nil, nil, queue,
-		batchimage.NewRegistry[batchimageprovider.BatchImageProvider](
-			gemini,
-			vertex,
-		),
-		&fakeBatchImagePricingResolver{unitPrice: 0.25},
-		&fakeBatchImageBillingRepo{},
-		authCache,
-		&config.Config{BatchImage: config.BatchImageConfig{
-			Enabled:                 enabled,
-			MaxItemsPerJobDefault:   2,
-			MaxPromptCharsPerItem:   8,
-			DefaultResponseMimeType: "image/png",
-			DefaultImageSize:        "1K",
-		}})
-
-	return svc, repo, queue, gemini, vertex, authCache
-}
-
-// InvalidateAuthCacheByKey records the API key spelling requested for fixture
-// invalidation.
-func (f *fakeBatchImageAuthCacheInvalidator) InvalidateAuthCacheByKey(_ context.Context, key string) {
-	f.keys = append(f.keys, key)
-}
-
-// InvalidateAuthCacheByUserID records the payer identity requested for
-// fixture invalidation.
-func (f *fakeBatchImageAuthCacheInvalidator) InvalidateAuthCacheByUserID(_ context.Context, userID int64) {
-	f.userIDs = append(f.userIDs, userID)
-}
-
-// InvalidateAuthCacheByGroupID records the group identity requested for
-// fixture invalidation.
-func (f *fakeBatchImageAuthCacheInvalidator) InvalidateAuthCacheByGroupID(_ context.Context, groupID int64) {
-	f.groupIDs = append(f.groupIDs, groupID)
-}
-
-// testBatchImageMappedProvider adds the supplied model mapping to a schedulable
-// provider fixture. Its credential map retains that mapping, including nil, so
-// later test edits to the supplied entries affect candidate preparation.
-func testBatchImageMappedProvider(id int64, providerType string, mapping map[string]any) providercore.Record {
-	provider := testBatchImageProvider(id, providerType)
-	provider.Credentials["model_mapping"] = mapping
-	return provider
-}
-
-// BenchmarkBatchImageConfiguredCatalogue queries sixty-five providers with
-// 186 configured names each. It measures allocations and repeated catalogue
-// work while asserting that only the fixture's image-capable request name
-// remains visible.
-func BenchmarkBatchImageConfiguredCatalogue(b *testing.B) {
-	service, _, _, _, _, _ := newTestBatchImagePublicService(true)
-	rows := &publicBatchImageProviderRepo{}
-	whitelist := make([]any, 186)
-	mapping := map[string]any{}
-	for i := range whitelist {
-		model := fmt.Sprintf("probe-model-%03d", i)
-		if i == 0 {
-			model = "gemini-2.5-flash-image"
-		}
-		whitelist[i] = model
-		mapping[model] = model
-	}
-	for i := range 65 {
-		value := testBatchImageMappedProvider(int64(i+1), "apikey", mapping)
-		value.Credentials["model_whitelist"] = whitelist
-		rows.providers = append(rows.providers, value)
-	}
-	service.ProviderRepo = rebindBatchFixtureProviders(service, rows)
-	service.ProviderExists = func(name string) bool { return name == batchimage.BatchImageProviderGeminiAPI }
-	image, text := []string{"image"}, []string{"text"}
-	service.ModelOutputModalities = func(model string) *[]string {
-		if model == "gemini-2.5-flash-image" {
-			return &image
-		}
-		return &text
-	}
-	service.Pricing = &fakeBatchImagePricingResolver{unitPrice: 0.1}
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		result, err := service.ListModels(context.Background(), testBatchImageOwner())
-		if err != nil {
-			b.Fatal(err)
-		}
-		if len(result.Data) != 1 {
-			b.Fatalf("models=%d", len(result.Data))
-		}
-	}
-}
-
-// TestBatchImageCustomListDeclaresUnknownModality adds one concrete
-// group-listed model whose output modality is unknown but priced. The
-// catalogue returns entries for that declared name, protecting the
-// configured-name admission path.
-func TestBatchImageCustomListDeclaresUnknownModality(t *testing.T) {
-	service, _, _, _, _, _ := newTestBatchImagePublicService(true)
-	owner := testBatchImageOwner()
-	value := testBatchImageMappedProvider(303, "apikey", nil)
-	service.ProviderRepo = rebindBatchFixtureProviders(service, &publicBatchImageProviderRepo{providers: []providercore.Record{value}})
-	service.PricingConfigService = &batchCataloguePolicyReads{PricingConfigService: newPublicPricingConfigFixture(makePublicPricingConfigFixture(routing.PricingConfig{ID: 1, Status: "active", GroupIDs: []int64{*owner.GroupID}}, nil, routing.GroupRoutingPolicy{Enabled: true})), modelsList: []string{"custom-image"}}
-	service.Pricing = &fakeBatchImagePricingResolver{unitPrice: 0.1}
-	result, err := service.ListModels(context.Background(), owner)
-	require.NoError(t, err)
-	require.Empty(t, result.Data)
 }

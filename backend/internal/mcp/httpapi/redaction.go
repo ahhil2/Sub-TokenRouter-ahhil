@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/TokenFlux/TokenRouter/internal/audit"
+	"github.com/TokenFlux/TokenRouter/internal/identity"
 )
 
 // redaction.go prepares management results and confirmation previews for MCP
@@ -16,12 +17,12 @@ import (
 // key and authorization additionally require the owning operation and field path.
 // Null values retain their absence semantics without exposing credential bytes.
 //
-// Responses, finite stream events, and confirmation arguments use the same
-// traversal with distinct path roots. Allowed containers are still traversed,
-// so their nested credentials receive the usual masking. Copies preserve exact
-// JSON numbers and leave the original response and approval digest inputs
-// unchanged. Preview size limits remain independent of protected file delivery;
-// neither preview formatting nor output redaction changes stored file contents.
+// Confirmation arguments always use the traversal. JSON responses and finite
+// stream events use it when enabled for the calling credential. Each input has
+// its own path root. Allowed containers are still traversed, so their nested
+// credentials receive the usual masking. Copies preserve exact JSON numbers and
+// leave the original response and approval digest inputs unchanged. Preview
+// size limits remain independent of protected file delivery.
 
 const (
 	// Metadata kinds restrict each explicit exception to the management DTO's
@@ -66,7 +67,7 @@ func buildMCPMetadataFields() map[string]mcpMetadataKind {
 		metadataNumber: `min_tokens max_tokens max_input_tokens max_output_tokens max_completion_tokens
 			input_tokens output_tokens total_tokens tokens budget_tokens reasoning_tokens
 			prompt_tokens completion_tokens cached_tokens cache_tokens cache_read_tokens cache_write_tokens
-			cache_creation_tokens cache_creation_5m_tokens cache_creation_1h_tokens cache_creation_input_tokens
+			cache_creation_tokens cache_creation_5m_tokens cache_creation_1h_tokens cache_creation_30m_tokens cache_creation_12h_tokens cache_creation_input_tokens
 			cache_read_input_tokens cache_write_input_tokens prompt_cache_hit_tokens prompt_cache_miss_tokens
 			image_input_tokens image_output_tokens image_tokens text_tokens audio_tokens
 			accepted_prediction_tokens rejected_prediction_tokens
@@ -76,18 +77,21 @@ func buildMCPMetadataFields() map[string]mcpMetadataKind {
 			avg_daily_tokens avg_tokens_per_sec requests_with_first_token token_consumed
 			long_context_input_token_threshold grok_free_token_limit
 			input_price_per_token output_price_per_token cache_read_price_per_token cache_write_price_per_token
-			cache_write_1h_price_per_token image_input_price_per_token image_output_price_per_token
+			cache_write_5m_price_per_token cache_write_1h_price_per_token cache_write_30m_price_per_token cache_write_12h_price_per_token
+			image_input_price_per_token image_output_price_per_token
 			fast_input_price_per_token fast_output_price_per_token fast_cache_read_price_per_token
-			fast_cache_write_price_per_token fast_cache_write_1h_price_per_token
+			fast_cache_write_price_per_token fast_cache_write_5m_price_per_token fast_cache_write_1h_price_per_token
+			fast_cache_write_30m_price_per_token fast_cache_write_12h_price_per_token
 			fast_image_input_price_per_token fast_image_output_price_per_token
 			input_cost_per_token output_cost_per_token input_cost_per_token_priority output_cost_per_token_priority
 			input_cost_per_image_token output_cost_per_image_token
-			cache_creation_input_token_cost cache_creation_input_token_cost_above_1hr cache_creation_input_token_cost_priority
+			cache_creation_input_token_cost cache_creation_input_token_cost_5m cache_creation_input_token_cost_above_1hr
+			cache_creation_input_token_cost_30m cache_creation_input_token_cost_12h cache_creation_input_token_cost_priority
 			cache_read_input_token_cost cache_read_input_token_cost_priority
 			api_key_id api_key_count api_key_limit default_user_api_key_limit active_api_keys total_api_keys
 			pre_block_api_key_active pre_block_api_key_available_count pre_block_api_key_total_calls rebound_api_key_count
 			token_id mcp_token_id token_version chatgpt_oauth_token_tls_fingerprint_profile_id refresh_token_expire_time
-			apikey_max_conns_factor max_ingress_connections_per_api_key`,
+			apikey_max_conns_factor max_ingress_connections_per_api_key replay_token_dropped`,
 		metadataBoolean: `has_api_key has_access_token has_refresh_token has_id_token has_password
 			has_agent_private_key has_security_oauth_token has_machine_token has_session_key
 			has_new_api_user_access_token has_clearTextPassword has_aws_secret_access_key has_aws_session_token
@@ -187,6 +191,16 @@ func (kind mcpMetadataKind) accepts(value any) bool {
 // the same field in a JSON body must match its declared metadata shape. Unknown
 // names never acquire an exception merely by sharing a suffix with metadata.
 func publicMCPField(operation, path, key string, value any) bool {
+	// Plugin secret names are arbitrary, but the configuration adapter exposes only this exact presence-marker shape without secret bytes.
+	if (operation == "plugins.config.get" || operation == "plugins.config.update") && strings.HasPrefix(path, "response/data/values/") {
+		if marker, ok := value.(map[string]any); ok && len(marker) == 1 {
+			_, presence := marker["set"].(bool)
+			return presence
+		}
+	}
+	if strings.HasPrefix(operation, "plugins.") && strings.HasSuffix(path, "/manifest/config/fields/*/key") && strings.HasPrefix(path, "response/data/") {
+		return metadataString.accepts(value)
+	}
 	if kind, ok := mcpMetadataFields[normalizeMCPField(key)]; ok {
 		if kind.accepts(value) {
 			return true
@@ -239,6 +253,16 @@ func publicMCPField(operation, path, key string, value any) bool {
 	return false
 }
 
+// toolResultData applies the calling credential's masking preference to decoded
+// response data. Disabled masking returns the original values, including their
+// types and precision. Confirmation previews use redact directly.
+func (h *Handler) toolResultData(token *identity.MCPToken, operation string, value any, root string) any {
+	if token.RedactToolResults {
+		return h.redact(operation, value, root, 0)
+	}
+	return value
+}
+
 // redact copies decoded JSON while retaining explicitly classified management
 // metadata. Callers supply the operation ID and the response, event, or arguments
 // root; objects beneath allowed metadata fields still receive recursive masking.
@@ -248,8 +272,13 @@ func publicMCPField(operation, path, key string, value any) bool {
 // Traversal preserves json.Number values and allocates new containers so file
 // bytes and confirmation digest inputs remain independent of display changes.
 // Excessive nesting omits the remaining subtree instead of exposing unchecked
-// values. Escaped map segments cannot match a privileged array-item path.
+// values. Plugin configuration arguments are hidden as one subtree because
+// plugin authors choose secret field names. Escaped map segments cannot match a
+// privileged array-item path.
 func (h *Handler) redact(operation string, value any, path string, depth int) any {
+	if operation == "plugins.config.update" && path == "arguments/body/values" {
+		return "***"
+	}
 	if depth > maxRedactionDepth {
 		return "[nested value omitted]"
 	}

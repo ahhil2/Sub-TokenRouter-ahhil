@@ -9,6 +9,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/systemone"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
 )
 
@@ -223,12 +226,15 @@ func IsGrokVideoTaskRead(method, path string) bool {
 	return strings.HasPrefix(cleanPath, "/v1/videos/") || strings.HasPrefix(cleanPath, "/videos/")
 }
 
-// IsCompositeKeyUnsupportedEndpoint identifies realtime endpoints that can use multiple models per connection.
+// IsCompositeKeyUnsupportedEndpoint identifies realtime or model-less tool
+// endpoints that cannot select a single composite group from a prefixed model.
 // Callers supply the matched route template as well as the request path so a
 // Codex sideband GET can be distinguished from ordinary requests sharing its prefix.
 func IsCompositeKeyUnsupportedEndpoint(method, path, routePath string) bool {
 	cleanPath := strings.TrimSuffix(path, "/")
-	if cleanPath == "/v1/live" || cleanPath == "/backend-api/codex/realtime/calls" {
+	if cleanPath == "/v1/live" || cleanPath == "/backend-api/codex/realtime/calls" ||
+		cleanPath == "/v1/tools/search" || cleanPath == "/tools/search" ||
+		cleanPath == "/v1/tools/fetch" || cleanPath == "/tools/fetch" {
 		return true
 	}
 	// Codex Live sideband shares its prefix with ordinary HTTP endpoints. The
@@ -307,10 +313,26 @@ func RewriteCompositeGeminiParams(c *gin.Context, actualModel string) {
 }
 
 // CompositeModelFromRequest reads the top-level model from JSON or multipart input.
-// Successful body reading restores bytes for downstream handlers. Missing or empty
-// model values return the composite-prefix-required error; content decoding failures
-// are returned to admission instead of selecting a group.
+// Successful body reading restores bytes for downstream handlers. SystemOne
+// multipart reads the model inside its first request JSON part; other multipart
+// endpoints use a model field. Missing or empty model values return the
+// composite-prefix-required error, while malformed, duplicate-key, or
+// case-ambiguous bodies return a bad-request application error.
 func CompositeModelFromRequest(request *http.Request) (string, error) {
+	if IsSystemOneEndpoint(request.URL.Path) {
+		body, err := ReadAndRestoreRequestBody(request)
+		if err != nil {
+			return "", err
+		}
+		model, err := systemone.RequestModel(body, request.Header.Get("Content-Type"))
+		if err != nil {
+			return "", infraerrors.BadRequest("INVALID_REQUEST_BODY", err.Error())
+		}
+		if model == "" {
+			return "", apikey.ErrCompositeKeyPrefixRequired
+		}
+		return model, nil
+	}
 	// Use the parsed media type for multipart dispatch; other results take JSON
 	// handling, whose model check supplies the composite admission error when needed.
 	mediaType, _, _ := mime.ParseMediaType(request.Header.Get("Content-Type"))
@@ -321,7 +343,11 @@ func CompositeModelFromRequest(request *http.Request) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	model := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	trimmed := bytes.TrimPrefix(body, utf8ByteOrderMark)
+	if err := wirejson.ValidateRequestObject(trimmed); err != nil {
+		return "", infraerrors.BadRequest("INVALID_REQUEST_BODY", RequestBodyParseErrorMessage(err))
+	}
+	model := strings.TrimSpace(gjson.GetBytes(trimmed, "model").String())
 	if model == "" {
 		return "", apikey.ErrCompositeKeyPrefixRequired
 	}
@@ -329,10 +355,26 @@ func CompositeModelFromRequest(request *http.Request) (string, error) {
 }
 
 // RewriteCompositeRequestModel replaces the request's top-level internal model.
-// Multipart requests are rebuilt through RewriteMultipartModel; JSON rewriting
-// updates the readable body and length. Invalid JSON replacement returns the
-// composite-prefix-required error so admission stops before forwarding.
+// SystemOne rewrites its JSON envelope and preserves multipart image bytes;
+// other multipart endpoints use RewriteMultipartModel. Rebuilt content type,
+// body, and length are installed together after success. Errors leave the
+// restored original body available and stop the caller's model redirection.
 func RewriteCompositeRequestModel(request *http.Request, actualModel string) error {
+	if IsSystemOneEndpoint(request.URL.Path) {
+		body, err := ReadAndRestoreRequestBody(request)
+		if err != nil {
+			return err
+		}
+		body, contentType, err := systemone.ReplaceRequestModel(body, request.Header.Get("Content-Type"), actualModel)
+		if err != nil {
+			return err
+		}
+		// SystemOne stores its model inside the request JSON part, unlike image
+		// generation forms. Install the rebuilt bytes with their matching multipart boundary.
+		request.Header.Set("Content-Type", contentType)
+		SetRequestBody(request, body)
+		return nil
+	}
 	// Use the parsed media type for multipart dispatch; otherwise sjson handles
 	// the body and supplies the replacement error returned to composite admission.
 	mediaType, _, _ := mime.ParseMediaType(request.Header.Get("Content-Type"))
@@ -372,6 +414,9 @@ func RewriteCompositeAdditionalModels(request *http.Request, apiKey *apikey.APIK
 	body, err := ReadAndRestoreRequestBody(request)
 	if err != nil {
 		return err
+	}
+	if err := wirejson.ValidateRequestObject(bytes.TrimPrefix(body, utf8ByteOrderMark)); err != nil {
+		return infraerrors.BadRequest("INVALID_REQUEST_BODY", RequestBodyParseErrorMessage(err))
 	}
 	rewritten := body
 	for index, tool := range gjson.GetBytes(body, "tools").Array() {
@@ -413,38 +458,46 @@ func RewriteCompositeAdditionalModels(request *http.Request, apiKey *apikey.APIK
 // body was restored on that path.
 //
 // Decoding delegates to httpx, which can truncate decoded data at 64 MiB without
-// a size error; callers still validate completeness. The installed reader shares
-// the returned bytes. Callers leave those bytes unchanged during downstream reads
-// and retain cleanup responsibility for the replaced original body.
+// a size error; callers still validate completeness. Reads reuse restored immutable
+// bytes and install a new cursor over that body. Callers leave the returned
+// bytes unchanged during downstream reads and retain cleanup responsibility
+// for the replaced original body.
 func ReadAndRestoreRequestBody(request *http.Request) ([]byte, error) {
 	if request == nil || request.Body == nil {
 		return nil, apikey.ErrCompositeKeyPrefixRequired
 	}
 	startedAt := time.Now()
+	encoding := strings.ToLower(strings.TrimSpace(request.Header.Get("Content-Encoding")))
+	if encoding == "" || encoding == "identity" {
+		body, _, err := readGatewayRequestBodyWithMaxPrealloc(request, gatewayRequestBodyMaxInitCap)
+		if err != nil {
+			return nil, err
+		}
+		// Reinstall an independent cursor after consuming the current handle so
+		// later middleware can reread immutable bytes without another allocation.
+		SetRequestBody(request, body)
+		timing.ObserveBodyDecode(request.Context(), int64(len(body)), false, time.Since(startedAt))
+		return body, nil
+	}
 	rawBody, err := io.ReadAll(request.Body)
 	if err != nil {
 		return nil, err
 	}
-	SetRequestBody(request, rawBody)
 
-	encoding := strings.ToLower(strings.TrimSpace(request.Header.Get("Content-Encoding")))
-	if encoding == "" || encoding == "identity" {
-		timing.ObserveBodyDecode(request.Context(), int64(len(rawBody)), false, time.Since(startedAt))
-		return rawBody, nil
-	}
+	SetRequestBody(request, rawBody)
 
 	// Reset the original before decoding a clone. A decode error then leaves
 	// downstream error handling the complete compressed bytes and their original encoding.
 	decodeRequest := request.Clone(request.Context())
 	decodeRequest.Body = io.NopCloser(bytes.NewReader(rawBody))
 	decodeRequest.ContentLength = int64(len(rawBody))
-	decodedBody, err := httpx.ReadRequestBodyWithPrealloc(decodeRequest)
+	decodedBody, compressed, err := httpx.ReadRequestBodyWithMaxPrealloc(decodeRequest, gatewayRequestBodyMaxInitCap)
 	if err != nil {
 		return nil, err
 	}
 	// Record decompression before clearing Content-Encoding so a later handler
-	// reread of restored bytes retains request_compressed=1 and elapsed decompression time.
-	timing.ObserveBodyDecode(request.Context(), int64(len(decodedBody)), true, time.Since(startedAt))
+	// reread of restored bytes retains request_compressed=1 and decompression CPU time.
+	timing.ObserveBodyDecode(request.Context(), int64(len(decodedBody)), compressed, time.Since(startedAt))
 	request.Header.Del("Content-Encoding")
 	SetRequestBody(request, decodedBody)
 	return decodedBody, nil
@@ -456,46 +509,66 @@ func ReadAndRestoreRequestBody(request *http.Request) ([]byte, error) {
 // Callers provide an initialized Header map. The previous Body is replaced
 // without being closed and remains under its existing owner's cleanup responsibility.
 func SetRequestBody(request *http.Request, body []byte) {
-	request.Body = io.NopCloser(bytes.NewReader(body))
+	request.Body = &restoredRequestBody{data: body, reader: bytes.NewReader(body)}
 	request.ContentLength = int64(len(body))
-	request.Header.Set("Content-Length", fmt.Sprintf("%d", len(body)))
+	request.Header.Set("Content-Length", strconv.Itoa(len(body)))
 }
 
-// MultipartModel reads the first multipart field named model and trims its value.
+// MultipartModel reads the unique scalar multipart field named model and trims its value.
 // It restores the request body before parsing. Missing fields, empty values, or
 // an invalid multipart content type return the composite-prefix-required error;
-// part-read failures are returned directly.
+// duplicate or case-variant model fields and malformed multipart bodies return
+// bad-request application errors.
 func MultipartModel(request *http.Request) (string, error) {
 	body, err := ReadAndRestoreRequestBody(request)
 	if err != nil {
 		return "", err
 	}
 	mediaType, params, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
-	if err != nil || !strings.HasPrefix(mediaType, "multipart/") {
+	if err != nil || !strings.HasPrefix(mediaType, "multipart/") || strings.TrimSpace(params["boundary"]) == "" {
 		return "", apikey.ErrCompositeKeyPrefixRequired
 	}
 	reader := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+	foundModel := false
+	selectedModel := ""
 	for {
 		part, nextErr := reader.NextPart()
 		if errors.Is(nextErr, io.EOF) {
 			break
 		}
 		if nextErr != nil {
-			return "", nextErr
+			return "", infraerrors.BadRequest("INVALID_REQUEST_BODY", "Failed to parse multipart request body")
 		}
-		if part.FormName() == "model" {
+		name := strings.TrimSpace(part.FormName())
+		fileName := strings.TrimSpace(part.FileName())
+		if fileName == "" && strings.EqualFold(name, "model") {
+			if name != "model" {
+				_ = part.Close()
+				return "", infraerrors.BadRequest("INVALID_REQUEST_BODY", "ambiguous multipart model field")
+			}
+			if foundModel {
+				_ = part.Close()
+				return "", infraerrors.BadRequest("INVALID_REQUEST_BODY", "duplicate multipart model field")
+			}
 			value, readErr := io.ReadAll(part)
+			_ = part.Close()
 			if readErr != nil {
-				return "", readErr
+				return "", infraerrors.BadRequest("INVALID_REQUEST_BODY", "Failed to parse multipart request body")
 			}
-			model := strings.TrimSpace(string(value))
-			if model == "" {
-				return "", apikey.ErrCompositeKeyPrefixRequired
-			}
-			return model, nil
+			foundModel = true
+			selectedModel = strings.TrimSpace(string(value))
+			continue
+		}
+		_, copyErr := io.Copy(io.Discard, part)
+		_ = part.Close()
+		if copyErr != nil {
+			return "", infraerrors.BadRequest("INVALID_REQUEST_BODY", "Failed to parse multipart request body")
 		}
 	}
-	return "", apikey.ErrCompositeKeyPrefixRequired
+	if !foundModel || selectedModel == "" {
+		return "", apikey.ErrCompositeKeyPrefixRequired
+	}
+	return selectedModel, nil
 }
 
 // RewriteMultipartModel rebuilds multipart input with actualModel in every model field.
@@ -597,6 +670,7 @@ func IsOpenAICompositeEndpoint(path string) bool {
 	return strings.Contains(path, "/chat/completions") || strings.Contains(path, "/responses") ||
 		strings.Contains(path, "/embeddings") || strings.Contains(path, "/images/") ||
 		strings.Contains(path, "/videos/") || strings.Contains(path, "/alpha/search") ||
+		strings.Contains(path, "/tools/search") || strings.Contains(path, "/tools/fetch") ||
 		strings.Contains(path, "/live") || strings.Contains(path, "/realtime/") ||
 		strings.HasPrefix(path, "/backend-api/codex/")
 }

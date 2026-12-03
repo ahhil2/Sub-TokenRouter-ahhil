@@ -86,8 +86,6 @@ export default {
     viewUserAccounts: 'View and manage user accounts',
     manageProviders: 'Manage Providers',
     configureAiProviders: 'Configure AI platform providers',
-    batchImage: 'Batch Image',
-    batchImageDesc: 'Submit jobs and copy agent instructions',
     groupPricing: 'Group Pricing',
     groupPricingDesc: 'Configure batch discount and hold ratio',
     systemSettings: 'System Settings',
@@ -213,6 +211,8 @@ export default {
     },
     neverExpire: 'Never',
     empty: 'No backup records',
+    configurationUnavailable: 'Backup configuration could not be loaded.',
+    recordsUnavailable: 'Backup records could not be loaded.',
     actions: {
       download: 'Download',
       downloadParts: 'Download Parts',
@@ -548,6 +548,7 @@ export default {
     allTypes: 'All Types',
     typeBalance: 'Balance (Redeem)',
     typeAffiliateBalance: 'Balance (Affiliate Rebate)',
+    typePluginBalance: 'Balance (Plugin)',
     typeAdminBalance: 'Balance (Admin)',
     typeConcurrency: 'Concurrency (Redeem)',
     typeAdminConcurrency: 'Concurrency (Admin)',
@@ -978,13 +979,10 @@ export default {
     },
     imagePricing: {
       allowImageGeneration: 'Allow image generation for this group',
-      allowBatchImageGeneration: 'Allow batch image generation for this group',
       batchDiscountMultiplier: 'Batch image discount',
       batchHoldMultiplier: 'Batch hold price ratio',
       batchSectionHint:
         'Batch image settings only apply to batch jobs: settlement applies the batch discount, and the upfront hold is normal image price × batch hold price ratio. Reference images also create upstream input-token usage, so a batch image discount above 0.5 is recommended.',
-      batchDisabledHint:
-        'Enable image generation for this group before enabling batch image generation.',
     },
     explicitPricing: {
       title: 'Grok Search & Voice Pricing',
@@ -1089,9 +1087,6 @@ export default {
       forceUltrafast: 'Force Ultra Fast',
       forceOff: 'Force Fast / Ultra Fast off',
       hint: 'Force off removes Fast and Ultra Fast and prevents API keys from re-enabling them. API keys may disable a group-forced tier. Global filter, block, and force rules take precedence.',
-      free: 'Free Fast',
-      freeHint:
-        'Fast requests still use the priority tier, but customers are charged the equivalent Standard price.',
     },
     invalidRequestFallback: {
       title: 'Invalid Request Fallback Group',

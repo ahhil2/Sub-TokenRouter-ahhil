@@ -4,11 +4,6 @@
 // messages through the root catalog.
 
 export default {
-  batchImageGuide: {
-    title: 'Batch Image Generation',
-    description:
-      'Submit multiple prompts in one job and download the generated images when complete',
-  },
   // Home Page
   home: {
     viewOnGithub: 'View on GitHub',
@@ -68,9 +63,9 @@ export default {
       unifiedGateway: 'One-Click Access',
       unifiedGatewayDesc:
         'Get a single API key to call all connected AI models. No separate applications needed.',
-      multiProvider: 'Always Reliable',
+      multiProvider: 'Multi-provider routing',
       multiProviderDesc:
-        'Smart routing across multiple upstream providers with automatic failover. Say goodbye to errors.',
+        'Route requests across upstream providers with load balancing and automatic failover.',
       balanceQuota: 'Pay What You Use',
       balanceQuotaDesc:
         'Usage-based billing with quota limits. Full visibility into team consumption.',
@@ -134,8 +129,9 @@ export default {
       modelCount: 'Models',
     },
     featured: {
-      byProvider: 'by {provider}',
-      discountOff: 'Up to {percent}% off',
+      byAuthor: 'by {author}',
+      modalities: 'Input / Output',
+      maxDiscount: 'Max. discount',
     },
     stats: {
       todayTokens: 'Today Total Tokens',
@@ -146,31 +142,25 @@ export default {
       unavailable: 'Stats are temporarily unavailable',
     },
     steps: {
+      title: 'How it works',
       signup: {
         title: 'Sign up',
-        description:
-          'Create an account and add API keys. Team space and quotas can be configured later.',
+        description: 'Start with a personal account. You can create a team later.',
       },
-      browse: {
-        title: 'Choose models',
-        description:
-          'Use the model marketplace to compare supported models, provider types, and relative pricing.',
+      recharge: {
+        title: 'Top up your balance',
+        description: 'Top up in the dashboard and pay as you go.',
       },
       apiKey: {
-        title: 'Get your API key',
-        description:
-          'Send OpenAI-compatible, OpenAI Responses, or Anthropic-format requests and settle by actual token usage.',
+        title: 'Create an API key',
+        description: 'Use a key from the dashboard to send your first request.',
+        docs: 'Read the API docs',
       },
-    },
-    // CTA section
-    cta: {
-      title: 'Ready to Get Started?',
-      description: 'Sign up now and get free trial credits to experience seamless AI access',
-      button: 'Sign Up Free',
     },
     footer: {
       allRightsReserved: 'All rights reserved.',
       quickLinks: 'Quick links',
+      poweredBy: 'Powered by {name}',
     },
   },
   // Key Usage Query Page

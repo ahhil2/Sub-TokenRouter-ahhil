@@ -1,7 +1,7 @@
 <template>
   <AppLayout>
     <div class="space-y-4">
-      <UsageStatsCards :stats="usageStats">
+      <UsageStatsCards :stats="usageStats" :loading="inboundEndpointLoading">
         <template #performance>
           <PerformanceMetricsCard :metrics="performanceStats" filtered />
         </template>
@@ -113,13 +113,15 @@
           :mode="activeTab"
           :start-date="startDate"
           :end-date="endDate"
-          :exporting="exporting"
+          :active-export-count="activeExportCount"
           :model-options="modelNameOptions"
           @change="applyFilters"
           @refresh="refreshData"
           @reset="resetFilters"
           @cleanup="openCleanupDialog"
-          @export="exportToExcel"
+          @export="openExportDialog"
+          :exporting="exporting"
+          @export-excel="exportToExcel"
         >
           <template #after-reset>
             <IpGeoBatchToolbar
@@ -143,7 +145,8 @@
                 <div
                   v-if="showColumnDropdown"
                   :inert="!showColumnDropdown || undefined"
-                  class="dropdown right-0 top-full z-50 mt-1 max-h-80 w-48 overflow-y-auto"
+                  class="dropdown top-full z-50 mt-1 max-h-80 overflow-y-auto"
+                  :style="columnPanelStyle"
                 >
                   <button
                     v-for="col in currentToggleableColumns"
@@ -183,6 +186,7 @@
           :columns="visibleColumns"
           compact-user-column
           :show-ip-geo-toolbar="false"
+          :show-protocol-conversion="true"
           :server-side-sort="true"
           :default-sort-key="'created_at'"
           :default-sort-order="'desc'"
@@ -253,11 +257,24 @@
     :estimated-time="exportProgress.estimatedTime"
     @cancel="cancelExport"
   />
+  <UsageExportDialog
+    :show="showExportDialog"
+    mode="admin"
+    :start-date="startDate"
+    :end-date="endDate"
+    :filters="filters"
+    :filter-labels="exportFilterLabels"
+    @close="showExportDialog = false"
+    @tasks-changed="handleDialogTasksChanged"
+    @active-ids-changed="handleDialogActiveIdsChanged"
+  />
   <UsageCleanupDialog
     :show="cleanupDialogVisible"
     :filters="filters"
     :start-date="startDate"
     :end-date="endDate"
+    :filter-labels="cleanupFilterLabels"
+    :model-options="modelNameOptions"
     @close="cleanupDialogVisible = false"
   />
   <!-- Balance history modal triggered from usage table user click -->
@@ -274,22 +291,26 @@
 
 <script setup lang="ts">
 import { formatRequestTimingForExport } from '@/utils/requestTiming'
+import { adminUsageAPI } from '@/api/admin/usage'
+import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
+import UsageExportProgress from '@/components/admin/usage/UsageExportProgress.vue'
+
 import MotionTransition from '@/components/common/MotionTransition.vue'
 import { vContentReveal } from '@/directives/contentReveal'
 
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { saveAs } from 'file-saver'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
-import { adminUsageAPI } from '@/api/admin/usage'
+import { useAnchoredPanel } from '@/composables/useAnchoredPanel'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { getConfiguredTablePageSizeOptions } from '@/utils/tablePreferences'
 import { formatReasoningEffort } from '@/utils/format'
 import { resolveUsageRequestType, requestTypeToLegacyStream } from '@/utils/usageRequestType'
 import { calculateUsageTps } from '@/utils/usageTps'
 import { createUsagePageCursor, usagePageCursor } from '@/utils/usagePageCursor'
+import { useUsageExportIndicator } from '@/composables/useUsageExportIndicator'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import Select from '@/components/common/Select.vue'
@@ -298,13 +319,13 @@ import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
 import PerformanceMetricsCard from '@/components/admin/usage/PerformanceMetricsCard.vue'
 import UsageFilters from '@/components/admin/usage/UsageFilters.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'
-import UsageExportProgress from '@/components/admin/usage/UsageExportProgress.vue'
+import UsageExportDialog from '@/components/usage/UsageExportDialog.vue'
 import IpGeoBatchToolbar from '@/components/common/IpGeoBatchToolbar.vue'
 import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
 import UsageCleanupDialog from '@/components/admin/usage/UsageCleanupDialog.vue'
 import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
-import OpsErrorLogTable from '@/views/admin/ops/components/OpsErrorLogTable.vue'
-import OpsErrorDetailModal from '@/views/admin/ops/components/OpsErrorDetailModal.vue'
+import OpsErrorLogTable from '@/components/ops/OpsErrorLogTable.vue'
+import OpsErrorDetailModal from '@/components/ops/OpsErrorDetailModal.vue'
 import { listErrorLogs } from '@/api/admin/ops'
 import type { OpsErrorLog } from '@/api/admin/ops'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
@@ -312,7 +333,6 @@ import GroupDistributionChart from '@/components/charts/GroupDistributionChart.v
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
 import Icon from '@/components/icons/Icon.vue'
-import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import type {
   AdminUsageLog,
   TrendDataPoint,
@@ -323,11 +343,12 @@ import type {
 import type { AdminUser } from '@/api/admin/users.types'
 import type { AdminUsageStatsResponse, AdminUsageQueryParams } from '@/api/admin/usage'
 import type { DashboardStats } from '@/api/admin/dashboard.types'
+import type { UsageExportFilterLabel } from '@/types/ui'
 
 // UsageView.vue loads administrator usage records, summaries, distributions, and error
 // views under shared filters. Request-ID list and summary queries omit date predicates,
-// while chart visibility follows that search mode. The administrator export owns provider
-// fields and serializes every requested page into a workbook.
+// while chart visibility follows that search mode. Exporting opens UsageExportDialog with
+// inherited date bounds and filter chips to manage background CSV tasks.
 //
 // Lists use cancellation ownership; model, summary, chart, and raw endpoint loaders also
 // use sequence checks where their responses can overlap. Raw endpoint caches and
@@ -342,7 +363,7 @@ import type { DashboardStats } from '@/api/admin/dashboard.types'
 // Translation and application notifications provide labels and request feedback for usage
 // records, filters, and export actions.
 const { t } = useI18n()
-// Export headers identify account charges and standard costs with their respective units.
+// Exported charges and standard costs use the site's configured display units.
 const { balanceUnitName, usdUnitName } = useBalanceDisplay()
 const appStore = useAppStore()
 // DistributionMetric selects token count or actual charge for distribution charts.
@@ -358,6 +379,8 @@ const route = useRoute()
 // Usage display state stores the current summary and page separately from trend and
 // distribution responses used by charts.
 const usageStats = ref<AdminUsageStatsResponse | null>(null)
+// The summary scope identifies the filters that own the displayed numeric totals.
+let usageStatsScope = ''
 const usageLogs = ref<AdminUsageLog[]>([])
 // performanceStats retains recent-minute rates across refreshes of identical filters.
 // A changed selection clears these rates until its response returns. Selected dates
@@ -366,7 +389,16 @@ const performanceStats = ref<Pick<DashboardStats, 'rpm' | 'tpm'> | null>(null)
 // Loading flags distinguish the records table, chart requests, and export operation so each
 // section can render its own progress.
 const loading = ref(false)
+// Workbook state belongs to this page and is canceled when the page leaves.
 const exporting = ref(false)
+let exportAbortController: AbortController | null = null
+// cancelExport aborts the active workbook fetch and lets its finally block release progress.
+const cancelExport = () => exportAbortController?.abort()
+const showExportDialog = ref(false)
+const exportFilterLabels = ref<UsageExportFilterLabel[]>([])
+const cleanupFilterLabels = ref<UsageExportFilterLabel[]>([])
+const { activeExportCount, handleDialogTasksChanged, handleDialogActiveIdsChanged } =
+  useUsageExportIndicator('admin', showExportDialog)
 const trendData = ref<TrendDataPoint[]>([])
 const requestedModelStats = ref<ModelStat[]>([])
 const upstreamModelStats = ref<ModelStat[]>([])
@@ -398,7 +430,7 @@ const upstreamEndpointStats = ref<EndpointStat[]>([])
 const endpointPathStats = ref<EndpointStat[]>([])
 // Endpoint loading state separates the summary's inbound request from raw-source requests
 // so changing source selects the correct indicator.
-const inboundEndpointLoading = ref(false)
+const inboundEndpointLoading = ref(true)
 const rawEndpointLoading = ref(false)
 const endpointStatsLoading = computed(() =>
   endpointDistributionSource.value === 'inbound'
@@ -408,14 +440,13 @@ const endpointStatsLoading = computed(() =>
 // loadedRawEndpoints marks reusable upstream and path results; summary reloads clear both
 // flags before fetching the active raw source.
 const loadedRawEndpoints = reactive({ upstream: false, path: false })
-// Endpoint request ownership combines a sequence with a controller, while export and
-// summary controllers own their separate requests.
+// Endpoint request ownership combines a sequence with a controller, while list and summary
+// controllers own their separate requests.
 let endpointReqSeq = 0
 let endpointAbortController: AbortController | null = null
 // abortController owns the latest usage-list request; sequence counters independently
 // identify current statistics and chart requests.
 let abortController: AbortController | null = null
-let exportAbortController: AbortController | null = null
 // Chart and summary sequences reject superseded responses independently; modelStatsReqSeq
 // governs the selected model-source request.
 let chartReqSeq = 0
@@ -447,6 +478,7 @@ const balanceHistoryUser = ref<AdminUser | null>(null)
 // separately to the ranking component.
 const breakdownFilters = computed(() => {
   const f: Record<string, any> = {}
+  f.request_source = filters.value.request_source || 'all'
   if (filters.value.user_id) f.user_id = filters.value.user_id
   if (filters.value.api_key_id) f.api_key_id = filters.value.api_key_id
   if (filters.value.provider_id) f.provider_id = filters.value.provider_id
@@ -480,12 +512,12 @@ const handleUserClick = async (userId: number) => {
   }
 }
 
-// handleRankingSelectUser applies a ranking identity to the page filter and search label.
+// handleRankingSelectUser applies a ranking identity to the page filter and user label.
 // It switches back to usage records and applies the new selection across the page's
 // dependent queries.
 const handleRankingSelectUser = (userId: number, email: string) => {
   filters.value = { ...filters.value, user_id: userId }
-  usageFiltersRef.value?.setUserKeyword?.(email || '')
+  usageFiltersRef.value?.setUserLabel?.(email || '')
   activeTab.value = 'usage'
   applyFilters()
 }
@@ -532,6 +564,8 @@ const endDate = ref(defaultRange.end)
 // requestDateParams removes date bounds for request-ID searches across all retained records.
 const requestDateParams = () =>
   filters.value.request_id ? { start_date: undefined, end_date: undefined } : {}
+// filters owns the mutable usage query selection; page changes combine these values with
+// sorting and paging, while background exports inherit active predicates.
 const filters = ref<AdminUsageQueryParams>({
   user_id: undefined,
   model: undefined,
@@ -543,8 +577,7 @@ const filters = ref<AdminUsageQueryParams>({
   end_date: endDate.value,
 })
 const pagination = reactive({ page: 1, page_size: getPersistedPageSize(), total: 0 })
-// sortState holds the server sort column and direction used consistently by displayed pages
-// and exports.
+// sortState holds the server sort column and direction used by displayed usage pages.
 const sortState = reactive({
   sort_by: 'created_at',
   sort_order: 'desc' as 'asc' | 'desc',
@@ -601,32 +634,32 @@ const applyRouteQueryFilters = () => {
 // missing user identifier skips retrieval, and a current failed lookup displays the numeric
 // identifier.
 //
-// Before requesting, it captures both user identity and the filter component's search
-// revision. Success and failure compare both values before assigning a label. Typing or
-// changing selection during the request therefore keeps the newer label, even when the
-// selected numeric user remains unchanged.
+// Before requesting, it captures both user identity and the filter component's label
+// revision. Success and failure compare both values before assigning a label. Selecting a
+// user during the request therefore keeps the newer label, even when the selected numeric
+// user remains unchanged.
 const loadRouteUserFilterLabel = async () => {
-  // Capture the user and search revision together so successful label
-  // hydration cannot overwrite a newer selection or typed search.
+  // Capture the user and label revision together so successful label
+  // hydration cannot overwrite a newer selection.
   const requestedUserId = filters.value.user_id
   if (!requestedUserId) return
-  const userSearchRevision = usageFiltersRef.value?.getUserSearchRevision?.()
+  const userLabelRevision = usageFiltersRef.value?.getUserLabelRevision?.()
 
-  // routeUserFilterIsCurrent compares user identity and search revision with the captured
+  // routeUserFilterIsCurrent compares user identity and label revision with the captured
   // route lookup.
   const routeUserFilterIsCurrent = () =>
     filters.value.user_id === requestedUserId &&
-    usageFiltersRef.value?.getUserSearchRevision?.() === userSearchRevision
+    usageFiltersRef.value?.getUserLabelRevision?.() === userLabelRevision
 
   try {
     const user = await adminAPI.users.getById(requestedUserId, true)
     if (!routeUserFilterIsCurrent()) return
-    usageFiltersRef.value?.setUserKeyword?.(user.email || String(requestedUserId))
+    usageFiltersRef.value?.setUserLabel?.(user.email || String(requestedUserId))
   } catch {
-    // Use numeric identity only if both the filter and search revision still match; newer
-    // typed labels survive a failed hydration.
+    // Use numeric identity only if both the filter and label revision still match; newer
+    // selected labels survive a failed hydration.
     if (!routeUserFilterIsCurrent()) return
-    usageFiltersRef.value?.setUserKeyword?.(String(requestedUserId))
+    usageFiltersRef.value?.setUserLabel?.(String(requestedUserId))
   }
 }
 
@@ -768,9 +801,8 @@ const loadEndpointStats = async (source: EndpointSource, force = false) => {
 //
 // The active raw endpoint starts independently, allowing summary cards and that chart to
 // finish separately. Only the current summary sequence can replace totals, clear inbound
-// results on error, or release its loading state. The same response publishes recent
-// rates with matching non-date filters and a separate sixty-second window. A failed current summary
-// keeps earlier rates for an unchanged selection; filter changes clear rates before loading.
+// results on error, or release its loading state. A failed refresh can retain totals
+// from the same filter scope; a changed scope waits for its own summary.
 const loadStats = async (force = false) => {
   // Cancel the prior summary before invalidating raw-source caches so the replacement
   // summary and selected raw chart use the refreshed filter state.
@@ -778,6 +810,8 @@ const loadStats = async (force = false) => {
   const controller = new AbortController()
   statsAbortController = controller
   const seq = ++statsReqSeq
+  const scope = JSON.stringify(statsParams('inbound', false))
+  if (scope !== usageStatsScope) usageStats.value = null
   loadedRawEndpoints.upstream = false
   loadedRawEndpoints.path = false
   upstreamEndpointStats.value = []
@@ -789,6 +823,7 @@ const loadStats = async (force = false) => {
       signal: controller.signal,
     })
     if (seq !== statsReqSeq) return
+    usageStatsScope = scope
     usageStats.value = response
     performanceStats.value =
       response.average_rpm == null || response.average_tpm == null
@@ -796,8 +831,8 @@ const loadStats = async (force = false) => {
         : { rpm: response.average_rpm, tpm: response.average_tpm }
     inboundEndpointStats.value = response.endpoints || []
   } catch (error) {
-    // Only the current summary failure clears inbound counts; previously displayed summary
-    // totals remain until another successful summary response arrives.
+    // A superseded request cannot clear inbound counts for a newer set of filters;
+    // a matching summary stays visible because its numeric totals still describe those filters.
     if (seq !== statsReqSeq) return
     console.error('Failed to load usage statistics:', error)
     inboundEndpointStats.value = []
@@ -848,6 +883,7 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
       group_id: filters.value.group_id,
       team_id: filters.value.team_id,
       request_type: requestType,
+      request_source: filters.value.request_source || 'all',
       stream: legacyStream === null ? undefined : legacyStream,
       billing_type: filters.value.billing_type,
       native_compaction_v2: filters.value.native_compaction_v2,
@@ -913,6 +949,7 @@ const loadChartData = async () => {
       group_id: filters.value.group_id,
       team_id: filters.value.team_id,
       request_type: requestType,
+      request_source: filters.value.request_source || 'all',
       stream: legacyStream === null ? undefined : legacyStream,
       billing_type: filters.value.billing_type,
       native_compaction_v2: filters.value.native_compaction_v2,
@@ -1007,12 +1044,16 @@ const handleSort = (key: string, order: 'asc' | 'desc') => {
 const handleIpGeoBatchFailed = () => {
   appStore.showError(t('usage.ipGeo.batchFailed'))
 }
-// cancelExport requests cancellation through the current workbook export controller.
-// With no controller it has no effect; the export flow owns request settlement,
-// progress cleanup, and releasing its controller.
-const cancelExport = () => exportAbortController?.abort()
-// openCleanupDialog opens the cleanup task editor with the current page filters.
+// openExportDialog snapshots resolved filter labels from UsageFilters and opens the
+// background CSV export dialog.
+const openExportDialog = () => {
+  exportFilterLabels.value = usageFiltersRef.value?.getFilterSummaryLabels?.() ?? []
+  showExportDialog.value = true
+}
+// openCleanupDialog snapshots resolved filter labels from UsageFilters and opens the
+// cleanup task editor with the current page filters.
 const openCleanupDialog = () => {
+  cleanupFilterLabels.value = usageFiltersRef.value?.getFilterSummaryLabels?.() ?? []
   cleanupDialogVisible.value = true
 }
 // getRequestTypeLabel translates the canonical usage request mode after legacy resolution.
@@ -1051,6 +1092,7 @@ const exportToExcel = async () => {
     const selection = buildUsageListParams(1, 100, true)
     let cursor: string | undefined
     const XLSX = await import('xlsx')
+    const { saveAs } = await import('file-saver')
     const headers = [
       t('usage.time'),
       t('admin.usage.user'),
@@ -1122,17 +1164,15 @@ const exportToExcel = async () => {
         log.output_tokens,
         log.cache_read_tokens,
         log.cache_creation_tokens,
-        log.input_cost?.toFixed(6) || '0.000000',
-        log.output_cost?.toFixed(6) || '0.000000',
-        log.cache_read_cost?.toFixed(6) || '0.000000',
-        log.cache_creation_cost?.toFixed(6) || '0.000000',
-        log.rate_multiplier?.toPrecision(4) || '1.00',
-        (log.provider_rate_multiplier ?? 1).toPrecision(4),
-        log.total_cost?.toFixed(6) || '0.000000',
-        log.actual_cost?.toFixed(6) || '0.000000',
-        ((log.provider_stats_cost ?? log.total_cost) * (log.provider_rate_multiplier ?? 1)).toFixed(
-          6,
-        ),
+        log.input_cost ?? 0,
+        log.output_cost ?? 0,
+        log.cache_read_cost ?? 0,
+        log.cache_creation_cost ?? 0,
+        log.rate_multiplier ?? 1,
+        log.provider_rate_multiplier ?? 1,
+        log.total_cost ?? 0,
+        log.actual_cost ?? 0,
+        (log.provider_stats_cost ?? log.total_cost) * (log.provider_rate_multiplier ?? 1),
         log.ttft_ms ?? '',
         log.ttft_mode === 'first_event'
           ? t('usage.latencyFirstEvent')
@@ -1154,6 +1194,14 @@ const exportToExcel = async () => {
         for (let index = 0; index < rows.length; index++) {
           const cell = ws[XLSX.utils.encode_cell({ r: exportedCount + index + 1, c: tpsColumn })]
           if (cell?.t === 'n') cell.z = '0.0'
+          // Monetary amounts and multipliers remain numbers so spreadsheet sums
+          // work, while number formats keep the requested visible precision.
+          for (const column of [18, 19, 20, 21, 22, 23, 24, 25, 26]) {
+            const numericCell =
+              ws[XLSX.utils.encode_cell({ r: exportedCount + index + 1, c: column })]
+            if (numericCell?.t === 'n')
+              numericCell.z = column === 22 || column === 23 ? '0.0000' : '0.000000'
+          }
         }
       }
       exportedCount += rows.length
@@ -1172,15 +1220,16 @@ const exportToExcel = async () => {
         new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], {
           type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         }),
-        `usage_${filters.value.start_date}_to_${filters.value.end_date}.xlsx`,
+        `usage_${selection.start_date}_to_${selection.end_date}.xlsx`,
       )
       appStore.showSuccess(t('usage.exportSuccess'))
     }
   } catch (error) {
     // An export rejection reports failure and skips workbook saving; controller-owned
     // cleanup still releases the progress dialog for subsequent attempts.
+    if (c.signal.aborted) return
     console.error('Failed to export:', error)
-    appStore.showError('Export Failed')
+    appStore.showError(t('usage.exportFailed'))
   } finally {
     if (exportAbortController === c) {
       exportAbortController = null
@@ -1279,6 +1328,7 @@ const errAllColumns = computed(() => [
   { key: 'type', label: t('admin.ops.errorLog.type') },
   { key: 'category', label: t('usage.errors.category') },
   { key: 'status', label: t('admin.ops.errorLog.status') },
+  { key: 'upstream_status', label: t('admin.ops.errorLog.upstreamStatus') },
   { key: 'message', label: t('admin.ops.errorLog.message') },
   { key: 'created_at', label: t('admin.ops.errorLog.time') },
   { key: 'user_agent', label: t('usage.userAgent') },
@@ -1456,6 +1506,10 @@ const loadAdminErrors = async () => {
       category: filters.value.error_category || undefined,
       status_codes:
         filters.value.status_code != null ? String(filters.value.status_code) : undefined,
+      upstream_status_codes:
+        filters.value.upstream_status_code != null
+          ? String(filters.value.upstream_status_code)
+          : undefined,
       sort_by: errSortBy.value,
       sort_order: errSortOrder.value,
     })
@@ -1495,10 +1549,13 @@ const openError = (id: number) => {
   showErrorModal.value = true
 }
 
-// Column menu state owns the dropdown visibility and container used to recognize clicks
-// outside its controls.
+// Column menu state owns the dropdown visibility, container for outside-click dismissal,
+// and viewport-clamped horizontal style.
 const showColumnDropdown = ref(false)
 const columnDropdownRef = ref<HTMLElement | null>(null)
+const { panelStyle: columnPanelStyle } = useAnchoredPanel(columnDropdownRef, showColumnDropdown, {
+  widthRem: 12,
+})
 
 // handleColumnClickOutside closes the column menu when a document click lands outside its
 // container. A missing container leaves visibility untouched, allowing the handler to run

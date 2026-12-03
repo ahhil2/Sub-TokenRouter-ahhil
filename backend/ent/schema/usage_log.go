@@ -41,18 +41,22 @@ func (UsageLog) Fields() []ent.Field {
 		field.Int("image_frame_count").Default(0),
 		// Explicit cached image input; absent upstream subdivision remains zero.
 		field.Int("image_cache_read_tokens").Default(0),
+		// Recorded customer or internal execution source.
+		field.String("request_source").MaxLen(32).Default("user"),
+		// Internal execution attribution and measurement completeness.
+		field.JSON("system_usage", map[string]any{}).Optional(),
 		// user_id, billing_user_id, team_id, and api_key_id separate the acting
 		// user, recorded payer, optional team scope, and credential. Historical
 		// payer writes are supported by migration 221, while current repositories
 		// write their resolved payer snapshot.
 		// Acting request user.
-		field.Int64("user_id"),
+		field.Int64("user_id").Optional().Nillable(),
 		// Recorded request payer.
-		field.Int64("billing_user_id").Optional(),
+		field.Int64("billing_user_id").Optional().Nillable(),
 		// Optional request team scope.
 		field.Int64("team_id").Optional().Nillable(),
 		// Authenticated request key.
-		field.Int64("api_key_id"),
+		field.Int64("api_key_id").Optional().Nillable(),
 		// Selected execution provider.
 		field.Int64("provider_id"),
 		// platform snapshots the execution platform so later provider changes
@@ -133,6 +137,18 @@ func (UsageLog) Fields() []ent.Field {
 		// One-hour cache-creation token count.
 		field.Int("cache_creation_1h_tokens").
 			Default(0),
+		// Reported thirty-minute writes, or NULL when the split is unavailable.
+		field.Int("cache_creation_30m_tokens").Optional().Nillable(),
+		// Reported twelve-hour writes, or NULL when the split is unavailable.
+		field.Int("cache_creation_12h_tokens").Optional().Nillable(),
+		// Administrator diagnostics for inconsistent upstream cache-write details; null on normal rows.
+		field.JSON("cache_write_anomaly", map[string]any{}).
+			Optional().
+			SchemaType(map[string]string{dialect.Postgres: "jsonb"}),
+		// Administrator protocol conversion diagnostics; null on lossless native passthrough rows.
+		field.JSON("protocol_conversion", map[string]any{}).
+			Optional().
+			SchemaType(map[string]string{dialect.Postgres: "jsonb"}),
 
 		// USD input-token cost.
 		field.Float("input_cost").
@@ -151,9 +167,8 @@ func (UsageLog) Fields() []ent.Field {
 			Default(0).
 			SchemaType(map[string]string{dialect.Postgres: "decimal(20,10)"}),
 		// total_cost retains the pricing cost before funding multipliers, while
-		// actual_cost records the user-side amount. Free-OpenAI-Fast policy can
-		// reprice user funding at Standard while retaining the upstream Fast
-		// base for provider statistics.
+		// actual_cost records the user-side amount after funding allocation.
+		// Both use the effective service tier recorded for this request.
 		// USD pricing-base total.
 		field.Float("total_cost").
 			Default(0).
@@ -292,12 +307,10 @@ func (UsageLog) Edges() []ent.Edge {
 		edge.From("user", User.Type).
 			Ref("usage_logs").
 			Field("user_id").
-			Required().
 			Unique(),
 		edge.From("api_key", APIKey.Type).
 			Ref("usage_logs").
 			Field("api_key_id").
-			Required().
 			Unique(),
 		edge.From("provider", Provider.Type).
 			Ref("usage_logs").

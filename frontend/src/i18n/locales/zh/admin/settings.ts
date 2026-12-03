@@ -187,6 +187,21 @@ export default {
         hint: '例如 0 天 6 小时或 30 天 0 小时。设为 0 天 0 小时关闭限制；注册失败不占用间隔。',
         invalid: '注册间隔需填写整数：天数为 0 至 3650，小时为 0 至 23。',
       },
+      bstats: {
+        title: 'bStats',
+        description:
+          '将基础运行信息发送至 bStats，帮助了解 TokenRouter 的安装与版本分布，为后续改进提供参考。默认开启，可随时关闭。',
+        enabled: '启用 bStats',
+        dataHint:
+          '上报随机实例标识、操作系统及版本、架构、CPU 核数，以及 TokenRouter 和 Go 版本。bStats 根据上报连接推导国家分布，不上报账户、API Key、提示词、请求、用量或支付数据。',
+        viewStatistics: '查看公开统计',
+        logErrors: '记录上报错误',
+        logErrorsHint: '将上报失败信息写入服务端日志，默认关闭。',
+        logSentData: '记录上报内容',
+        logSentDataHint: '将上报 JSON 写入服务端日志，其中包含持久保存的实例 UUID，默认关闭。',
+        logResponse: '记录 bStats 响应',
+        logResponseHint: '将 bStats 成功响应的内容写入服务端日志，默认关闭。',
+      },
       team: {
         title: '团队功能',
         description: '控制用户团队页和管理员团队管理页是否开放。',
@@ -293,11 +308,12 @@ export default {
       passwordResetHint: '允许用户通过邮箱重置密码',
       frontendUrl: '前端地址',
       frontendUrlPlaceholder: 'https://example.com',
-      frontendUrlHint: '用于生成密码重置、团队邀请等邮件中的外部链接，例如 https://example.com',
+      frontendUrlHint:
+        '用于邮件链接和 MCP OAuth 接入，例如 https://example.com。修改站点地址后，已连接的 MCP 应用需要重新连接。',
       totp: '双因素认证 (2FA)',
       totpHint: '允许用户使用 Google Authenticator 等应用进行二次验证',
       totpKeyNotConfigured:
-        '请先在环境变量中配置 TOTP_ENCRYPTION_KEY。使用命令 openssl rand -hex 32 生成密钥。',
+        '请先在 config.yaml 中配置 security.secret_encryption_key。使用命令 openssl rand -hex 32 生成密钥。',
     },
     security: {
       stepUp: '敏感操作二次验证 (step-up 2FA)',
@@ -406,7 +422,7 @@ export default {
       description: '控制 API Key 白/黑名单、操作审计日志与会话 IP/UA 绑定使用哪个客户端 IP 判断',
       trustForwardedIp: '信任反代传递的客户端 IP',
       trustForwardedIpHint:
-        '为保证升级兼容默认开启。开启后 CF-Connecting-IP、X-Real-IP 或 X-Forwarded-For 会直接接管客户端 IP 解析并覆盖 server.trusted_proxies；关闭后严格使用 server.trusted_proxies 配置的 Gin 可信代理链。仅在源站无法被直接访问时开启接管模式。切换会改变现有会话的 IP 指纹。',
+        '为保证升级兼容默认开启。开启后 CF-Connecting-IP、X-Real-IP 或 X-Forwarded-For 会直接接管客户端 IP 解析并覆盖 server.client_ip.trusted_proxies；关闭后严格使用 server.client_ip.trusted_proxies 配置的 Gin 可信代理链。仅在源站无法被直接访问时开启接管模式。切换会改变现有会话的 IP 指纹。',
       forwardedClientIpHeaders: '自定义客户端 IP 请求头',
       forwardedClientIpHeadersHint: '添加 CDN 或反代请求头名称，解析时优先于内置请求头。',
       forwardedClientIpHeadersPlaceholder: 'X-Client-IP',
@@ -693,7 +709,7 @@ export default {
       ttftModeFirstEvent: '首包（首个上游事件）',
       ttftModeFirstOutput: '首字（首个有效内容）',
       ttftModeHint:
-        '适用于所有文本流平台和协议，从本次上游请求发起计时。设置影响新请求，TPS 始终按有效内容区间计算。',
+        '适用于所有文本流平台和协议，从本次上游请求发起计时。设置影响新请求。TPS 不受此设置影响，按本次上游调用开始至最后有效内容的时间计算平均输出速度。',
       fingerprintUnification: '指纹统一化',
       fingerprintUnificationHint:
         '统一共享同一 OAuth 提供商的用户的 X-Stainless-* 请求头。关闭后透传客户端原始请求头。',
@@ -721,9 +737,9 @@ export default {
       clientDatelineNormalizationHint:
         '默认开启。将 Anthropic OAuth/Setup Token 请求体中 "Today\'s date is …" 语句里的撇号与日期分隔符还原为 ASCII 撇号 + 短横线 (2026-07-01) 的规范形态，抹除某些客户端在检测到非官方 base URL 时注入的隐写指纹位。仅作用于 system prompt 与 <system-reminder> 块内，API Key 提供商不受影响。',
       antigravityUserAgentVersion: 'Antigravity UA 版本',
-      antigravityUserAgentVersionPlaceholder: '1.23.2',
+      antigravityUserAgentVersionPlaceholder: '2.33.0',
       antigravityUserAgentVersionHint:
-        '留空时使用 ANTIGRAVITY_USER_AGENT_VERSION 或内置默认值 1.23.2；填写后后台设置优先。',
+        '留空时使用 ANTIGRAVITY_USER_AGENT_VERSION 或内置默认值 2.33.0；填写后后台设置优先。',
       openaiCodexUserAgent: 'OpenAI Codex UA',
       openaiCodexUserAgentPlaceholder:
         'codex-tui/0.144.1 (Ubuntu 22.4.0; x86_64) xterm-256color (codex-tui; 0.144.1)',
@@ -790,6 +806,14 @@ export default {
       testNoResults: '无搜索结果',
     },
     site: {
+      socialSharing: '社交分享',
+      socialSharingHint: '配置 Twitter Card 和 Open Graph 链接预览的标题、简介和封面。',
+      shareTitleHint: '留空使用首页标题；首页标题为空时使用站点名称。',
+      shareDescriptionHint: '留空使用站点副标题。',
+      shareCover: '分享封面',
+      shareCoverHint:
+        '支持 PNG、JPEG、WebP，最大 2 MiB、4096 × 4096 像素。建议尺寸 1200 × 630。保存设置后生效，社交平台可能仍缓存旧预览。',
+
       title: '站点设置',
       description: '自定义站点品牌',
       backendMode: 'Backend 模式',
@@ -817,7 +841,7 @@ export default {
       siteSubtitleEnPlaceholder:
         'No need to manage multiple subscriptions. Access Claude, GPT, Gemini and more with a single API key',
       apiBaseUrl: 'API 端点地址',
-      apiBaseUrlHint: '用于"使用密钥"、"导入到 CC Switch"和回调地址建议，留空则使用当前站点地址',
+      apiBaseUrlHint: '用于"使用密钥"和"导入到 CC Switch"，留空则使用当前站点地址',
       apiBaseUrlPlaceholder: 'https://api.example.com',
       tablePreferencesTitle: '通用表格设置',
       tablePreferencesDescription: '设置后台与用户侧表格组件的默认分页行为',
@@ -845,9 +869,9 @@ export default {
         descriptionPlaceholder: '如：支持 OpenAI 格式请求',
         add: '添加端点',
       },
-      contactInfo: '客服联系方式',
+      contactInfo: '联系方式',
       contactInfoPlaceholder: '例如：QQ: 123456789',
-      contactInfoHint: '填写客服联系方式，将展示在个人资料、顶部用户菜单等位置',
+      contactInfoHint: '填写联系方式，将展示在顶栏的“联系我们”菜单和用户仪表盘中',
       docUrl: '文档链接',
       docUrlHint: '文档网站的链接。留空则隐藏文档链接。',
       docUrlPlaceholder: 'https://docs.example.com',
@@ -1143,6 +1167,8 @@ export default {
       enterRecipientHint: '请输入收件人邮箱地址',
     },
     emailTemplates: {
+      listUnavailable: '无法加载邮件模板列表。',
+      templateUnavailable: '无法加载此邮件模板。',
       title: '邮件模板',
       description: '按事件和语言自定义通知邮件主题与 HTML 内容。',
       event: '事件',
@@ -1528,6 +1554,13 @@ export default {
       sourceLabel: '支付来源',
       sourceHint: '启用后必须明确选择一个来源；未配置状态不会对外展示该支付方式。',
       sourceRequiredError: '{title} 已启用，请先选择支付来源。',
+      sources: {
+        unconfigured: '未配置',
+        officialAlipay: '支付宝官方',
+        easypayAlipay: '易支付支付宝',
+        officialWxpay: '微信官方',
+        easypayWxpay: '易支付微信',
+      },
     },
     openaiQuotaAutoPause: {
       title: 'OpenAI 提供商配额自动暂停',

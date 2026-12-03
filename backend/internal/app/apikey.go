@@ -26,16 +26,16 @@ import (
 // readers and cache settings before lifecycle startup creates authentication
 // caches and subscriptions used by gateway requests.
 
-// provideKeyStore binds bulk usage queries to the API key transaction store.
+// provideKeyStore binds bulk and SQL-paged usage queries to the API key
+// transaction store.
 func provideKeyStore(client *dbent.Client, db *sql.DB, settings *preaggregation.PreAggregationSettingsService) *keypostgres.KeyStore {
-	return keypostgres.NewKeyStore(client, db, func(ctx context.Context, ids []int64) (map[int64]float64, error) {
+	store := keypostgres.NewKeyStore(client, db, func(ctx context.Context, ids []int64) (map[int64]float64, error) {
 		return usagepostgres.ReadAPIKeyUsageTotals(ctx, db, settings, ids)
 	})
-}
-
-// provideKeyRepository exposes the shared key store through the key repository interface.
-func provideKeyRepository(keys *keypostgres.KeyStore) apikey.APIKeyRepository {
-	return keys
+	store.SetUsagePageReader(func(ctx context.Context, candidateIDs []int64, ascending bool, limit, offset int) ([]int64, error) {
+		return usagepostgres.PageAPIKeyIDsByUsage(ctx, db, settings, candidateIDs, ascending, limit, offset)
+	})
+	return store
 }
 
 // provideKeys constructs the key service with process cache settings and the
@@ -58,18 +58,18 @@ func provideKeys(
 		Now:      time.Now,
 		Calendar: calendar,
 		APIKeyAuth: apikey.APIKeyAuthCacheConfig{
-			L1Size:             cfg.APIKeyAuth.L1Size,
-			L1TTLSeconds:       cfg.APIKeyAuth.L1TTLSeconds,
-			L2TTLSeconds:       cfg.APIKeyAuth.L2TTLSeconds,
-			NegativeTTLSeconds: cfg.APIKeyAuth.NegativeTTLSeconds,
-			JitterPercent:      cfg.APIKeyAuth.JitterPercent,
-			Singleflight:       cfg.APIKeyAuth.Singleflight,
-			LookupConcurrency:  cfg.APIKeyAuth.LookupConcurrency,
-			InvalidAbuse:       apikey.InvalidAuthAbuseConfig(cfg.APIKeyAuth.InvalidAbuse),
+			L1Size:             cfg.APIKey.AuthCache.L1Size,
+			L1TTLSeconds:       cfg.APIKey.AuthCache.L1TTLSeconds,
+			L2TTLSeconds:       cfg.APIKey.AuthCache.L2TTLSeconds,
+			NegativeTTLSeconds: cfg.APIKey.AuthCache.NegativeTTLSeconds,
+			JitterPercent:      cfg.APIKey.AuthCache.JitterPercent,
+			Singleflight:       cfg.APIKey.AuthCache.Singleflight,
+			LookupConcurrency:  cfg.APIKey.LookupConcurrency,
+			InvalidAbuse:       apikey.InvalidAuthAbuseConfig(cfg.APIKey.InvalidKeyAbuse),
 		},
 		GroupFastPolicy: keyGroupFastPolicy,
 	}
-	options.Default.APIKeyPrefix = cfg.Default.APIKeyPrefix
+	options.Default.APIKeyPrefix = cfg.APIKey.Prefix
 	options.Team.Enabled = cfg.Team.Enabled
 	core := apikey.NewAPIKeyService(keys, users, keyGroups{Repository: groups}, subs, rates, cache, options)
 	core.SetRateLimitCacheInvalidator(billingCache)

@@ -22,11 +22,10 @@ import (
 // providers and presents protocol errors.
 // HTTP Responses continuation needs both provider affinity and downstream
 // ownership for a response identifier. Binding records those two observations
-// independently, and a storage failure is logged while response delivery
-// continues. Binding uses a detached context with a short shared deadline so
-// disconnected clients can still continue completed responses on another
-// instance. The current effective API-key group scopes both bindings after
-// any group switch; server abort signals still stop the storage work.
+// independently within a shared cleanup deadline. Client disconnects leave
+// storage writes running, while server shutdown cancels them. Storage failures
+// are logged while response delivery continues; the effective API-key group
+// scopes both bindings after a group switch.
 //
 // An invalid nonstreaming upstream result normally becomes JSON with filtered
 // headers. A waiting heartbeat can already have committed HTTP 200, so
@@ -89,12 +88,12 @@ func (p *OpenAIResponseOutput) BindResponseProvider(ctx context.Context, c *gin.
 // configuration after the reader has rejected the upstream representation.
 // Empty messages use the standard invalid-response explanation.
 //
-// The output format depends on prior heartbeat commitment. Stopping a
-// committed Responses stream permits a response.failed terminal event under its
-// existing HTTP status; otherwise filtered upstream headers precede a JSON 502
-// envelope. The returned error retains the same diagnostic message for
-// execution logging. Terminal response marking tells outer error handling that
-// this dedicated rejection has already been presented to the client.
+// The output format depends on prior Compact or downstream SSE heartbeat
+// commitment. Stopping a committed Compact stream emits a response.failed event
+// under its existing HTTP status, and another committed SSE stream uses
+// StreamError without mutating headers; otherwise filtered upstream headers
+// precede a JSON 502 envelope. The returned error retains the same diagnostic
+// message for execution logging.
 func (p *OpenAIResponseOutput) ProtocolError(resp *http.Response, c *gin.Context, message string) error {
 	message = logredact.SanitizeUpstreamQueries(strings.TrimSpace(message))
 	if message == "" {
@@ -105,6 +104,10 @@ func (p *OpenAIResponseOutput) ProtocolError(resp *http.Response, c *gin.Context
 	// Stop the waiting heartbeat before taking over its writer. A committed
 	// stream needs a terminal Responses event because its HTTP status is already sent.
 	if StopOpenAICompactSSEKeepaliveCommitted(c) {
+		DefaultOpenAIErrorOutput().StreamError(c, http.StatusBadGateway, "upstream_error", message, true)
+		return fmt.Errorf("non-streaming openai protocol error: %s", message)
+	}
+	if CommittedSSE(c) {
 		DefaultOpenAIErrorOutput().StreamError(c, http.StatusBadGateway, "upstream_error", message, true)
 		return fmt.Errorf("non-streaming openai protocol error: %s", message)
 	}

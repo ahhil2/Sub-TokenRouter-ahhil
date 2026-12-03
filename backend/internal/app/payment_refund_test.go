@@ -6,14 +6,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TokenFlux/TokenRouter/internal/config"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
 	"github.com/TokenFlux/TokenRouter/internal/payment"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 )
 
-// WeChat in-app checkout returns an authorization requirement when MP
-// credentials and resume signing are available. These cases check
+// payment_refund_test.go exercises WeChat in-app checkout authorization and
+// configuration-backed payment resume signing. These cases check
 // payment-specific redirect data, missing configuration errors, the configured
 // legacy signing key, and EasyPay selection that bypasses this WeChat
 // authorization path.
@@ -22,13 +23,45 @@ import (
 // assembly.
 type paymentOAuthSettingsFixture map[string]string
 
+// TestPaymentRuntimeUsesConfiguredResumeSigningKey supplies distinct configuration,
+// environment, and legacy keys. New tokens use the loaded configuration while
+// previously issued legacy tokens remain valid after runtime assembly.
+func TestPaymentRuntimeUsesConfiguredResumeSigningKey(t *testing.T) {
+	t.Setenv("PAYMENT_RESUME_SIGNING_KEY", "unused-environment-resume-key")
+	cfg := &config.Config{Payment: config.PaymentConfig{ResumeSigningKey: "configured-payment-resume-key-v2"}}
+	legacyKey := []byte("legacy-payment-resume-key")
+	runtime := providePaymentRuntime(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, payment.EncryptionKey(legacyKey), nil, nil, timezone.NewCalendar(time.UTC), cfg)
+	claims := payment.ResumeTokenClaims{OrderID: 7, UserID: 3}
+	token, err := runtime.ResumeService().CreateToken(claims)
+	if err != nil {
+		t.Fatalf("create configured token: %v", err)
+	}
+	configured := payment.NewPaymentResumeService([]byte(cfg.Payment.ResumeSigningKey))
+	parsed, err := configured.ParseToken(token)
+	if err != nil {
+		t.Fatalf("verify configured signature: %v", err)
+	}
+	if parsed.OrderID != claims.OrderID || parsed.UserID != claims.UserID {
+		t.Fatalf("configured token changed order identity: %+v", parsed)
+	}
+	legacy := payment.NewPaymentResumeService(legacyKey)
+	if _, err := legacy.ParseToken(token); err == nil {
+		t.Fatal("new token used the legacy key instead of the configured signing key")
+	}
+	oldToken, err := legacy.CreateToken(claims)
+	if err != nil {
+		t.Fatalf("create legacy token: %v", err)
+	}
+	if _, err := runtime.ResumeService().ParseToken(oldToken); err != nil {
+		t.Fatalf("verify previously issued legacy token: %v", err)
+	}
+}
+
 // TestMaybeBuildWeChatOAuthRequiredResponse configures MP OAuth and a dedicated
 // resume key for in-app payment. It checks the required result, app and scope,
 // payment callback, and normalized authorization URL with the original purchase
 // context.
 func TestMaybeBuildWeChatOAuthRequiredResponse(t *testing.T) {
-	t.Setenv("PAYMENT_RESUME_SIGNING_KEY", "0123456789abcdef0123456789abcdef")
-
 	svc := newWeChatPaymentOAuthTestService(map[string]string{
 		identity.SettingKeyWeChatConnectEnabled:             "true",
 		identity.SettingKeyWeChatConnectAppID:               "wx123456",
@@ -237,6 +270,6 @@ func (s paymentOAuthSettingsFixture) GetMultiple(_ context.Context, keys []strin
 // remain nil.
 func newWeChatPaymentCheckout(values map[string]string, key []byte) *payment.Checkout {
 	settings := identity.NewOAuthSettings(paymentOAuthSettingsFixture(values), nil, nil)
-	runtime := providePaymentRuntime(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, payment.EncryptionKey(key), settings, nil, timezone.NewCalendar(time.UTC))
+	runtime := providePaymentRuntime(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, payment.EncryptionKey(key), settings, nil, timezone.NewCalendar(time.UTC), &config.Config{})
 	return runtime.Checkout
 }

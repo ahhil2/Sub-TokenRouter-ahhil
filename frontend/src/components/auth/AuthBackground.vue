@@ -1,12 +1,12 @@
 <template>
   <div
-    class="pointer-events-none absolute inset-0 z-0 select-none overflow-hidden transition-opacity duration-700"
+    class="pointer-events-none fixed inset-0 z-0 select-none overflow-hidden transition-opacity duration-700"
     :class="loaded ? 'opacity-100' : 'opacity-0'"
     aria-hidden="true"
   >
     <div
       ref="container"
-      class="absolute left-1/2 top-1/2 h-[2160px] w-[3840px] -translate-x-1/2 -translate-y-1/2"
+      class="auth-bg-stage absolute left-1/2 top-1/2 h-[2160px] w-[3840px] -translate-x-1/2 -translate-y-1/2 overflow-hidden"
     ></div>
   </div>
 </template>
@@ -48,7 +48,10 @@ let animation: AnimationItem | null = null // currently attached animation insta
 let loadToken = 0 // latest artwork request generation
 // reducedMotion gates resource loading; animationTheme identifies reusable artwork.
 // cancelScheduled and disposed prevent queued work from attaching after component cleanup.
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+const reducedMotion =
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-reduced-motion: reduce)')
+    : undefined
 let animationTheme: boolean | null = null
 let cancelScheduled: (() => void) | undefined
 let disposed = false
@@ -77,7 +80,7 @@ async function loadAnimation(dark: boolean) {
       token !== loadToken ||
       disposed ||
       !container.value ||
-      reducedMotion.matches ||
+      reducedMotion?.matches ||
       document.hidden
     )
       return
@@ -114,7 +117,7 @@ function syncAnimation() {
   cancelScheduled = undefined
   loadToken++
   if (disposed || !container.value) return
-  if (reducedMotion.matches) {
+  if (reducedMotion?.matches) {
     animation?.destroy()
     animation = null
     loaded.value = false
@@ -150,7 +153,7 @@ function syncAnimation() {
 // Register component-owned preference listeners after mounting the target container;
 // synchronization then decides whether to queue artwork or retain the static background.
 onMounted(() => {
-  reducedMotion.addEventListener('change', syncAnimation)
+  reducedMotion?.addEventListener('change', syncAnimation)
   document.addEventListener('visibilitychange', syncAnimation)
   syncAnimation()
 })
@@ -164,7 +167,7 @@ onBeforeUnmount(() => {
   // theme load cannot attach another player after this component leaves.
   loadToken++
   cancelScheduled?.()
-  reducedMotion.removeEventListener('change', syncAnimation)
+  reducedMotion?.removeEventListener('change', syncAnimation)
   document.removeEventListener('visibilitychange', syncAnimation)
   // Destroy the attached player after invalidating imports and removing listeners so
   // its animation work and container references end with this component's lifetime.
@@ -172,3 +175,19 @@ onBeforeUnmount(() => {
   animation = null
 })
 </script>
+
+<style scoped>
+/*
+ * Contain the fixed 3840x2160 artwork stage and size the injected Lottie SVG as a
+ * full-stage block so asynchronous player attachment never shifts surrounding content.
+ */
+.auth-bg-stage {
+  contain: layout paint style;
+}
+
+.auth-bg-stage :deep(svg) {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+</style>

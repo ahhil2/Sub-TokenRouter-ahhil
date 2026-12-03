@@ -23,7 +23,9 @@ import (
 // compatibility rule.
 //
 // Most whole-body rewrites decode with UseNumber, and Compact copies accepted
-// fields as raw JSON. Empty Base64 image cleanup uses ordinary encoding/json
+// fields as raw JSON. Compact recovery patches only the gateway's model
+// prompt so caller guidance and unrelated fields survive replay.
+// Empty Base64 image cleanup uses ordinary encoding/json
 // decoding, so changing that body can also round large numeric values.
 // Decoded-map helpers mutate the supplied request and can share item maps or
 // slice storage with their callers. Raw-body helpers return the supplied bytes
@@ -44,7 +46,7 @@ func SanitizeOpenAICrossModeFailoverReasoning(body []byte) (sanitized []byte, ch
 	if len(body) == 0 {
 		return body, false, nil
 	}
-	if !gjson.GetBytes(body, "input").Exists() {
+	if !wirejson.ParseView(body).Get("input").Exists() {
 		return body, false, nil
 	}
 
@@ -210,7 +212,7 @@ func NormalizeOpenAIParallelToolCallsWithoutTools(body []byte, responsesLite boo
 	if responsesLite {
 		return body, false, nil
 	}
-	parallel := gjson.GetBytes(body, "parallel_tool_calls")
+	parallel := wirejson.ParseView(body).Get("parallel_tool_calls")
 	if !parallel.Exists() {
 		return body, false, nil
 	}
@@ -229,18 +231,36 @@ func NormalizeOpenAIParallelToolCallsWithoutTools(body []byte, responsesLite boo
 // presence rather than each tool's validity, allowing upstream validation to
 // decide whether those entries are usable.
 func OpenAIRequestBodyHasTools(body []byte) bool {
-	if tools := gjson.GetBytes(body, "tools"); tools.IsArray() && len(tools.Array()) > 0 {
+	root := wirejson.ParseView(body)
+	if jsonArrayHasElements(root.Get("tools")) {
 		return true
 	}
-	for _, item := range gjson.GetBytes(body, "input").Array() {
+	found := false
+	root.Get("input").ForEach(func(_, item gjson.Result) bool {
 		if strings.TrimSpace(item.Get("type").String()) != "additional_tools" {
-			continue
-		}
-		if tools := item.Get("tools"); tools.IsArray() && len(tools.Array()) > 0 {
 			return true
 		}
+		if jsonArrayHasElements(item.Get("tools")) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+// jsonArrayHasElements reports whether value is a JSON array with at least one
+// element without allocating a slice of element results.
+func jsonArrayHasElements(value gjson.Result) bool {
+	if !value.IsArray() {
+		return false
 	}
-	return false
+	nonEmpty := false
+	value.ForEach(func(_, _ gjson.Result) bool {
+		nonEmpty = true
+		return false
+	})
+	return nonEmpty
 }
 
 // NormalizeOpenAIResponsesReasoningContentReplay removes nonempty
@@ -248,13 +268,13 @@ func OpenAIRequestBodyHasTools(body []byte) bool {
 // input or an unmatched precheck returns the supplied bytes; decoding and
 // re-encoding use UseNumber, and failures retain those bytes.
 //
-// Only visible content arrays are removed. Item identity, summary, and
+// Only visible reasoning content arrays are removed. Item identity, summary, and
 // encrypted_content remain for the destination's separate storage-mode cleanup.
 // Compatible providers can accept their own visible reasoning representation,
 // so callers enable this transformation according to the selected upstream
 // instead of applying it to every replay.
 func NormalizeOpenAIResponsesReasoningContentReplay(body []byte) ([]byte, bool, error) {
-	input := gjson.GetBytes(body, "input")
+	input := wirejson.ParseView(body).Get("input")
 	if !input.IsArray() {
 		return body, false, nil
 	}
@@ -264,8 +284,7 @@ func NormalizeOpenAIResponsesReasoningContentReplay(body []byte) ([]byte, bool, 
 		if strings.TrimSpace(item.Get("type").String()) != "reasoning" {
 			return true
 		}
-		content := item.Get("content")
-		if content.IsArray() && len(content.Array()) > 0 {
+		if jsonArrayHasElements(item.Get("content")) {
 			needsNormalization = true
 			return false
 		}
@@ -320,11 +339,17 @@ func NormalizeOpenAIResponsesReasoningContentReplay(body []byte) ([]byte, bool, 
 // Unpaired call_id fields are stripped according to the shared protocol rule,
 // while tool call/result identities remain available for pairing.
 func NormalizeOpenAIAPIKeyStoreFalseReasoningReplay(body []byte, knownStoreFalse bool) ([]byte, bool, error) {
-	if !knownStoreFalse && gjson.GetBytes(body, "store").Type != gjson.False {
+	root := wirejson.ParseView(body)
+	if !knownStoreFalse && root.Get("store").Type != gjson.False {
 		return body, false, nil
 	}
-	input := gjson.GetBytes(body, "input")
+	input := root.Get("input")
 	if !input.IsArray() {
+		return body, false, nil
+	}
+	// Skip full-body map decoding when valid JSON contains no reasoning items,
+	// rs_ references, or non-pair call_id fields requiring store=false cleanup.
+	if gjson.ValidBytes(body) && !needsStoreFalseReasoningReplay(root) {
 		return body, false, nil
 	}
 
@@ -390,6 +415,87 @@ func NormalizeOpenAIAPIKeyStoreFalseReasoningReplay(body []byte, knownStoreFalse
 		return body, false, fmt.Errorf("serialize API-key store=false reasoning replay: %w", err)
 	}
 	return normalized, true, nil
+}
+
+// needsStoreFalseReasoningReplay reports whether a validated Responses root
+// object contains any input item that NormalizeOpenAIAPIKeyStoreFalseReasoningReplay
+// would drop or mutate. Member scans retain the final value of duplicate keys so
+// screening matches encoding/json map decoding without allocating maps.
+func needsStoreFalseReasoningReplay(root gjson.Result) bool {
+	var lastInput gjson.Result
+	hasInput := false
+	root.ForEach(func(key, value gjson.Result) bool {
+		if key.String() == "input" {
+			lastInput = value
+			hasInput = true
+		}
+		return true
+	})
+	if !hasInput || !lastInput.IsArray() {
+		return false
+	}
+	needed := false
+	var (
+		typ                string
+		id                 string
+		hasValidCiphertext bool
+		hasNonNullSummary  bool
+		hasCallID          bool
+	)
+	// Reuse one member-visitor closure across items so multi-thousand-turn inputs
+	// do not allocate per-item closure environments on the heap.
+	scanItem := func(key, value gjson.Result) bool {
+		switch key.String() {
+		case "type":
+			if value.Type == gjson.String {
+				typ = strings.TrimSpace(value.String())
+			} else {
+				typ = ""
+			}
+		case "id":
+			if value.Type == gjson.String {
+				id = strings.TrimSpace(value.String())
+			} else {
+				id = ""
+			}
+		case "encrypted_content":
+			hasValidCiphertext = value.Type == gjson.String && strings.TrimSpace(value.String()) != ""
+		case "summary":
+			hasNonNullSummary = value.Type != gjson.Null
+		case "call_id":
+			hasCallID = true
+		}
+		return true
+	}
+	lastInput.ForEach(func(_, item gjson.Result) bool {
+		if !item.IsObject() {
+			return true
+		}
+		typ = ""
+		id = ""
+		hasValidCiphertext = false
+		hasNonNullSummary = false
+		hasCallID = false
+		item.ForEach(scanItem)
+		switch typ {
+		case "reasoning":
+			if !hasValidCiphertext || strings.HasPrefix(id, "rs_") || !hasNonNullSummary {
+				needed = true
+				return false
+			}
+		case "item_reference":
+			if strings.HasPrefix(id, "rs_") {
+				needed = true
+				return false
+			}
+		}
+		if wire.ShouldStripNonPairCallID(typ) && hasCallID {
+			needed = true
+			return false
+		}
+		return true
+	})
+	return needed
 }
 
 // SetOpenAIRequestMapPath mutates a nonnil request along a trimmed dotted path,
@@ -573,21 +679,11 @@ func NormalizeOpenAIPassthroughOAuthBody(body []byte, compact bool) ([]byte, boo
 	if inputResult := gjson.GetBytes(normalized, "input"); inputResult.Exists() {
 		switch {
 		case inputResult.Type == gjson.String:
-			text := inputResult.String()
-			var inputValue any
-			if strings.TrimSpace(text) != "" {
-				inputValue = []any{map[string]any{
-					"type": "message", "role": "user", "content": text,
-				}}
-			} else {
-				inputValue = []any{}
-			}
-			next, err := sjson.SetBytes(normalized, "input", inputValue)
+			next, _, err := wire.NormalizeOpenAIResponsesStringInput(normalized)
 			if err != nil {
-				return body, false, fmt.Errorf("normalize passthrough body input string: %w", err)
+				return body, false, err
 			}
-			normalized = next
-			changed = true
+			normalized, changed = next, true
 		case inputResult.Type == gjson.JSON && !inputResult.IsArray():
 			next, err := sjson.SetRawBytes(normalized, "input", []byte("["+inputResult.Raw+"]"))
 			if err != nil {
@@ -640,15 +736,15 @@ func NormalizeOpenAIPassthroughOAuthBody(body []byte, compact bool) ([]byte, boo
 }
 
 // DetectOpenAIPassthroughInstructionsRejectReason returns a diagnostic for
-// present non-string or blank instructions on a Codex-named model. Missing
-// instructions and other models return an empty reason. Default instruction
-// injection and rejection policy belong to the caller.
+// present non-string or blank instructions on models subject to the Codex
+// passthrough instruction rule. It accepts omitted instructions so the caller
+// can fill them, and it returns an empty reason for models outside the rule.
 func DetectOpenAIPassthroughInstructionsRejectReason(reqModel string, body []byte) string {
 	if !IsOpenAICodexModel(reqModel) {
 		return ""
 	}
 
-	instructions := gjson.GetBytes(body, "instructions")
+	instructions := wirejson.ParseView(body).Get("instructions")
 	if !instructions.Exists() {
 		return ""
 	}
@@ -661,10 +757,80 @@ func DetectOpenAIPassthroughInstructionsRejectReason(reqModel string, body []byt
 	return ""
 }
 
-// IsOpenAICodexModel recognizes the codex substring in a trimmed, case-folded
-// model name.
+// IsOpenAICodexModel reports whether OAuth passthrough requires instructions
+// for the model. It accepts Codex names and the GPT-6 families recognized by
+// the embedded prompt lookup, including their supported aliases.
 func IsOpenAICodexModel(model string) bool {
-	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "codex")
+	model = strings.ToLower(strings.TrimSpace(model))
+	if strings.Contains(model, "codex") {
+		return true
+	}
+	_, matched := gpt6CodexInstructions(model)
+	return matched
+}
+
+// HasResponsesLiteDeveloperInstructions reports whether Lite input carries
+// nonblank developer text. Official clients send base instructions in a
+// developer message, and custom providers may receive that message without
+// internal content-kind metadata. Developer tool declarations do not supply
+// instruction text.
+func HasResponsesLiteDeveloperInstructions(body []byte) bool {
+	input := wirejson.ParseView(body).Get("input")
+	if !input.IsArray() {
+		return false
+	}
+	found := false
+	input.ForEach(func(_, item gjson.Result) bool {
+		if item.Get("role").String() != "developer" {
+			return true
+		}
+		if kind := item.Get("type").String(); kind != "" && kind != "message" {
+			return true
+		}
+		content := item.Get("content")
+		if content.Type == gjson.String {
+			found = strings.TrimSpace(content.String()) != ""
+			return !found
+		}
+		if !content.IsArray() {
+			return true
+		}
+		content.ForEach(func(_, part gjson.Result) bool {
+			value := part.Get("text")
+			if part.Get("type").String() == "input_text" && value.Type == gjson.String && strings.TrimSpace(value.String()) != "" {
+				found = true
+				return false
+			}
+			return true
+		})
+		return !found
+	})
+	return found
+}
+
+// RefreshCodexDefaultInstructions updates a gateway-generated prompt after
+// Compact selects a replacement model. The caller supplies the exact prompt
+// it synthesized for the first exchange, and an empty value leaves the body
+// intact. Ordinary OAuth preparation prepends promoted client system text and
+// appends fixed tool guidance, so the last occurrence of the old prompt is the
+// generated segment even if the client's system text contains an earlier copy.
+// If the segment is absent or the replacement is identical, reuse the body.
+func RefreshCodexDefaultInstructions(body []byte, previous, model string) ([]byte, error) {
+	if previous == "" {
+		return body, nil
+	}
+	instructions := wirejson.ParseView(body).Get("instructions").String()
+	before, after, found := strings.CutLast(instructions, previous)
+	if !found {
+		return body, nil
+	}
+	next := DefaultCodexSynthInstructions(model)
+	if next == previous {
+		return body, nil
+	}
+	// Patch just the generated segment to preserve promoted client text, tool
+	// guidance, and raw representations of unrelated Compact request fields.
+	return sjson.SetBytes(body, "instructions", before+next+after)
 }
 
 // OpenAIRequestBodyMayContainImageInput probes Responses input and the
@@ -676,10 +842,11 @@ func OpenAIRequestBodyMayContainImageInput(body []byte) bool {
 	if len(body) == 0 {
 		return false
 	}
-	input := gjson.GetBytes(body, "input")
+	root := wirejson.ParseView(body)
+	input := root.Get("input")
 	// This path yields no element for ordinary Chat arrays in the pinned gjson
 	// parser, leaving their image content outside this request-mode probe.
-	messages := gjson.GetBytes(body, "messages.#-1")
+	messages := root.Get("messages.#-1")
 	return wire.JSONValueMayContainImageInput(input) || wire.JSONValueMayContainImageInput(messages)
 }
 
@@ -691,7 +858,7 @@ func OpenAIRequestBodyMayContainEmptyBase64InputImage(body []byte) bool {
 	if len(body) == 0 || !OpenAIRequestBodyMayContainInputImageToken(body) {
 		return false
 	}
-	input := gjson.GetBytes(body, "input")
+	input := wirejson.ParseView(body).Get("input")
 	if !input.Exists() {
 		return false
 	}

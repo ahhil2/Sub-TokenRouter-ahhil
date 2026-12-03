@@ -21,8 +21,8 @@
       />
     </button>
 
-    <!-- Retain pricing selections when the panel closes, and let Collapse coordinate its height during exit. -->
-    <Collapse :open="expanded">
+    <!-- Defer detail DOM creation until first expand, then retain pricing selections across later collapses. -->
+    <Collapse :open="expanded" lazy>
       <div class="pt-3">
         <p
           v-if="model.pricing.independent_pricing"
@@ -34,7 +34,7 @@
         <div
           v-if="
             selectableIntervals.length > 0 ||
-            hasFastPricing ||
+            availableServiceTiers.length > 0 ||
             hasMaxEffortPricing ||
             timeOptions.length > 0
           "
@@ -59,25 +59,27 @@
           </div>
           <div
             v-segmented
-            v-if="hasFastPricing"
+            v-if="availableServiceTiers.length > 0"
             class="segmented max-w-full flex-wrap"
             data-testid="pricing-fast-switch"
           >
             <button
               type="button"
               class="segmented-item px-2 py-0.5 text-xs font-semibold"
-              :class="{ 'segmented-item-active': !fastMode }"
-              @click="fastMode = false"
+              :class="{ 'segmented-item-active': selectedServiceTier === 'standard' }"
+              @click="selectedServiceTier = 'standard'"
             >
               {{ t('marketplace.pricingStandard') }}
             </button>
             <button
+              v-for="tier in availableServiceTiers"
+              :key="tier.key"
               type="button"
               class="segmented-item px-2 py-0.5 text-xs font-semibold"
-              :class="{ 'segmented-item-active': fastMode }"
-              @click="fastMode = true"
+              :class="{ 'segmented-item-active': selectedServiceTier === tier.key }"
+              @click="selectedServiceTier = tier.key"
             >
-              {{ t('marketplace.pricingFast') }}
+              {{ tier.label }}
             </button>
           </div>
           <div
@@ -165,11 +167,17 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import { formatCompactTokenRange } from '@/utils/formatters'
-import { formatPriceNumber, pricingKind, videoPricingEntries } from '@/utils/marketplacePricing'
+import {
+  defaultNumberLocale,
+  formatPriceNumber,
+  pricingKind,
+  videoPricingEntries,
+} from '@/utils/marketplacePricing'
 import type {
   MarketplaceModel,
   MarketplaceModelPricing,
   MarketplacePricingInterval,
+  MarketplaceServiceTierPricing,
 } from '@/api/marketplace.types'
 
 // ModelPricingPanel.vue presents public model prices inside an expandable
@@ -178,12 +186,13 @@ import type {
 // a context interval, speed tier, reasoning tier, and time period, while request,
 // image, and video rows retain their own units and zero-price handling.
 //
-// Selection state belongs to the mounted panel and survives collapsing its
-// content. Available intervals and periods clamp stale selection indexes when
-// pricing data changes. The default time choice samples the configured timezone
-// when its computed dependencies update; no timer continuously advances that
-// choice. Explicit user selections take precedence over the sampled default,
-// and only token rows apply the time and reasoning multipliers.
+// Selection state belongs to the mounted panel, defers detail DOM creation until
+// the first expansion, and survives collapsing its content afterward. Available
+// intervals and periods clamp stale selection indexes when pricing data changes.
+// The default time choice samples the configured timezone when its computed
+// dependencies update; no timer continuously advances that choice. Explicit user
+// selections take precedence over the sampled default, and only token rows apply
+// the time and reasoning multipliers.
 
 // The model supplies a server-prepared public quote; this panel only chooses
 // display variants and never requests prices or persists its local selections.
@@ -200,7 +209,7 @@ const { balanceUnitName } = useBalanceDisplay()
 // Panel visibility and quote selectors remain local to the mounted component;
 // closing the collapse preserves these choices for the next expansion.
 const expanded = ref(false)
-const fastMode = ref(false)
+const selectedServiceTier = ref('standard')
 const maxEffortMode = ref(false)
 const selectedIntervalIndex = ref(0)
 
@@ -216,8 +225,15 @@ function hasPositiveValue(value?: number | null): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
 }
 
-// formatPrice appends the selected balance unit to the shared numerical formatter.
+// hasNonNegativeValue recognizes finite numeric prices at or above zero, including explicit free tiers.
+function hasNonNegativeValue(value?: number | null): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+}
+
+// formatPrice appends the selected balance unit to the shared numerical formatter
+// after subscribing active computed rows to runtime default number-locale changes.
 function formatPrice(value: number): string {
+  void defaultNumberLocale.value
   return `${formatPriceNumber(value)} ${balanceUnitName.value}`
 }
 
@@ -233,12 +249,11 @@ function formatPerImage(value: number): string {
   return `${formatPrice(value)} ${t('marketplace.perImage')}`
 }
 
-// tokenPricingRowsFromValues emits positive standard token prices in display order.
-// Missing, nonfinite, and zero values produce no row here. The caller supplies
+// tokenPricingRowsFromValues emits positive standard token prices and explicit
+// non-negative TTL cache-write tiers (including free zero-valued tiers) in display order.
+// Remaining zero or absent buckets produce no row here; the caller supplies
 // explicit zero fallback rows when the overall quote is marked priced.
-function tokenPricingRowsFromValues(
-  pricing: MarketplaceModelPricing | MarketplacePricingInterval,
-): PricingRow[] {
+function tokenPricingRowsFromValues(pricing: MarketplaceServiceTierPricing): PricingRow[] {
   const rows: PricingRow[] = []
 
   if (hasPositiveValue(pricing.input_price_per_token)) {
@@ -262,19 +277,44 @@ function tokenPricingRowsFromValues(
       value: formatPerMillion(pricing.output_price_per_token),
     })
   }
-  if (hasPositiveValue(pricing.cache_write_price_per_token)) {
+  if (hasNonNegativeValue(pricing.cache_write_30m_price_per_token)) {
     rows.push({
-      key: 'cache_write',
-      label: t('marketplace.cacheWrite'),
-      value: formatPerMillion(pricing.cache_write_price_per_token),
+      key: 'cache_write_30m',
+      label: t('marketplace.cacheWriteLifetime', { ttl: '30m' }),
+      value: formatPerMillion(pricing.cache_write_30m_price_per_token),
     })
   }
-  if (hasPositiveValue(pricing.cache_write_1h_price_per_token)) {
+  if (hasNonNegativeValue(pricing.cache_write_12h_price_per_token)) {
     rows.push({
-      key: 'cache_write_1h',
-      label: t('marketplace.cacheWrite1h'),
-      value: formatPerMillion(pricing.cache_write_1h_price_per_token),
+      key: 'cache_write_12h',
+      label: t('marketplace.cacheWriteLifetime', { ttl: '12h' }),
+      value: formatPerMillion(pricing.cache_write_12h_price_per_token),
     })
+  }
+  if (
+    !hasNonNegativeValue(pricing.cache_write_30m_price_per_token) &&
+    !hasNonNegativeValue(pricing.cache_write_12h_price_per_token)
+  ) {
+    if (hasNonNegativeValue(pricing.cache_write_5m_price_per_token)) {
+      rows.push({
+        key: 'cache_write_5m',
+        label: t('marketplace.cacheWriteLifetime', { ttl: '5m' }),
+        value: formatPerMillion(pricing.cache_write_5m_price_per_token),
+      })
+    } else if (hasPositiveValue(pricing.cache_write_price_per_token)) {
+      rows.push({
+        key: 'cache_write',
+        label: t('marketplace.cacheWrite'),
+        value: formatPerMillion(pricing.cache_write_price_per_token),
+      })
+    }
+    if (hasNonNegativeValue(pricing.cache_write_1h_price_per_token)) {
+      rows.push({
+        key: 'cache_write_1h',
+        label: t('marketplace.cacheWrite1h'),
+        value: formatPerMillion(pricing.cache_write_1h_price_per_token),
+      })
+    }
   }
   if (hasPositiveValue(pricing.cache_read_price_per_token)) {
     rows.push({
@@ -294,9 +334,9 @@ function tokenPricingRowsFromValues(
   return rows
 }
 
-// fastTokenPricingRows emits only positive prices from the fast-prefixed fields.
-// It does not borrow standard prices for absent fields, so an empty result leaves
-// the caller using its standard rows and hides the fast selector.
+// fastTokenPricingRows emits positive fast-prefixed prices and explicit non-negative
+// fast TTL cache-write tiers. It does not borrow standard prices for absent fields,
+// so an empty result leaves the caller using its standard rows and hides the fast selector.
 function fastTokenPricingRows(
   pricing: MarketplaceModelPricing | MarketplacePricingInterval,
 ): PricingRow[] {
@@ -323,19 +363,44 @@ function fastTokenPricingRows(
       value: formatPerMillion(pricing.fast_output_price_per_token),
     })
   }
-  if (hasPositiveValue(pricing.fast_cache_write_price_per_token)) {
+  if (hasNonNegativeValue(pricing.fast_cache_write_30m_price_per_token)) {
     rows.push({
-      key: 'fast_cache_write',
-      label: t('marketplace.fastCacheWrite'),
-      value: formatPerMillion(pricing.fast_cache_write_price_per_token),
+      key: 'fast_cache_write_30m',
+      label: t('marketplace.cacheWriteLifetime', { ttl: '30m' }),
+      value: formatPerMillion(pricing.fast_cache_write_30m_price_per_token),
     })
   }
-  if (hasPositiveValue(pricing.fast_cache_write_1h_price_per_token)) {
+  if (hasNonNegativeValue(pricing.fast_cache_write_12h_price_per_token)) {
     rows.push({
-      key: 'fast_cache_write_1h',
-      label: t('marketplace.fastCacheWrite1h'),
-      value: formatPerMillion(pricing.fast_cache_write_1h_price_per_token),
+      key: 'fast_cache_write_12h',
+      label: t('marketplace.cacheWriteLifetime', { ttl: '12h' }),
+      value: formatPerMillion(pricing.fast_cache_write_12h_price_per_token),
     })
+  }
+  if (
+    !hasNonNegativeValue(pricing.fast_cache_write_30m_price_per_token) &&
+    !hasNonNegativeValue(pricing.fast_cache_write_12h_price_per_token)
+  ) {
+    if (hasNonNegativeValue(pricing.fast_cache_write_5m_price_per_token)) {
+      rows.push({
+        key: 'fast_cache_write_5m',
+        label: t('marketplace.cacheWriteLifetime', { ttl: '5m' }),
+        value: formatPerMillion(pricing.fast_cache_write_5m_price_per_token),
+      })
+    } else if (hasPositiveValue(pricing.fast_cache_write_price_per_token)) {
+      rows.push({
+        key: 'fast_cache_write',
+        label: t('marketplace.fastCacheWrite'),
+        value: formatPerMillion(pricing.fast_cache_write_price_per_token),
+      })
+    }
+    if (hasNonNegativeValue(pricing.fast_cache_write_1h_price_per_token)) {
+      rows.push({
+        key: 'fast_cache_write_1h',
+        label: t('marketplace.fastCacheWrite1h'),
+        value: formatPerMillion(pricing.fast_cache_write_1h_price_per_token),
+      })
+    }
   }
   if (hasPositiveValue(pricing.fast_cache_read_price_per_token)) {
     rows.push({
@@ -468,9 +533,24 @@ const standardRows = computed<PricingRow[]>(() => {
 // positive fast fields exposes the speed selector to the user.
 const fastRows = computed(() => fastTokenPricingRows(activeSource.value))
 
-const hasFastPricing = computed(
-  () => pricingKind(props.model.pricing) === 'token' && fastRows.value.length > 0,
-)
+// Only tiers with a price for the selected context receive a control.
+const availableServiceTiers = computed(() => {
+  if (pricingKind(props.model.pricing) !== 'token') return []
+  const { flex, ultrafast } = activeSource.value
+  return [
+    { key: 'fast', label: t('marketplace.pricingFast'), rows: fastRows.value },
+    {
+      key: 'flex',
+      label: t('marketplace.pricingFlex'),
+      rows: flex ? tokenPricingRowsFromValues(flex) : [],
+    },
+    {
+      key: 'ultrafast',
+      label: t('marketplace.pricingUltrafast'),
+      rows: ultrafast ? tokenPricingRowsFromValues(ultrafast) : [],
+    },
+  ].filter(({ rows }) => rows.length > 0)
+})
 
 // TimeOption describes a displayed time-pricing interval and its token multiplier.
 interface TimeOption {
@@ -631,10 +711,9 @@ const timePricingNote = computed(() => {
   return t(key, { timezone: timePricing.timezone })
 })
 
-const activeRows = computed(() => {
-  if (fastMode.value && fastRows.value.length > 0) {
-    return fastRows.value
-  }
-  return standardRows.value
-})
+const activeRows = computed(
+  () =>
+    availableServiceTiers.value.find((tier) => tier.key === selectedServiceTier.value)?.rows ??
+    standardRows.value,
+)
 </script>

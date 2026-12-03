@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -9,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/server/httpconfig"
 )
 
@@ -22,8 +22,9 @@ import (
 //
 // OPTIONS requests end at this middleware with the origin decision, allowing a
 // browser preflight to finish before endpoint handling. Approved responses
-// expose download filename, request-correlation, and timing headers and advertise the application
-// and SDK request headers accepted by the browser policy. Configuration
+// expose download filename, request-correlation, timing, and plugin-response origin
+// headers, and advertise the application and SDK request headers accepted by the
+// browser policy. Configuration
 // warnings are emitted through a process-wide once guard when CORS is first
 // constructed.
 
@@ -55,13 +56,13 @@ func CORS(cfg httpconfig.CORSConfig) gin.HandlerFunc {
 
 	corsWarningOnce.Do(func() {
 		if len(allowedOrigins) == 0 {
-			log.Println("Warning: CORS allowed_origins not configured; cross-origin requests will be rejected.")
+			logging.LegacyPrintf("middleware.cors", "%s", "Warning: CORS allowed_origins not configured; cross-origin requests will be rejected.")
 		}
 		if wildcardWithSpecific {
-			log.Println("Warning: CORS allowed_origins includes '*'; wildcard will take precedence over explicit origins.")
+			logging.LegacyPrintf("middleware.cors", "%s", "Warning: CORS allowed_origins includes '*'; wildcard will take precedence over explicit origins.")
 		}
 		if allowAll && allowCredentials {
-			log.Println("Warning: CORS allowed_origins set to '*', disabling allow_credentials.")
+			logging.LegacyPrintf("middleware.cors", "%s", "Warning: CORS allowed_origins set to '*', disabling allow_credentials.")
 		}
 	})
 	// Browsers reject credentialed wildcard permissions. Keep the advertised
@@ -79,9 +80,10 @@ func CORS(cfg httpconfig.CORSConfig) gin.HandlerFunc {
 		allowedSet[origin] = struct{}{}
 	}
 	allowHeaders := []string{
-		"Content-Type", "Content-Length", "Accept-Encoding", "X-CSRF-Token", "Authorization", "X-Creative-Workspace-ID", "Idempotency-Key",
+		"Content-Type", "Content-Length", "Accept-Encoding", "X-CSRF-Token", "Authorization", "X-Creative-Workspace-ID", "Idempotency-Key", "MCP-Protocol-Version", "Mcp-Session-Id", "Last-Event-ID",
 		"accept", "origin", "Cache-Control", "X-Requested-With", "X-API-Key", "X-Admin-UI-Request", "X-User-UI-Request",
 		"X-Request-ID", "X-Client-Request-ID",
+		"TypeSafe-Danger-Zone-Images",
 	}
 	// Include the SDK metadata names in preflight permissions so browser clients
 	// can send the enumerated x-stainless properties alongside their API request.
@@ -113,7 +115,7 @@ func CORS(cfg httpconfig.CORSConfig) gin.HandlerFunc {
 			}
 			c.Writer.Header().Set("Access-Control-Allow-Headers", allowHeadersValue)
 			c.Writer.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, DELETE, PATCH")
-			c.Writer.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, ETag, Server-Timing, X-Request-ID, X-TokenRouter-Request-ID, X-Sub2API-Request-ID, X-Client-Request-ID")
+			c.Writer.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, WWW-Authenticate, Mcp-Session-Id, ETag, Server-Timing, X-Request-ID, X-TokenRouter-Request-ID, X-Sub2API-Request-ID, X-Client-Request-ID, X-TokenRouter-Plugin-Response")
 			// Cache approved browser preflight permissions for one day.
 			c.Writer.Header().Set("Access-Control-Max-Age", "86400")
 		}

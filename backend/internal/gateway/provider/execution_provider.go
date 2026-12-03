@@ -2,14 +2,18 @@ package provider
 
 import (
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
-	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/opencode"
 )
 
 // execution_provider.go constructs execution targets and supplies provider
@@ -32,7 +36,7 @@ import (
 type ExecutionProvider struct {
 	// Capabilities contains the resolution attached by request preparation;
 	// ExecutionModelAttributes reuses it when its target model matches.
-	Capabilities *modelcatalog.Resolution `json:"-"`
+	Capabilities *modelrules.Resolution `json:"-"`
 	// request provider configuration
 	Record provider.Record `json:"-"`
 	// request attempt route
@@ -47,6 +51,33 @@ func BindExecutionHeaders(value *ExecutionProvider) func(http.Header) {
 	return func(headers http.Header) {
 		provideradapter.ApplyProviderHeaderOverrides(ExecutionProtocolRecord(value), headers)
 	}
+}
+
+// FinalizeRequestHeaders installs the provider's final authentication and
+// conversation identity after configured overrides. Callers validate targetURL
+// before sending; read supplies inbound client headers and may be nil.
+//
+// An OpenCode provider owns its bearer key, agent, and session, so those
+// replace whatever the protocol builder and overrides wrote. Other API-key
+// providers addressed to HTTPS opencode.ai, such as an OpenAI relay pointed at
+// that host, receive only the conversation ID; any other destination is left
+// untouched so session data never reaches an untrusted origin.
+func FinalizeRequestHeaders(value *ExecutionProvider, targetURL string, read func(string) string, headers http.Header) {
+	if value == nil || headers == nil {
+		return
+	}
+	if value.View().IsOpenCode() {
+		opencode.ApplyHeaders(headers, value.View().GetCredential("api_key"), read)
+		return
+	}
+	if value.Record.Type != capability.ProviderTypeAPIKey {
+		return
+	}
+	parsed, err := url.Parse(targetURL)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || !strings.EqualFold(parsed.Hostname(), "opencode.ai") {
+		return
+	}
+	opencode.SetSession(headers, opencode.SessionID(read))
 }
 
 // BindExecutionHeaderValue returns a callback that looks up an override by

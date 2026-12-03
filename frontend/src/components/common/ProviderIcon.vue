@@ -1,6 +1,12 @@
 <template>
+  <GoogleMark
+    v-if="brandInfo.key === 'google' && !color"
+    :width="size"
+    :height="size"
+    class="provider-icon"
+  />
   <span
-    v-if="iconInfo?.maskUrl"
+    v-else-if="iconInfo?.maskUrl"
     class="inline-block shrink-0"
     :style="{
       width: size,
@@ -28,7 +34,7 @@
     <path v-for="(p, idx) in iconInfo.paths" :key="idx" :d="p" :fill="iconColor" />
   </svg>
   <span
-    v-else
+    v-else-if="!hideFallback"
     class="provider-icon-fallback"
     :style="{ width: size, height: size, fontSize: `calc(${size} * 0.58)`, color: iconColor }"
     aria-hidden="true"
@@ -39,14 +45,16 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import GoogleMark from './GoogleMark.vue'
 import { modelIconData } from '@/utils/modelIconData'
 import { providerBrandDisplayName, resolveProviderBrand } from '@/utils/providerBrand'
 
 /**
- * ProviderIcon.vue renders a resolved provider brand using a mask, SVG paths, or
- * initial. Callers can override the icon color; otherwise brand color precedes graphic
- * color and current text color, and the resolver unknown display label receives a question mark
- * placeholder.
+ * ProviderIcon.vue renders provider marks from shared brand artwork or an initial.
+ * Google uses the same full-color mark as sign-in unless a caller supplies a
+ * color override. Other marks use the brand color, then the graphic color and
+ * current text color. Unknown providers with no display name use a question mark,
+ * and hideFallback renders nothing in place of the initial or question mark.
  */
 
 /**
@@ -58,10 +66,14 @@ const props = withDefaults(
     brand: string /* provider display brand */
     size?: string /* rendered icon size */
     color?: string /* caller color override */
+    // Renders nothing instead of the letter placeholder for brands without artwork, so
+    // lists can show logos only where a real mark exists.
+    hideFallback?: boolean
   }>(),
   {
     size: '18px',
     color: '',
+    hideFallback: false,
   },
 )
 
@@ -79,8 +91,9 @@ const iconInfo = computed(() => {
   return iconKey ? modelIconData[iconKey] : null
 })
 /**
- * iconColor prefers the caller override, then brand color, graphic color, and finally
- * the inherited current text color.
+ * iconColor selects the fill for single-color marks, masks, and initials. A
+ * caller override takes precedence over the brand color, graphic color, and
+ * inherited text color.
  */
 const iconColor = computed(
   () => props.color || brandInfo.value.iconColor || iconInfo.value?.color || 'currentColor',

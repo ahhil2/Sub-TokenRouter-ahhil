@@ -86,7 +86,8 @@ func (s *CreativeTargets) ForProvider(provider *ExecutionProvider) *creativeprov
 		},
 	}
 	target.OpenAI = &creativeprovider.OpenAIOptions{
-		OAuth: provider.View().IsOpenAIOAuthLike(),
+		OAuth:     provider.View().IsOpenAIOAuthLike(),
+		MainModel: provider.View().CodexImageResponsesModel(),
 		BuildOAuth: func(ctx context.Context, body []byte, token string) (*http.Request, error) {
 			if s.ImageResponses == nil {
 				return nil, errors.New("creative OAuth image bridge is unavailable")

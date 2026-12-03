@@ -2,19 +2,19 @@ package httpapi
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
-	"github.com/gorilla/websocket"
 
 	logger "github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
@@ -23,8 +23,8 @@ import (
 
 // ops_ws_handler.go admits Ops WebSocket connections and streams cached traffic
 // samples under the administrator route middleware.
-// Ops WebSockets send the shared runtime's cached traffic payload and use a
-// reader to process control frames while discarding inbound application
+// Ops WebSockets send the shared runtime's cached traffic payload while a
+// reader loop processes control frames and discards inbound application
 // messages. Environment-loaded policy trusts forwarded host and client
 // addresses only when the direct peer matches configured prefixes. A present
 // Origin is compared by hostname alone; strict mode additionally rejects a
@@ -35,62 +35,31 @@ import (
 // Runtime preparation precedes connection admission, and positive limits
 // reserve global and optional per-address counts around upgrade and socket
 // handling. Environment integers are narrowed without an int32 range check, so
-// their sign can change before admission reads them. The socket loop serializes
-// data, ping, and close writes, cancels on reader failure, and closes the
-// connection before joining its reader. Upgrade receives an explicit
-// timing-header map; Gorilla constructs its 101 response from that map rather
-// than the response writer's ordinary Header map.
+// their sign can change before admission reads them. A separate heartbeat
+// goroutine issues periodic pings with a pong wait budget while the writer loop
+// pushes cached payloads, and teardown closes the socket before joining both
+// background goroutines.
 
-// These environment names, origin modes, admission defaults, and frame budgets
+// These origin modes, subprotocols, close codes, and frame timing budgets
 // configure the Ops WebSocket handshake and ongoing socket loop.
 const (
-	envOpsWSTrustProxy     = "OPS_WS_TRUST_PROXY"      // forwarded-header trust switch name
-	envOpsWSTrustedProxies = "OPS_WS_TRUSTED_PROXIES"  // direct-peer prefix list name
-	envOpsWSOriginPolicy   = "OPS_WS_ORIGIN_POLICY"    // missing-Origin policy setting name
-	envOpsWSMaxConns       = "OPS_WS_MAX_CONNS"        // global admission limit setting name
-	envOpsWSMaxConnsPerIP  = "OPS_WS_MAX_CONNS_PER_IP" // per-address limit setting name
-
 	OriginPolicyStrict     = "strict"     // reject a missing Origin
 	OriginPolicyPermissive = "permissive" // accept a missing Origin
 
-	qpsWSPushInterval = 2 * time.Second // cached payload push ticker interval
+	opsWSSubprotocolPrimary = "tokenrouter-admin" // preferred administrator subprotocol
+	opsWSSubprotocolLegacy  = "sub2api-admin"     // compatible legacy subprotocol
 
-	defaultMaxWSConns      = 100 // default global admission count
-	defaultMaxWSConnsPerIP = 20  // default per-address admission count
+	qpsWSPushInterval = 2 * time.Second // cached payload push ticker interval
 
 	opsWSCloseRealtimeDisabled = 4001 // realtime-disabled application close code
 
 	qpsWSWriteTimeout = 10 * time.Second // individual write deadline interval
-	qpsWSPongWait     = 60 * time.Second // read deadline renewed by pong
+	qpsWSPongWait     = 60 * time.Second // ping acknowledgement wait budget
 	qpsWSPingInterval = 30 * time.Second // heartbeat ping ticker interval
 
 	// qpsWSMaxReadBytes bounds inbound application messages even though the reader
 	// discards their contents while processing control frames.
 	qpsWSMaxReadBytes = 1024
-)
-
-// These process-wide handshake policies are loaded during package
-// initialization; callers leave their shared configuration unchanged while
-// requests are served.
-var (
-	// opsWSProxyConfig holds the startup peer-trust prefixes and missing-Origin
-	// policy used by both handshake and address helpers.
-	opsWSProxyConfig = loadOpsWSProxyConfigFromEnv()
-
-	// upgrader supplies shared Origin and protocol configuration to upgradeOpsWS.
-	upgrader = websocket.Upgrader{
-		CheckOrigin: func(r *http.Request) bool {
-			return isAllowedOpsWSOrigin(r)
-		},
-		// upgradeOpsWS selects current branding before the legacy name when offered.
-		// JWT tokens are separate inputs to route authentication and are not selected
-		// as this response subprotocol.
-		Subprotocols: []string{"tokenrouter-admin", "sub2api-admin"},
-	}
-
-	// opsWSLimits retains startup integer limits; the runtime interprets these
-	// values when each enabled WebSocket request attempts admission.
-	opsWSLimits = loadOpsWSRuntimeLimitsFromEnv()
 )
 
 // OpsWSProxyConfig describes trusted direct peers and missing-Origin handling
@@ -122,18 +91,15 @@ type opsWSRuntimeLimits struct {
 	MaxConnsPerIP int32 // per-address admission count limit
 }
 
-// closeWS attempts a formatted close control frame under the write deadline,
-// then closes the socket. A nil connection is ignored, and frame-write or close
-// errors are discarded because callers are ending this connection.
-func closeWS(conn *websocket.Conn, code int, reason string) {
-	if conn == nil {
-		return
-	}
-	// Attempt the close control write before releasing the socket, ignoring either
-	// failure because this path finishes the disabled connection.
-	msg := websocket.FormatCloseMessage(code, reason)
-	_ = conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(qpsWSWriteTimeout))
-	_ = conn.Close()
+// OpsWSOptions supplies an instance's handshake policy and admission ceilings.
+// Configuration validates addresses and integer ranges before construction;
+// tests can supply isolated policies without changing process-global state.
+type OpsWSOptions struct {
+	TrustProxy     bool     // forwarded peer trust switch
+	TrustedProxies []string // trusted peer address prefixes
+	OriginPolicy   string   // missing Origin header policy
+	MaxConns       int      // global connection admission ceiling
+	MaxConnsPerIP  int      // per-address connection admission ceiling
 }
 
 // QPSWSHandler admits an enabled realtime socket and serves the shared cached
@@ -141,20 +107,19 @@ func closeWS(conn *websocket.Conn, code int, reason string) {
 // handler or service. Route middleware supplies administrator authentication.
 //
 // Disabled realtime attempts an upgrade followed by application close 4001.
-// Gorilla can already write a handshake error before that failure branch
-// attempts its JSON 404 response. Enabled requests prepare the runtime before
-// reserving counts, so a refused admission can still start or keep its sampler
-// active.
+// Handshake rejection can already write an HTTP error before that failure
+// branch checks whether to write its JSON 404 response. Enabled requests
+// prepare the runtime before reserving counts, so a refused admission can still
+// start or keep its sampler active.
 //
 // Positive global and known-address limits are reserved before upgrade and
 // released by deferred handler cleanup after socket handling returns.
 // Nonpositive global limits bypass reservation although ReleaseTotal still
-// runs. The explicit upgrade headers contain available Server-Timing only;
-// ordinary writer Header mutations during Hijack do not add other headers to
-// Gorilla's 101 serialization.
+// runs. Authorized Server-Timing headers are copied onto the response writer
+// before completing the 101 handshake.
 // GET /api/v1/admin/ops/ws/qps
 func (h *OpsHandler) QPSWSHandler(c *gin.Context) {
-	clientIP := requestClientIP(c.Request)
+	clientIP := requestClientIP(c.Request, h.wsProxy)
 
 	if h == nil || h.opsService == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "ops service not initialized"})
@@ -162,15 +127,16 @@ func (h *OpsHandler) QPSWSHandler(c *gin.Context) {
 	}
 
 	// Attempt the disabled-state close through an upgraded socket so clients can
-	// receive the application code; failed upgrades may already have committed
-	// Gorilla's error response.
+	// receive the application code; skip JSON fallback when the handshake already wrote an error.
 	if !h.opsService.IsRealtimeMonitoringEnabled(c.Request.Context()) {
-		conn, err := upgradeOpsWS(c.Writer, c.Request, servermiddleware.ServerTimingResponseHeader(c))
+		conn, err := h.acceptOpsWebSocket(c.Writer, c.Request, servermiddleware.ServerTimingResponseHeader(c))
 		if err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"error": "ops realtime monitoring is disabled"})
+			if !c.Writer.Written() {
+				c.JSON(http.StatusNotFound, gin.H{"error": "ops realtime monitoring is disabled"})
+			}
 			return
 		}
-		closeWS(conn, opsWSCloseRealtimeDisabled, "realtime_disabled")
+		closeWS(conn, websocket.StatusCode(opsWSCloseRealtimeDisabled), "realtime_disabled")
 		return
 	}
 
@@ -182,8 +148,8 @@ func (h *OpsHandler) QPSWSHandler(c *gin.Context) {
 	// For positive ceilings, reserve before upgrade so connecting requests consume
 	// capacity; deferred release covers upgrade failure and the completed socket
 	// loop.
-	if !rt.AcquireTotal(opsWSLimits.MaxConns) {
-		logger.LegacyPrintf("handler.admin.ops_ws", "[OpsWS] connection limit reached: %d/%d", rt.Total(), opsWSLimits.MaxConns)
+	if !rt.AcquireTotal(h.wsLimits.MaxConns) {
+		logger.LegacyPrintf("handler.admin.ops_ws", "[OpsWS] connection limit reached: %d/%d", rt.Total(), h.wsLimits.MaxConns)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "too many connections"})
 		return
 	}
@@ -193,126 +159,159 @@ func (h *OpsHandler) QPSWSHandler(c *gin.Context) {
 
 	// Reserve the known address after global admission; refusal exits through the
 	// already registered global release, while absent address skips this limit.
-	if opsWSLimits.MaxConnsPerIP > 0 && clientIP != "" {
-		if !rt.AcquireIP(clientIP, opsWSLimits.MaxConnsPerIP) {
-			logger.LegacyPrintf("handler.admin.ops_ws", "[OpsWS] per-ip connection limit reached: ip=%s limit=%d", clientIP, opsWSLimits.MaxConnsPerIP)
+	if h.wsLimits.MaxConnsPerIP > 0 && clientIP != "" {
+		if !rt.AcquireIP(clientIP, h.wsLimits.MaxConnsPerIP) {
+			logger.LegacyPrintf("handler.admin.ops_ws", "[OpsWS] per-ip connection limit reached: ip=%s limit=%d", clientIP, h.wsLimits.MaxConnsPerIP)
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "too many connections"})
 			return
 		}
 		defer rt.ReleaseIP(clientIP)
 	}
 
-	// Pass the explicit timing-header map to Gorilla, which constructs 101 after
-	// Hijack from these supplied headers rather than the writer's ordinary header
-	// map.
-	conn, err := upgradeOpsWS(c.Writer, c.Request, servermiddleware.ServerTimingResponseHeader(c))
+	conn, err := h.acceptOpsWebSocket(c.Writer, c.Request, servermiddleware.ServerTimingResponseHeader(c))
 	if err != nil {
 		logger.LegacyPrintf("handler.admin.ops_ws", "[OpsWS] upgrade failed: %v", err)
 		return
 	}
 
 	// Close the upgraded connection again on handler exit as final cleanup;
-	// handleQPSWebSocket has already joined its own reader before returning.
+	// handleQPSWebSocket has already joined its background goroutines before returning.
 	defer func() {
-		_ = conn.Close()
+		_ = conn.CloseNow()
 	}()
 
 	handleQPSWebSocket(c.Request.Context(), conn, rt)
 }
 
-// upgradeOpsWS negotiates administrator branding and delegates the WebSocket
-// handshake to Gorilla. It selects the first configured protocol offered by the
-// client, so clients offering both names receive tokenrouter-admin regardless of
-// their order. Each call copies the shared upgrader and narrows its protocol list
-// for that handshake. When no protocol matches, Gorilla returns an empty
-// negotiated protocol. Origin checks, supplied response headers, and upgrade
-// errors follow the shared upgrader's behavior. Callers close successful
-// connections.
-func upgradeOpsWS(w http.ResponseWriter, r *http.Request, responseHeader http.Header) (*websocket.Conn, error) {
-	requestUpgrader := upgrader
-	clientProtocols := websocket.Subprotocols(r)
-	// Gorilla prefers the client's protocol ordering. Offer one selected protocol
-	// per request so the administrator's configured preference wins.
-	for _, protocol := range upgrader.Subprotocols {
-		if slices.Contains(clientProtocols, protocol) {
-			requestUpgrader.Subprotocols = []string{protocol}
-			break
-		}
+// acceptOpsWebSocket validates Origin against the handler's proxy policy,
+// copies optional response headers, and completes the WebSocket 101 handshake.
+// Rejected origins receive HTTP 403 before header mutation, and server
+// subprotocol preference selects tokenrouter-admin ahead of sub2api-admin.
+func (h *OpsHandler) acceptOpsWebSocket(w http.ResponseWriter, r *http.Request, responseHeader http.Header) (*websocket.Conn, error) {
+	if !isAllowedOpsWSOrigin(r, h.wsProxy) {
+		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		return nil, errors.New("websocket origin not allowed")
 	}
-	return requestUpgrader.Upgrade(w, r, responseHeader)
+	if len(responseHeader) > 0 {
+		maps.Copy(w.Header(), responseHeader)
+	}
+	// InsecureSkipVerify delegates Origin checking entirely to isAllowedOpsWSOrigin,
+	// which already evaluated trusted X-Forwarded-Host and missing-Origin policy.
+	return websocket.Accept(w, r, &websocket.AcceptOptions{
+		InsecureSkipVerify: true,
+		Subprotocols:       selectOpsWSSubprotocols(r),
+	})
 }
 
-// handleQPSWebSocket pushes cached payloads and pings while one reader handles
-// control frames and discards inbound data. A nil connection is ignored;
-// otherwise parentCtx and the realtime runtime are required.
+// selectOpsWSSubprotocols inspects client Sec-WebSocket-Protocol headers and
+// returns the highest-priority supported administrator subprotocol offered.
+// Returning a single preferred candidate ensures server preference order wins
+// even when the client lists sub2api-admin ahead of tokenrouter-admin.
+func selectOpsWSSubprotocols(r *http.Request) []string {
+	if r == nil {
+		return []string{opsWSSubprotocolPrimary, opsWSSubprotocolLegacy}
+	}
+	var offered []string
+	for _, headerVal := range r.Header.Values("Sec-WebSocket-Protocol") {
+		for token := range strings.SplitSeq(headerVal, ",") {
+			if trimmed := strings.TrimSpace(token); trimmed != "" {
+				offered = append(offered, trimmed)
+			}
+		}
+	}
+	if slices.Contains(offered, opsWSSubprotocolPrimary) {
+		return []string{opsWSSubprotocolPrimary}
+	}
+	if slices.Contains(offered, opsWSSubprotocolLegacy) {
+		return []string{opsWSSubprotocolLegacy}
+	}
+	return []string{opsWSSubprotocolPrimary, opsWSSubprotocolLegacy}
+}
+
+// closeWS attempts a close handshake with code and reason before terminating
+// the underlying socket immediately. Nil connections are ignored and teardown
+// errors are discarded because callers are ending this connection.
+func closeWS(conn *websocket.Conn, code websocket.StatusCode, reason string) {
+	if conn == nil {
+		return
+	}
+	// Attempt the protocol close frame first, then force immediate socket closure
+	// so disabled-monitoring teardown never blocks on an unresponsive peer.
+	_ = conn.Close(code, reason)
+	_ = conn.CloseNow()
+}
+
+// handleQPSWebSocket pushes cached payloads while background reader and
+// heartbeat goroutines process control frames and verify peer liveness. A nil
+// connection is ignored; otherwise parentCtx and the realtime runtime are
+// required.
 //
-// Pongs extend the read deadline, and a peer close queues a best-effort echo
-// before canceling the loop. The main loop serializes text, ping, and close
-// writes with a new deadline for each. Reader errors cancel it, and selected
-// write failures cancel and close immediately. Cleanup closes the socket before
-// joining the reader. Context cancellation can race with the close-frame queue,
-// so the available peer frame is used when observed and otherwise a
-// normal-close frame is attempted.
+// Inbound reads discard application data while coder/websocket answers peer
+// ping and close frames automatically. A separate heartbeat goroutine sends
+// periodic pings under qpsWSPongWait without stalling 2-second payload pushes.
+// Reader, ping, or payload-write failure cancels the shared context, closes the
+// transport immediately, and joins both goroutines before returning.
 func handleQPSWebSocket(parentCtx context.Context, conn *websocket.Conn, rt *ops.RealtimeRuntime) {
 	if conn == nil {
 		return
 	}
 
-	// Use one cancellation lifetime for the reader and writer loop, then close the
-	// connection before waiting so a blocked read can finish.
+	// Use one cancellation lifetime across reader, pinger, and writer, closing
+	// the transport before joining so blocked reads and pings wake promptly.
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
-	// Combine selected shutdown paths through one socket close; reader completion
-	// remains a separate join after closing and any final-frame attempt.
 	var closeOnce sync.Once
 	closeConn := func() {
 		closeOnce.Do(func() {
-			_ = conn.Close()
+			_ = conn.CloseNow()
 		})
 	}
 
-	closeFrameCh := make(chan []byte, 1)
-
 	var wg sync.WaitGroup
-	// Keep control-frame processing in one reader goroutine; its deferred
-	// cancellation notifies the writer loop when reads or deadline setup fail.
+	// Run continuous reads so coder/websocket processes inbound pong and close
+	// frames while enforcing the 1 KiB message cap on discarded client data.
 	wg.Go(func() {
 		defer cancel()
-
-		// Bound inbound application messages while discarding their content;
-		// continued reads are still needed for Gorilla to dispatch ping, pong, and
-		// close controls.
 		conn.SetReadLimit(qpsWSMaxReadBytes)
-		if err := conn.SetReadDeadline(time.Now().Add(qpsWSPongWait)); err != nil {
-			logger.LegacyPrintf("handler.admin.ops_ws", "[OpsWS] set read deadline failed: %v", err)
-			return
-		}
-		// Extend read readiness after a pong so a responding peer can remain
-		// connected across the periodic heartbeat intervals.
-		conn.SetPongHandler(func(string) error {
-			return conn.SetReadDeadline(time.Now().Add(qpsWSPongWait))
-		})
-		// Queue a peer close frame without blocking the reader, then cancel; the main
-		// writer can echo an available frame through its serialized write path.
-		conn.SetCloseHandler(func(code int, text string) error {
-			select {
-			case closeFrameCh <- websocket.FormatCloseMessage(code, text):
-			default:
-			}
-			cancel()
-			return nil
-		})
-
 		for {
-			_, _, err := conn.ReadMessage()
+			_, _, err := conn.Read(ctx)
 			if err != nil {
-				// Suppress diagnostics for expected closure codes while ending the reader
-				// for every read error; its deferred cancellation still wakes the writer.
-				if websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway, websocket.CloseNoStatusReceived) {
+				status := websocket.CloseStatus(err)
+				// Suppress diagnostics for local cancellation and ordinary peer closure
+				// codes while ending the reader loop on every read termination.
+				if ctx.Err() == nil &&
+					status != websocket.StatusNormalClosure &&
+					status != websocket.StatusGoingAway &&
+					status != websocket.StatusNoStatusRcvd {
 					logger.LegacyPrintf("handler.admin.ops_ws", "[OpsWS] read failed: %v", err)
 				}
 				return
+			}
+		}
+	})
+
+	// Run heartbeat pings in their own goroutine so waiting up to qpsWSPongWait
+	// for a pong never delays 2-second traffic pushes on the main loop.
+	wg.Go(func() {
+		pingTicker := time.NewTicker(qpsWSPingInterval)
+		defer pingTicker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-pingTicker.C:
+				pingCtx, pingCancel := context.WithTimeout(ctx, qpsWSPongWait)
+				err := conn.Ping(pingCtx)
+				pingCancel()
+				if err != nil {
+					if ctx.Err() == nil {
+						logger.LegacyPrintf("handler.admin.ops_ws", "[OpsWS] ping failed: %v", err)
+					}
+					cancel()
+					closeConn()
+					return
+				}
 			}
 		}
 	})
@@ -322,29 +321,6 @@ func handleQPSWebSocket(parentCtx context.Context, conn *websocket.Conn, rt *ops
 	pushTicker := time.NewTicker(qpsWSPushInterval)
 	defer pushTicker.Stop()
 
-	// Schedule ping controls independently of payload availability so a responding
-	// peer can renew its pong-driven read deadline even while the cache is empty.
-	pingTicker := time.NewTicker(qpsWSPingInterval)
-	defer pingTicker.Stop()
-
-	// Serialize application writes in this loop and set a new deadline for each;
-	// Gorilla permits its reader's control writes concurrently.
-	writeWithTimeout := func(messageType int, data []byte) error {
-		if err := conn.SetWriteDeadline(time.Now().Add(qpsWSWriteTimeout)); err != nil {
-			return err
-		}
-		return conn.WriteMessage(messageType, data)
-	}
-
-	// Use a normal close when no peer frame is available, and ignore the
-	// close-write error because socket closure and reader joining follow.
-	sendClose := func(closeFrame []byte) {
-		if closeFrame == nil {
-			closeFrame = websocket.FormatCloseMessage(websocket.CloseNormalClosure, "")
-		}
-		_ = writeWithTimeout(websocket.CloseMessage, closeFrame)
-	}
-
 	for {
 		select {
 		case <-pushTicker.C:
@@ -352,50 +328,42 @@ func handleQPSWebSocket(parentCtx context.Context, conn *websocket.Conn, rt *ops
 			if msg == nil {
 				continue
 			}
-			if err := writeWithTimeout(websocket.TextMessage, msg); err != nil {
+			writeCtx, writeCancel := context.WithTimeout(ctx, qpsWSWriteTimeout)
+			err := conn.Write(writeCtx, websocket.MessageText, msg)
+			writeCancel()
+			if err != nil {
 				logger.LegacyPrintf("handler.admin.ops_ws", "[OpsWS] write failed: %v", err)
 				// Cancel, close, and join after a payload-write failure so this handler
-				// cannot release admission counts while its reader still runs.
+				// cannot release admission counts while background goroutines still run.
 				cancel()
 				closeConn()
 				wg.Wait()
 				return
 			}
 
-		case <-pingTicker.C:
-			// A ping failure follows the same cancellation, socket-close, and
-			// reader-join sequence as a failed payload write.
-			if err := writeWithTimeout(websocket.PingMessage, nil); err != nil {
-				logger.LegacyPrintf("handler.admin.ops_ws", "[OpsWS] ping failed: %v", err)
-				cancel()
-				closeConn()
-				wg.Wait()
-				return
-			}
-
-		// Echo the queued peer frame before closing and joining the reader; the
-		// single writer owns the final application write.
-		case closeFrame := <-closeFrameCh:
-			sendClose(closeFrame)
-			closeConn()
-			wg.Wait()
-			return
-
-		// On cancellation, consume a peer frame only when already available, then
-		// attempt closure and join; racing signals can select the normal close.
 		case <-ctx.Done():
-			var closeFrame []byte
-			select {
-			case closeFrame = <-closeFrameCh:
-			default:
+			// When server shutdown canceled parentCtx before peer closure, send a
+			// best-effort normal close frame prior to immediate socket teardown.
+			if parentCtx.Err() != nil {
+				_ = conn.Close(websocket.StatusNormalClosure, "")
 			}
-			sendClose(closeFrame)
-
 			closeConn()
 			wg.Wait()
 			return
 		}
 	}
+}
+
+// configureWebSocket copies one handler's handshake and connection policy.
+// Trusted proxy strings are parsed into independent prefixes. Call during
+// handler construction before routing requests so each instance owns an
+// immutable policy snapshot.
+func (h *OpsHandler) configureWebSocket(options OpsWSOptions) {
+	prefixes, _ := parseTrustedProxyList(strings.Join(options.TrustedProxies, ","))
+	h.wsProxy = OpsWSProxyConfig{TrustProxy: options.TrustProxy, TrustedProxies: prefixes, OriginPolicy: options.OriginPolicy}
+	// Process configuration bounds these counts to int32 before the runtime's
+	// counters receive them, preventing a large positive ceiling from wrapping negative.
+	h.wsLimits = opsWSRuntimeLimits{MaxConns: int32(options.MaxConns), MaxConnsPerIP: int32(options.MaxConnsPerIP)}
 }
 
 // isAllowedOpsWSOrigin compares a supplied Origin hostname with the effective
@@ -408,13 +376,13 @@ func handleQPSWebSocket(parentCtx context.Context, conn *websocket.Conn, rt *ops
 // port are excluded from this comparison. The helper parses Origin as a URL but
 // imposes no scheme or userinfo check. An empty effective hostname rejects the
 // request, and hostWithoutPort supplies its separate textual fallback rules.
-func isAllowedOpsWSOrigin(r *http.Request) bool {
+func isAllowedOpsWSOrigin(r *http.Request, policy OpsWSProxyConfig) bool {
 	if r == nil {
 		return false
 	}
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
-		switch strings.ToLower(strings.TrimSpace(opsWSProxyConfig.OriginPolicy)) {
+		switch strings.ToLower(strings.TrimSpace(policy.OriginPolicy)) {
 		case OriginPolicyStrict:
 			return false
 		case OriginPolicyPermissive, "":
@@ -429,7 +397,7 @@ func isAllowedOpsWSOrigin(r *http.Request) bool {
 	}
 	originHost := strings.ToLower(parsed.Hostname())
 
-	trustProxyHeaders := shouldTrustOpsWSProxyHeaders(r)
+	trustProxyHeaders := shouldTrustOpsWSProxyHeaders(r, policy)
 	reqHost := hostWithoutPort(r.Host)
 	// A matching direct-peer policy permits the first forwarded host to override
 	// Host; absent or blank first components keep the direct request host.
@@ -452,18 +420,54 @@ func isAllowedOpsWSOrigin(r *http.Request) bool {
 // shouldTrustOpsWSProxyHeaders requires the trust switch and a valid direct
 // peer inside the configured prefix slice. Nil requests, malformed peers,
 // disabled trust, or no matching prefix reject forwarded-header use.
-func shouldTrustOpsWSProxyHeaders(r *http.Request) bool {
+func shouldTrustOpsWSProxyHeaders(r *http.Request, policy OpsWSProxyConfig) bool {
 	if r == nil {
 		return false
 	}
-	if !opsWSProxyConfig.TrustProxy {
+	if !policy.TrustProxy {
 		return false
 	}
 	peerIP, ok := requestPeerIP(r)
 	if !ok {
 		return false
 	}
-	return isAddrInTrustedProxies(peerIP, opsWSProxyConfig.TrustedProxies)
+	return isAddrInTrustedProxies(peerIP, policy.TrustedProxies)
+}
+
+// requestClientIP returns the first forwarded address component when valid and
+// the direct peer is trusted, otherwise its parsed direct address. A nil
+// request or unparseable direct address returns empty text.
+//
+// Trust is determined from RemoteAddr before X-Forwarded-For is considered.
+// Only its first component is tried, with surrounding brackets removed and
+// mapped IPv4 unmapped. An invalid first component returns to the direct-peer
+// path; later components are not searched. QPSWSHandler skips per-address
+// admission when this result is empty.
+func requestClientIP(r *http.Request, policy OpsWSProxyConfig) string {
+	if r == nil {
+		return ""
+	}
+
+	trustProxyHeaders := shouldTrustOpsWSProxyHeaders(r, policy)
+	if trustProxyHeaders {
+		xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
+		if xff != "" {
+			// Try the first forwarded component under the direct-peer trust decision.
+			// Invalid first text falls back to the peer instead of scanning later
+			// components.
+			xff = strings.TrimSpace(strings.Split(xff, ",")[0])
+			xff = strings.TrimPrefix(xff, "[")
+			xff = strings.TrimSuffix(xff, "]")
+			if addr, err := netip.ParseAddr(xff); err == nil && addr.IsValid() {
+				return addr.Unmap().String()
+			}
+		}
+	}
+
+	if peer, ok := requestPeerIP(r); ok && peer.IsValid() {
+		return peer.String()
+	}
+	return ""
 }
 
 // requestPeerIP parses RemoteAddr as host:port and otherwise retries it as a
@@ -491,42 +495,6 @@ func requestPeerIP(r *http.Request) (netip.Addr, bool) {
 	return addr.Unmap(), true
 }
 
-// requestClientIP returns the first forwarded address component when valid and
-// the direct peer is trusted, otherwise its parsed direct address. A nil
-// request or unparseable direct address returns empty text.
-//
-// Trust is determined from RemoteAddr before X-Forwarded-For is considered.
-// Only its first component is tried, with surrounding brackets removed and
-// mapped IPv4 unmapped. An invalid first component returns to the direct-peer
-// path; later components are not searched. QPSWSHandler skips per-address
-// admission when this result is empty.
-func requestClientIP(r *http.Request) string {
-	if r == nil {
-		return ""
-	}
-
-	trustProxyHeaders := shouldTrustOpsWSProxyHeaders(r)
-	if trustProxyHeaders {
-		xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
-		if xff != "" {
-			// Try the first forwarded component under the direct-peer trust decision.
-			// Invalid first text falls back to the peer instead of scanning later
-			// components.
-			xff = strings.TrimSpace(strings.Split(xff, ",")[0])
-			xff = strings.TrimPrefix(xff, "[")
-			xff = strings.TrimSuffix(xff, "]")
-			if addr, err := netip.ParseAddr(xff); err == nil && addr.IsValid() {
-				return addr.Unmap().String()
-			}
-		}
-	}
-
-	if peer, ok := requestPeerIP(r); ok && peer.IsValid() {
-		return peer.String()
-	}
-	return ""
-}
-
 // isAddrInTrustedProxies reports membership of a valid address in any supplied
 // prefix. Invalid addresses or no matching prefixes return false; this helper
 // performs no mapped-address or prefix-family normalization itself.
@@ -540,108 +508,6 @@ func isAddrInTrustedProxies(addr netip.Addr, trusted []netip.Prefix) bool {
 		}
 	}
 	return false
-}
-
-// loadOpsWSProxyConfigFromEnv reads startup trust and missing-Origin policy
-// with loopback prefixes, enabled trust, and permissive defaults. Blank values
-// leave those defaults in place.
-//
-// A supplied nonblank prefix list replaces the default even when every entry is
-// invalid, so an all-invalid list disables forwarded-header trust through empty
-// membership. Invalid boolean and policy values log diagnostics and retain
-// defaults. CIDR and single-address parsing follows parseTrustedProxyList,
-// whose mapped-address handling differs between those forms. Environment
-// changes after the global initializer do not refresh that stored configuration
-// automatically.
-func loadOpsWSProxyConfigFromEnv() OpsWSProxyConfig {
-	cfg := OpsWSProxyConfig{
-		TrustProxy:     true,
-		TrustedProxies: defaultTrustedProxies(),
-		OriginPolicy:   OriginPolicyPermissive,
-	}
-
-	if v := strings.TrimSpace(os.Getenv(envOpsWSTrustProxy)); v != "" {
-		if parsed, err := strconv.ParseBool(v); err == nil {
-			cfg.TrustProxy = parsed
-		} else {
-			// A malformed trust switch retains the enabled default, so prefix membership
-			// still controls whether forwarded fields are accepted.
-			logger.LegacyPrintf("handler.admin.ops_ws", "[OpsWS] invalid %s=%q (expected bool); using default=%v", envOpsWSTrustProxy, v, cfg.TrustProxy)
-		}
-	}
-
-	// Replace loopback defaults only for a nonblank list; an all-invalid supplied
-	// list remains empty and cannot trust any direct peer.
-	if raw := strings.TrimSpace(os.Getenv(envOpsWSTrustedProxies)); raw != "" {
-		prefixes, invalid := parseTrustedProxyList(raw)
-		if len(invalid) > 0 {
-			logger.LegacyPrintf("handler.admin.ops_ws", "[OpsWS] invalid %s entries ignored: %s", envOpsWSTrustedProxies, strings.Join(invalid, ", "))
-		}
-		cfg.TrustedProxies = prefixes
-	}
-
-	if v := strings.TrimSpace(os.Getenv(envOpsWSOriginPolicy)); v != "" {
-		normalized := strings.ToLower(v)
-		switch normalized {
-		case OriginPolicyStrict, OriginPolicyPermissive:
-			cfg.OriginPolicy = normalized
-		// An unsupported nonblank policy retains the permissive default and emits a
-		// diagnostic rather than installing another missing-Origin rule.
-		default:
-			logger.LegacyPrintf("handler.admin.ops_ws", "[OpsWS] invalid %s=%q (expected %q or %q); using default=%q", envOpsWSOriginPolicy, v, OriginPolicyStrict, OriginPolicyPermissive, cfg.OriginPolicy)
-		}
-	}
-
-	return cfg
-}
-
-// loadOpsWSRuntimeLimitsFromEnv reads default global 100 and per-address 20
-// ceilings, requiring a positive global native integer and a nonnegative
-// per-address integer. Blank or invalid values retain defaults with diagnostics
-// for invalid input.
-//
-// Accepted native integers are cast directly to int32 without range validation.
-// On a wider-int platform, large accepted values can wrap to zero or negative
-// values, changing the runtime's admission decision. Zero per-address value
-// deliberately disables that path. Global nonpositive runtime values also
-// bypass reservation, while the handler's deferred global release still
-// decrements its counter.
-func loadOpsWSRuntimeLimitsFromEnv() opsWSRuntimeLimits {
-	cfg := opsWSRuntimeLimits{
-		MaxConns:      defaultMaxWSConns,
-		MaxConnsPerIP: defaultMaxWSConnsPerIP,
-	}
-
-	if v := strings.TrimSpace(os.Getenv(envOpsWSMaxConns)); v != "" {
-		if parsed, err := strconv.Atoi(v); err == nil && parsed > 0 {
-			// Narrow after native parsing without an int32 bounds check; a wrapped
-			// nonpositive ceiling changes AcquireTotal into its bypass path.
-			cfg.MaxConns = int32(parsed)
-		} else {
-			// Reject malformed or nonpositive global text and keep the default admission
-			// ceiling; only successfully parsed native integers reach narrowing.
-			logger.LegacyPrintf("handler.admin.ops_ws", "[OpsWS] invalid %s=%q (expected int>0); using default=%d", envOpsWSMaxConns, v, cfg.MaxConns)
-		}
-	}
-	if v := strings.TrimSpace(os.Getenv(envOpsWSMaxConnsPerIP)); v != "" {
-		if parsed, err := strconv.Atoi(v); err == nil && parsed >= 0 {
-			// The accepted zero disables address limiting, and wider positive native
-			// values can also narrow to a nonpositive disabled value.
-			cfg.MaxConnsPerIP = int32(parsed)
-		} else {
-			// Keep the per-address default for malformed or negative input; the prior
-			// accepted branch separately permits zero as a disabled limit.
-			logger.LegacyPrintf("handler.admin.ops_ws", "[OpsWS] invalid %s=%q (expected int>=0); using default=%d", envOpsWSMaxConnsPerIP, v, cfg.MaxConnsPerIP)
-		}
-	}
-	return cfg
-}
-
-// defaultTrustedProxies returns newly parsed IPv4-loopback and IPv6-loopback
-// network prefixes.
-func defaultTrustedProxies() []netip.Prefix {
-	prefixes, _ := parseTrustedProxyList("127.0.0.0/8,::1/128")
-	return prefixes
 }
 
 // parseTrustedProxyList returns accepted masked prefixes and trimmed rejected

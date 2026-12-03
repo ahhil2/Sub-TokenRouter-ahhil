@@ -78,6 +78,7 @@ vi.mock('vue-i18n', async () => {
     ...actual,
     useI18n: () => ({
       t: (key: string) => key,
+      n: (value: number) => value.toLocaleString('en-US'),
     }),
   }
 })
@@ -110,8 +111,13 @@ const ModelWhitelistSelectorStub = defineComponent({
       type: Array,
       default: () => [],
     },
+    // providerId is the saved identity offered for upstream sync; undefined withholds it.
+    providerId: {
+      type: Number,
+      default: undefined,
+    },
   },
-  emits: ['update:modelValue'],
+  emits: ['update:modelValue', 'synced'],
   template: `
     <div>
       <button
@@ -401,6 +407,40 @@ function mountModal(provider = buildProvider()) {
 }
 
 describe('EditProviderModal', () => {
+  // Stored modes hydrate independently, and a saved provider can reopen with the
+  // same capabilities. A disabled Images protocol keeps its mode without enabling itself.
+  it('round-trips independent image modes while retaining disabled protocols', async () => {
+    const provider = buildProvider()
+    provider.credentials = {
+      ...provider.credentials,
+      upstream_protocols: ['openai_images_generations'],
+      images_generations_mode: 'non_streaming',
+      images_edits_mode: 'streaming',
+    }
+    const wrapper = mountModal(provider)
+    await flushPromises()
+    await wrapper.get('[data-settings-tab-button="request"]').trigger('click')
+    const row = wrapper.get('[data-setting-row="image-mode-openai_images_generations"]')
+    expect(row.get('select').element).toHaveProperty('value', 'non_streaming')
+    updateProviderMock.mockImplementation(async (_id, patch) => ({ ...provider, ...patch }))
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+    const saved = updateProviderMock.mock.calls.at(-1)?.[1]
+    expect(saved.credentials).toMatchObject({
+      images_generations_mode: 'non_streaming',
+      images_edits_mode: 'streaming',
+      upstream_protocols: ['openai_images_generations'],
+    })
+    wrapper.unmount()
+    const reopened = mountModal({ ...provider, ...saved })
+    await flushPromises()
+    await reopened.get('[data-settings-tab-button="request"]').trigger('click')
+    expect(
+      reopened.get('[data-setting-row="image-mode-openai_images_generations"] select').element,
+    ).toHaveProperty('value', 'non_streaming')
+    reopened.unmount()
+  })
+
   beforeEach(() => {
     updateProviderMock.mockReset()
     checkMixedChannelRiskMock.mockReset()
@@ -1005,7 +1045,16 @@ describe('EditProviderModal', () => {
         upstream_protocols:
           testCase.platform === 'zhipu'
             ? ['anthropic_messages', 'openai_chat_completions']
-            : ['anthropic_messages', 'openai_responses', 'openai_chat_completions'],
+            : testCase.platform === 'deepseek'
+              ? [
+                  'anthropic_messages',
+                  'openai_responses',
+                  'openai_chat_completions',
+                  'openai_alpha_search',
+                  'deepseek_search',
+                  'deepseek_fetch',
+                ]
+              : ['anthropic_messages', 'openai_responses', 'openai_chat_completions'],
         base_url: testCase.expectedBaseUrl,
         api_base_urls: testCase.expectedProtocolUrls,
       })
@@ -1909,6 +1958,68 @@ describe('EditProviderModal', () => {
     })
   })
 
+  // Reading the saved observation displays disabled routes too. A manual sync replaces
+  // those properties immediately, while the whitelist change is saved with the form.
+  it('shows Qoder model properties and saves the synchronized whitelist on update', async () => {
+    const provider = buildQoderProvider()
+    delete provider.credentials.model_mapping
+    const previous = {
+      key: 'old-route',
+      name: 'Previous model',
+      enabled: false,
+      default: false,
+      reasoning: false,
+      can_disable: false,
+      default_thinking: false,
+      efforts: null,
+      input_limit: 1000,
+      context_windows: null,
+      vision: false,
+    }
+    provider.qoder_model_catalog_status = { state: 'fresh', models: [], model_details: [previous] }
+    updateProviderMock.mockResolvedValue(provider)
+    const wrapper = mountModal(provider)
+    await flushPromises()
+    expect(wrapper.text()).toContain('Previous model')
+    expect(wrapper.text()).toContain('common.disabled')
+    const selector = wrapper.findComponent(ModelWhitelistSelectorStub)
+    selector.vm.$emit('synced', {
+      models: ['qwen4-max'],
+      sync_status: {
+        state: 'fresh',
+        model_details: [
+          {
+            ...previous,
+            key: 'qmodel_latest',
+            name: 'Qwen4-Max',
+            alias: 'qwen4-max',
+            enabled: true,
+            reasoning: true,
+            default_thinking: true,
+            default_effort: 'high',
+            efforts: ['low', 'high'],
+            input_limit: 1000000,
+            output_limit: 65536,
+            context_windows: [200000, 1000000],
+          },
+        ],
+      },
+    })
+    selector.vm.$emit('update:modelValue', ['qwen4-max'])
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Previous model')
+    expect(wrapper.text()).toContain('Qwen4-Max')
+    expect(wrapper.text()).toContain('1,000,000 / 65,536')
+    expect(wrapper.text()).toContain('low / high')
+    expect(updateProviderMock).not.toHaveBeenCalled()
+    await wrapper.get('form#edit-provider-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateProviderMock.mock.calls[0]?.[1]?.credentials.model_whitelist).toEqual([
+      'qwen4-max',
+    ])
+    wrapper.unmount()
+  })
+
   // A Qoder provider has no persisted model restrictions. Saving unrelated fields leaves
   // editor-generated defaults out of credentials so viewing the provider cannot create
   // restrictions.
@@ -2277,6 +2388,223 @@ describe('EditProviderModal', () => {
         .element.closest('[data-settings-tab]')
         ?.getAttribute('data-settings-tab'),
     ).toBe('basic')
+    wrapper.unmount()
+  })
+
+  // An OpenCode Go provider stores independent route overrides for both modes.
+  // Saving a cleared custom root retains its Go identity and both protocol maps.
+  it('preserves OpenCode mode and protocol overrides when editing credentials', async () => {
+    const provider = {
+      ...buildProvider(),
+      platform: 'opencode' as const,
+      credentials: {
+        api_key: 'oc_sk_test',
+        provider_mode: 'go',
+        base_url: 'https://relay.example/inference/go',
+        upstream_protocols: ['anthropic_messages', 'openai_chat_completions'],
+        opencode_model_protocols: {
+          payg: { 'minimax-m3': 'openai_chat_completions' },
+          go: { 'minimax-m3': 'anthropic_messages' },
+        },
+      },
+    }
+    const wrapper = mountModal(provider)
+    await flushPromises()
+    await wrapper.get('#edit-provider-base-url').setValue('')
+    await wrapper.get('form#edit-provider-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateProviderMock.mock.calls[0]?.[1]?.credentials).toEqual(
+      expect.objectContaining({
+        base_url: '',
+        provider_mode: 'go',
+        opencode_model_protocols: provider.credentials.opencode_model_protocols,
+      }),
+    )
+    wrapper.unmount()
+  })
+  // A saved OpenCode provider deletes an override, then the shared selector reports newly
+  // discovered models. Saving persists the reported catalog routes separately and leaves
+  // the manual deletion intact.
+  it('saves synchronized OpenCode catalog routes after deleting an override', async () => {
+    const provider = {
+      ...buildProvider(),
+      platform: 'opencode',
+      credentials: {
+        api_key: 'saved',
+        provider_mode: 'go',
+        base_url: 'https://saved.example',
+        opencode_model_protocols: { go: { custom: 'systemone' } },
+      },
+    }
+    const wrapper = mountModal(provider)
+    await flushPromises()
+    await wrapper.get('[data-settings-tab-button="models"]').trigger('click')
+    const selector = wrapper.getComponent(ModelWhitelistSelectorStub)
+    expect(selector.props('providerId')).toBe(1)
+    await wrapper
+      .get('[data-testid="opencode-fields"] button[aria-label="common.delete"]')
+      .trigger('click')
+    selector.vm.$emit('synced', {
+      models: ['custom', 'new'],
+      model_protocols: { custom: 'anthropic_messages', new: 'openai_responses' },
+    })
+    await wrapper.get('form#edit-provider-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateProviderMock.mock.calls[0]?.[1]?.credentials).toEqual(
+      expect.objectContaining({
+        base_url: 'https://saved.example',
+        provider_mode: 'go',
+        opencode_model_protocols: { payg: {}, go: {} },
+        opencode_catalog_protocols: {
+          payg: {},
+          go: { custom: 'anthropic_messages', new: 'openai_responses' },
+        },
+      }),
+    )
+    wrapper.unmount()
+  })
+
+  // A sync response either clears the current mode's accepted suggestions with an empty
+  // table or omits suggestions entirely. Saving preserves manual overrides and the other
+  // mode's accepted table, and omission keeps the current mode's table as well.
+  it.each([
+    { result: 'empty', suggestions: {} },
+    { result: 'omitted', suggestions: undefined },
+  ])('saves $result OpenCode protocol suggestions with mode isolation', async ({ suggestions }) => {
+    const provider = {
+      ...buildProvider(),
+      platform: 'opencode',
+      credentials: {
+        api_key: 'saved',
+        provider_mode: 'go',
+        opencode_model_protocols: { go: { manual: 'systemone' } },
+        opencode_catalog_protocols: {
+          payg: { other: 'openai_chat_completions' },
+          go: { 'retired-model': 'openai_responses' },
+        },
+      },
+    }
+    const wrapper = mountModal(provider)
+    await flushPromises()
+    const selector = wrapper.getComponent(ModelWhitelistSelectorStub)
+    selector.vm.$emit('synced', {
+      models: ['retired-model'],
+      ...(suggestions === undefined ? {} : { model_protocols: suggestions }),
+    })
+    await wrapper.get('form#edit-provider-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateProviderMock.mock.calls[0]?.[1]?.credentials).toEqual(
+      expect.objectContaining({
+        opencode_model_protocols: { payg: {}, go: { manual: 'systemone' } },
+        opencode_catalog_protocols: {
+          payg: { other: 'openai_chat_completions' },
+          go: suggestions ?? provider.credentials.opencode_catalog_protocols.go,
+        },
+      }),
+    )
+    expect(provider.credentials.opencode_catalog_protocols.go).toEqual({
+      'retired-model': 'openai_responses',
+    })
+    wrapper.unmount()
+  })
+
+  // A saved OpenCode provider with a blank root and one protocol override is opened. The
+  // root stays blank with the Go placeholder, the override is restored into its slot, and
+  // saving keeps both without filling in another platform's default address.
+  it('round-trips a blank OpenCode root and its protocol address overrides', async () => {
+    const provider = {
+      ...buildProvider(),
+      platform: 'opencode',
+      credentials: {
+        api_key: 'saved',
+        provider_mode: 'go',
+        api_base_urls: { gemini: 'https://relay.example/google/v1beta' },
+      },
+    }
+    const wrapper = mountModal(provider)
+    await flushPromises()
+    const baseUrl = wrapper.get('#edit-provider-base-url')
+    expect((baseUrl.element as HTMLInputElement).value).toBe('')
+    expect(baseUrl.attributes('placeholder')).toBe('https://opencode.ai/inference/go')
+    expect((wrapper.get('#edit-provider-endpoint-gemini').element as HTMLInputElement).value).toBe(
+      'https://relay.example/google/v1beta',
+    )
+    expect(wrapper.get('#edit-provider-endpoint-responses').attributes('placeholder')).toBe(
+      'https://opencode.ai/inference/go/openai/v1',
+    )
+    await wrapper.get('form#edit-provider-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateProviderMock.mock.calls[0]?.[1]?.credentials).toEqual(
+      expect.objectContaining({
+        base_url: '',
+        provider_mode: 'go',
+        api_base_urls: { gemini: 'https://relay.example/google/v1beta' },
+      }),
+    )
+    wrapper.unmount()
+  })
+
+  // Saved-provider sync reads stored credentials. Editing the forwarding address or
+  // entering a replacement key must withhold the saved identity from the selector and
+  // explain that saving comes first, for any API-key platform.
+  it.each(['base-url', 'api-key'])(
+    'withholds saved-provider sync after an unsaved %s change',
+    async (field) => {
+      const wrapper = mountModal()
+      await flushPromises()
+      await wrapper.get('[data-settings-tab-button="models"]').trigger('click')
+      expect(wrapper.getComponent(ModelWhitelistSelectorStub).props('providerId')).toBe(1)
+      expect(wrapper.find('[data-testid="model-sync-save-first"]').exists()).toBe(false)
+
+      await wrapper
+        .get(field === 'base-url' ? '#edit-provider-base-url' : '#edit-provider-api-key')
+        .setValue(field === 'base-url' ? 'https://unsaved.example' : 'sk-replacement')
+
+      expect(wrapper.getComponent(ModelWhitelistSelectorStub).props('providerId')).toBeUndefined()
+      expect(wrapper.get('[data-testid="model-sync-save-first"]').text()).toContain(
+        'admin.providers.saveBeforeSync',
+      )
+      wrapper.unmount()
+    },
+  )
+
+  // An OpenCode provider switches service mode before saving. The mode is part of the
+  // sync destination, so the saved identity is withheld until the new mode is saved.
+  it('withholds saved-provider sync after an unsaved OpenCode mode change', async () => {
+    const provider = {
+      ...buildProvider(),
+      platform: 'opencode',
+      credentials: { api_key: 'saved', provider_mode: 'payg', base_url: '' },
+    }
+    const wrapper = mountModal(provider)
+    await flushPromises()
+    wrapper.getComponent({ name: 'SettingsSegmented' }).vm.$emit('update:modelValue', 'go')
+    await flushPromises()
+    await wrapper.get('[data-settings-tab-button="models"]').trigger('click')
+    expect(wrapper.getComponent(ModelWhitelistSelectorStub).props('providerId')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  // Antigravity AI Credits overage forwarding governs outbound request behavior rather
+  // than group membership or proxy routing. The toggle mounts inside the request tab
+  // panel instead of the basic tab panel.
+  it('places Antigravity allow-overages toggle in the request tab', async () => {
+    const provider = {
+      ...buildProvider(),
+      platform: 'antigravity' as const,
+      type: 'oauth' as const,
+      credentials: { project_id: 'demo-project' },
+      extra: { allow_overages: true },
+    }
+    const wrapper = mountModal(provider)
+    await flushPromises()
+
+    expect(
+      wrapper
+        .get('#edit-provider-allow-overages')
+        .element.closest('[data-settings-tab]')
+        ?.getAttribute('data-settings-tab'),
+    ).toBe('request')
     wrapper.unmount()
   })
 })

@@ -29,12 +29,14 @@ TokenRouter 是从上游 Sub2API 持续演进而来的 AI API 网关和管理平
 
 ## 运行时组成
 
+TokenRouter 按单实例部署：一个后端进程和一个前端实例，前后端作为同一版本整体升级。前端可以嵌入后端二进制，也可以由独立静态服务器交付；交付方式不改变部署数量和升级约定。
+
 | 组件 | 职责 | 持久性和依赖 |
 | --- | --- | --- |
 | Go 服务 | Gin HTTP 入口、业务服务、上游客户端、后台 worker 和管理 API | 主进程；用 Wire 装配 handler、service、repository 和基础设施 |
 | Vue 3 前端 | 用户和管理员控制台、公开页面和首次设置界面 | Vite 构建；发布构建可以嵌入 Go 二进制，开发时可以单独运行 |
 | PostgreSQL | 用户、路由、订单、订阅、用量、任务、运行设置和审计等主数据 | 由 Ent schema、手写 repository 和前向 SQL 迁移维护 |
-| Redis | 缓存、限流、并发计数、会话和粘性状态、分布式锁、队列和跨实例失效通知 | 运行依赖；业务数据以 PostgreSQL 为准。Redis 故障时，部分功能按安全要求关闭或降级 |
+| Redis | 缓存、限流、并发计数、会话和粘性状态、任务锁、队列和缓存失效通知 | 运行依赖；业务数据以 PostgreSQL 为准。Redis 故障时，部分功能按安全要求关闭或降级 |
 | 对象或文件存储 | 批量图片、备份等大对象 | 按功能使用本地数据目录、S3 兼容存储或供应商的对象存储；生命周期见各专题文档 |
 | 外部上游 | Anthropic、OpenAI、Gemini、Grok、Qoder 等模型服务 | 经平台适配器访问；可调度范围由提供商能力、代理、价格配置和分组共同决定 |
 
@@ -52,7 +54,7 @@ Go 模块路径是 `github.com/TokenFlux/TokenRouter`。后端 Go 版本以 `bac
 | `backend/internal/<module>/` | 各业务模块的用例，以及对应的 PostgreSQL、Redis、HTTP 和 provider 适配 | 通用技术实现放在 infra；各模块职责见下方链接的模块地图 |
 | `backend/ent/schema/` | 主要持久实体的 Ent schema 源文件 | `backend/ent/` 下其余文件大多是生成代码 |
 | `backend/migrations/` | 已发布数据库的前向演进 | SQL 嵌入二进制，按文件名顺序执行；已应用的文件保持原样 |
-| `backend/internal/config/` | 启动配置结构、默认值、环境变量映射和校验 | 数据库里的运行时设置由 settings 和各模块的读取器管理，和启动配置是两套东西 |
+| `backend/internal/config/` | 启动配置结构、版本升级、显式环境引用和校验 | 数据库里的运行时设置由 settings 和各模块的读取器管理，和启动配置是两套东西 |
 | `frontend/src/` | Vue 应用、路由、API 客户端、Pinia store、视图、组件和 i18n | 后端接口变化时，通常要同步类型、调用方和前端测试 |
 | `deploy/` | Compose、安装脚本、反向代理基线和运行配置示例 | 和根目录 Dockerfile、GoReleaser、workflow 一起决定发布形态 |
 | `.github/workflows/` | 后端 CI、安全扫描和 release 自动化 | 实际的工具链版本和发布触发条件以 workflow 为准 |
@@ -77,7 +79,7 @@ Go 模块路径是 `github.com/TokenFlux/TokenRouter`。后端 Go 版本以 `bac
 | 上游模型 | 最终发给供应商的模型名或路由键；可以和客户端模型、计费模型不同 |
 | 使用记录（Usage Log） | 一次请求的归属、实际执行平台、模型链、token 和媒体用量、价格、状态和诊断信息；聚合和运维查询都从这里取数 |
 | 权益 | 可以消费的余额、订阅窗口、额度包、团队限制或 Key 自身配额；结算时按策略综合判断 |
-| 运行时设置（Setting） | 存在 PostgreSQL、可以在管理端修改的站点或功能策略；和启动时的 YAML、环境变量配置有不同的生命周期 |
+| 运行时设置（Setting） | 存在 PostgreSQL、可以在管理端修改的站点或功能策略；和启动时的版本化 YAML 配置有不同的生命周期 |
 
 提供商（Provider）专指本地配置的上游接入。用户登录账户、Google Service Account、支付渠道账户和第三方协议里的 `account` 字段保持各自原来的含义。SDK 对象、官方域名、授权端点和上游错误原文照原样保留。
 
@@ -100,7 +102,7 @@ Go 模块路径是 `github.com/TokenFlux/TokenRouter`。后端 Go 版本以 `bac
 
 1. 对外或跨模块行为，先看当前任务、路由和接口实现、可执行的接口测试和前端调用方。
 2. 数据结构看 Ent schema、SQL 迁移和 repository 查询。生成的 Ent 文件用来核对结果，修改时改 schema 源文件。
-3. 启动配置看 `backend/internal/config/config.go`、部署示例和配置测试；运行时设置看 Setting service、handler 和对应的前端页面。
+3. 启动配置看 `backend/internal/config/`、部署示例和配置测试；运行时设置看 Setting service、handler 和对应的前端页面。
 4. 构建、测试和发布看 manifest、Makefile、GoReleaser 和 `.github/workflows/`。
 5. Project Doc 记录综合多个文件后得出的当前结论。它和代码冲突时，先记为待核实的不一致，再用测试、调用方和提交历史确认实际行为。
 

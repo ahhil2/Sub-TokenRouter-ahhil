@@ -21,6 +21,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
@@ -101,6 +102,7 @@ func (h *OpenAITextHandler) Responses(c *gin.Context) {
 	}
 
 	// Read the body after authentication and dependency validation.
+
 	body, err := ReadLenientJSONRequestBodyWithPrealloc(c.Request, h.options.MaxBodyBytes)
 	if err != nil {
 		if maxErr, ok := openAITextMaxBytesError(err); ok {
@@ -112,6 +114,7 @@ func (h *OpenAITextHandler) Responses(c *gin.Context) {
 			return
 		}
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to read request body")
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", RequestBodyReadErrorMessage(err))
 		return
 	}
 
@@ -126,6 +129,7 @@ func (h *OpenAITextHandler) Responses(c *gin.Context) {
 	recordIngressValidate := func() {
 		timing.ObserveSubstage(c.Request.Context(), "ingress_validate_ms", time.Since(ingressValidateStart)-bootstrapElapsed)
 	}
+	rawClientBody := body
 	body, ok = h.normalizeOpenAIResponsesCompactRequest(c, reqLog, body)
 	if !ok {
 		recordIngressValidate()
@@ -138,15 +142,22 @@ func (h *OpenAITextHandler) Responses(c *gin.Context) {
 	stopCompactKeepalive := h.backend.StartCompact(c, h.options.CompactKeepaliveInterval)
 	defer stopCompactKeepalive()
 
-	// Validate request JSON.
-	if !gjson.ValidBytes(body) {
+	// Validate the original client JSON before accepting any compact-rewritten
+	// copy so compact normalization cannot collapse duplicate or ambiguous keys.
+	if err := wirejson.ValidateRequestObject(rawClientBody); err != nil {
 		recordIngressValidate()
-		LogRequestBodyParseFailure(reqLog, body, nil)
-		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
+		LogRequestBodyParseFailure(reqLog, rawClientBody, err)
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", RequestBodyParseErrorMessage(err))
 		return
 	}
-	// Retain prompt-replaced bytes before effort, notification and bootstrap
-	// edits; affinity and cyber checks later use this view of the admitted input.
+	if err := wirejson.ValidateRequestObject(body); err != nil {
+		recordIngressValidate()
+		LogRequestBodyParseFailure(reqLog, body, err)
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", RequestBodyParseErrorMessage(err))
+		return
+	}
+	// Retain prompt-replaced bytes for identity before effort and bootstrap
+	// edits; affinity and cyber checks later use this view of the admitted client input.
 	body = h.prompt.ApplyUserPromptReplacementToBody(c.Request.Context(), body, "openai_responses")
 	sessionHashBody := body
 
@@ -172,6 +183,9 @@ func (h *OpenAITextHandler) Responses(c *gin.Context) {
 	} else if changed {
 		body = cappedBody
 	}
+	isCodexClient := openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator")) || h.options.ForceCodexCLI
+	// Repair automation, delegation, and official Codex standalone missing-call-ID
+	// outputs in one pass; session identity retains the pre-repair bytes.
 	bootstrapStart := time.Now()
 	notificationCount := 0
 	// The private principal identifies the API-key caller; Subject can identify
@@ -208,21 +222,26 @@ func (h *OpenAITextHandler) Responses(c *gin.Context) {
 	// Legacy automation accepts a broader bootstrap format. Selected callers use
 	// the notification rules above so a declined item cannot become user input
 	// after another notification has removed a blocker from the tool history.
-	if !notificationsEnabled {
-		if normalizedBody, changed := h.backend.NormalizeBootstrap(body, false); changed {
-			body = normalizedBody
-			reqLog.Info("openai.codex_automation_bootstrap_normalized",
-				zap.String("normalization", "call_output_to_user_message"),
-			)
-		}
+	var bootstrapResult requeststate.CodexBootstrapNormalizationResult
+	if notificationsEnabled {
+		var changed bool
+		body, changed = requeststate.NormalizeCodexDelegationBootstrap(body)
+		bootstrapResult.DelegationChanged = changed
+	} else {
+		// Ambient notices follow the authenticated actor setting even for official
+		// Codex clients. Legacy automation and delegation retain their narrower recognition.
+		body, bootstrapResult = h.backend.NormalizeBootstraps(body, false)
 	}
-	// Delegation bootstrap has its own input repair. Adopt its changed bytes
-	// for forwarding while the saved session view keeps identity before bootstrap normalization.
-	if normalizedBody, changed := h.backend.NormalizeBootstrap(body, true); changed {
-		body = normalizedBody
-		reqLog.Info("openai.codex_delegation_bootstrap_normalized",
-			zap.String("normalization", "call_output_to_user_message"),
-		)
+	if bootstrapResult.AutomationChanged {
+		reqLog.Info("openai.codex_automation_bootstrap_normalized", zap.String("normalization", "call_output_to_user_message"))
+	}
+	if bootstrapResult.DelegationChanged {
+		reqLog.Info("openai.codex_delegation_bootstrap_normalized", zap.String("normalization", "call_output_to_user_message"))
+	}
+	if isCodexClient {
+		// Official clients can carry orphan context after compaction. Notification
+		// records have their own actor gate and remain excluded from this repair.
+		body, _ = requeststate.NormalizeCodexStandaloneOutputs(body)
 	}
 	bootstrapElapsed = time.Since(bootstrapStart)
 	timing.ObserveSubstage(c.Request.Context(), "bootstrap_ms", bootstrapElapsed)
@@ -302,6 +321,12 @@ func (h *OpenAITextHandler) Responses(c *gin.Context) {
 		return
 	}
 
+	// Capture the post-policy request effort before planning so provider
+	// effort_model_mapping rules participate in route resolution and selection.
+	c.Request = c.Request.WithContext(requeststate.WithRoutingReasoningEffort(
+		c.Request.Context(),
+		requeststate.ExtractRoutingReasoningEffort(body, protocol.ProtocolOpenAIResponses),
+	))
 	// Group model G controls image concurrency and endpoint capability; client model R identifies logs and
 	// sessions.
 	// Store the group and mapped model in the execution plan.
@@ -316,7 +341,7 @@ func (h *OpenAITextHandler) Responses(c *gin.Context) {
 	// Client-declared image intent controls permissions, concurrency, and provider capability; broader intent
 	// guides tools and billing.
 	imageIntent := h.backend.ExplicitImageIntent("/v1/responses", routingModel, forwardBody)
-	selectionCtx := media.WithResponsesImageSelection(c.Request.Context(), forwardBody, openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator")) || h.options.ForceCodexCLI)
+	selectionCtx := media.WithResponsesImageSelection(c.Request.Context(), forwardBody, isCodexClient)
 	if imageIntent {
 		// Use group-mapped client image intent for the image-family concurrency marker.
 		selectionCtx = h.backend.ImageContext(selectionCtx)

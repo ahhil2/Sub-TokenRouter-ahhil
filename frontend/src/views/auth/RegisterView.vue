@@ -121,10 +121,9 @@
               :disabled="registrationActionDisabled"
               class="input input-has-icon input-has-icon-right"
               :class="{
-                'border-green-500 focus:border-green-500 focus:ring-green-500':
+                'border-green-500 dark:border-green-500 focus-visible:border-green-500 dark:focus-visible:border-green-500':
                   invitationValidation.valid,
-                'border-red-500 focus:border-red-500 focus:ring-red-500':
-                  invitationValidation.invalid || errors.invitation_code,
+                'input-error': invitationValidation.invalid || errors.invitation_code,
               }"
               :placeholder="t('auth.invitationCodePlaceholder')"
               @input="handleInvitationCodeInput"
@@ -213,9 +212,9 @@
               :disabled="registrationActionDisabled"
               class="input input-has-icon input-has-icon-right"
               :class="{
-                'border-green-500 focus:border-green-500 focus:ring-green-500':
+                'border-green-500 dark:border-green-500 focus-visible:border-green-500 dark:focus-visible:border-green-500':
                   promoValidation.valid,
-                'border-red-500 focus:border-red-500 focus:ring-red-500': promoValidation.invalid,
+                'input-error': promoValidation.invalid,
               }"
               :placeholder="t('auth.promoCodePlaceholder')"
               @input="handlePromoCodeInput"
@@ -367,10 +366,7 @@
     <template #footer>
       <p class="text-gray-500 dark:text-dark-400">
         {{ t('auth.alreadyHaveAccount') }}
-        <router-link
-          to="/login"
-          class="font-medium text-primary-600 transition-colors hover:text-primary-500 dark:text-primary-400 dark:hover:text-primary-300"
-        >
+        <router-link to="/login" class="font-medium text-link">
           {{ t('auth.signIn') }}
         </router-link>
       </p>

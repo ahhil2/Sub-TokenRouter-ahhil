@@ -12,6 +12,9 @@ import { initTheme, setThemeMode, useTheme } from '@/composables/useTheme'
  * the mobile navigation drawer.
  */
 
+vi.mock('@/stores/plugins', () => ({
+  usePluginsStore: () => ({ plugins: [], navigationItems: [] }),
+}))
 vi.mock('vue-router', () => ({
   useRoute: () => ({ path: '/dashboard', fullPath: '/dashboard' }),
 }))
