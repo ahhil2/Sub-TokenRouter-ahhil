@@ -27,7 +27,8 @@ import (
 
 // TestOpenAIMediaPricingUsesModifierOnlyCards combines media catalog token
 // prices with Fast, Flex, Max, and time modifiers. It checks inherited catalog
-// source, token mode, combined base cost, and the supplied token user rate.
+// source, token mode, Flex/Max/time factors, and the supplied user rate. Fast
+// keeps the standard token amount even when the card contains a legacy factor.
 func TestOpenAIMediaPricingUsesModifierOnlyCards(t *testing.T) {
 	for _, media := range []string{"image", "video"} {
 		model := "gpt-image-1"
@@ -41,7 +42,6 @@ func TestOpenAIMediaPricingUsesModifierOnlyCards(t *testing.T) {
 					factor, tier, effort := 1.0, "", ""
 					if kind == "fast" || kind == "combined" {
 						card.FastMultiplier, tier = testPtrFloat64(2), "priority"
-						factor *= 2
 					}
 					if kind == "flex" {
 						card.FlexMultiplier, tier = testPtrFloat64(0.4), "flex"

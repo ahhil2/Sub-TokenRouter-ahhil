@@ -1086,7 +1086,7 @@ export default {
       force: 'Force Fast',
       forceUltrafast: 'Force Ultra Fast',
       forceOff: 'Force Fast / Ultra Fast off',
-      hint: 'Force off removes Fast and Ultra Fast and prevents API keys from re-enabling them. API keys may disable a group-forced tier. Global filter, block, and force rules take precedence.',
+      hint: 'Fast / Ultra Fast controls the request tier. Customer charges use model prices and billing multipliers. Force off removes Fast and Ultra Fast and prevents API keys from re-enabling them. API keys may disable a group-forced tier. Global filter, block, and force rules take precedence.',
     },
     invalidRequestFallback: {
       title: 'Invalid Request Fallback Group',

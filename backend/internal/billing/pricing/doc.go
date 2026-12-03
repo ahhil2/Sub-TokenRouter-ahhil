@@ -16,7 +16,8 @@
 //   - card.go, card_resolution.go, and resolve.go define cards, match
 //     models, validate intervals, and apply overrides.
 //   - calculate.go and types.go calculate costs and describe display and
-//     settlement records.
+//     settlement records. customer_pricing.go selects standard acceleration
+//     prices for customer charges and quotes while retaining provider cost rules.
 //   - catalog_types.go, catalog_parse.go, catalog_rules.go,
 //     catalog_extensions.go, and catalog_query.go retain catalog
 //     presence, parse entries, derive rules, and query full identities.

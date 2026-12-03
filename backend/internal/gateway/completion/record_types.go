@@ -209,9 +209,8 @@ type GroupSnapshot struct {
 	// Location controls peak-window interpretation. SnapshotKey retains this
 	// pointer, so callers treat the supplied timezone object as immutable data.
 	Location *time.Location
-	// FreeOpenAIFast enables Standard customer funding; SupportsOpenAIFast
-	// confirms group applicability. Provider identity and billed tier complete
-	// the eligibility check before customer allocation changes.
+	// FreeOpenAIFast and SupportsOpenAIFast retain legacy snapshot values for
+	// compatibility. Customer acceleration prices use standard amounts for either value.
 	FreeOpenAIFast, SupportsOpenAIFast bool
 	// WebSearchPricePerCall: Alpha search dollars per call.
 	// SearchPricePer1k: search dollars per thousand operations.

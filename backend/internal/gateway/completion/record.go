@@ -413,37 +413,6 @@ func (s *Recorder) RecordOpenAI(ctx context.Context, input *Input) error {
 		cost = &CostBreakdown{BillingMode: mode}
 	}
 
-	// Recalculate a standard user base independently of the premium model cost,
-	// then pass that base to subscription/balance allocation while statistics retain TotalCost.
-	var billingBaseAmountUSD *float64
-	if GroupBillsOpenAIFastAtStandard(apiKey, billingProvider, serviceTier) && cost != nil {
-		standardCost, standardErr := s.CalculateOpenAIRecordUsageCostAt(
-			ctx,
-			result,
-			apiKey,
-			billingModels,
-			multiplier,
-			imageMultiplier,
-			videoMultiplier,
-			baseMultiplier,
-			tokens,
-			"",
-			rateNow,
-		)
-		if standardErr != nil {
-			if !IsUsagePricingUnavailableError(standardErr) {
-				return standardErr
-			}
-			// A missing standard price makes the user allocation base zero; premium TotalCost
-			// remains available to provider statistics and its separate quota-cost calculation.
-			s.observeEvent(BillingEvent{Kind: "standard_pricing_missing", Component: "service.openai_gateway", RequestID: input.RequestID, Err: standardErr})
-			standardCost = &CostBreakdown{}
-		}
-		standardBase := standardCost.TotalCost
-		billingBaseAmountUSD = &standardBase
-		cost.ActualCost = standardCost.ActualCost
-	}
-
 	// This preliminary subscription choice supplies row metadata before Apply; an
 	// applied transaction result replaces it with the allocation that actually funded usage.
 	isSubscriptionBilling := subscription != nil
@@ -618,7 +587,6 @@ func (s *Recorder) RecordOpenAI(ctx context.Context, input *Input) error {
 			BalanceRateMultiplier:           balanceMultiplier,
 			RateMultipliersResolved:         true,
 			QuotaUpdates:                    input.QuotaUpdates,
-			BillingBaseAmountUSD:            billingBaseAmountUSD,
 		})
 		return err
 	}()

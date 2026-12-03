@@ -49,7 +49,7 @@ type BillingSettingsPatch struct {
 	// LongContextPricingEnabled, BatchImageDiscountMultiplier, and
 	// BatchImageHoldMultiplier retain omitted pointer values. Supplied false and
 	// zero remain present, and Apply checks discount and hold factors together.
-	FreeOpenAIFast               *bool    // charge eligible OpenAI Fast at Standard
+	FreeOpenAIFast               *bool    // stored legacy Fast compatibility flag
 	LongContextPricingEnabled    *bool    // enable built-in long-context pricing
 	BatchImageDiscountMultiplier *float64 // batch image settlement scaling factor
 	// BatchImageHoldMultiplier cannot be below the merged discount factor. A

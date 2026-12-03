@@ -38,11 +38,11 @@ type billingSettingsRequest struct {
 	PeakStart          *string  `json:"peak_start"`           // inclusive local peak start
 	PeakEnd            *string  `json:"peak_end"`             // exclusive local peak end
 	PeakRateMultiplier *float64 `json:"peak_rate_multiplier"` // peak token price factor
+	// FreeOpenAIFast updates a legacy compatibility field. Customer acceleration
+	// uses standard prices for either value; nil retains the stored field.
+	FreeOpenAIFast *bool `json:"free_openai_fast"`
 	// LongContextPricingEnabled controls catalog context rules; configured
 	// price-card intervals remain applicable when the supplied setting is false.
-	// FreeOpenAIFast selects Standard customer funding for premium OpenAI
-	// Fast usage. Nil retains the currently configured billing policy.
-	FreeOpenAIFast            *bool `json:"free_openai_fast"`
 	LongContextPricingEnabled *bool `json:"long_context_pricing_enabled"` // built-in context pricing patch
 	// BatchImageDiscountMultiplier and BatchImageHoldMultiplier scale batch
 	// settlement and reservation amounts. Nil retains the current factors;

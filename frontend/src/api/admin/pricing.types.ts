@@ -10,7 +10,7 @@ export interface BillingSettings {
   peak_start: string // Peak start in HH:mm.
   peak_end: string // Peak end in HH:mm.
   peak_rate_multiplier: number // Peak rate multiplier.
-  free_openai_fast: boolean // Standard customer prices for OpenAI Fast.
+  free_openai_fast: boolean // Legacy stored flag; customer acceleration uses standard prices.
   long_context_pricing_enabled: boolean // Long-context pricing activation switch.
   batch_image_discount_multiplier: number // Batch image settlement multiplier.
   batch_image_hold_multiplier: number // Batch image reservation multiplier.

@@ -182,6 +182,8 @@ Images 响应中的 GIF 项按实际字节校正 `data[].size`。当全部输出
 2. 对已有档位执行系统规则，按付款用户、认证方式和上游型号匹配。过滤、阻断或强制动作立即生效。系统放行后，分组 `force_off` 移除加速档位并结束判定。
 3. 其余情况再应用 Key 策略。Key 的 `force_on` 保留分组强制的 Ultrafast，`force_ultrafast` 需要 OpenAI 上游和声明 Ultrafast 的模型价格。Key 新引入的档位再次接受系统规则检查。
 
+Fast 和 Ultrafast 策略负责选择出站服务档位，用户单价由模型价格配置和基础目录价确定。加速档位的用户计费倍率固定为 1，分组或用户结算倍率另行计算。提供商成本按独立成本规则记录，具体见[共享模型价卡与计费设置](../domains/routing_and_billing.md#group_model_pricing)。
+
 公开分组接口不暴露该管理字段。认证快照缓存与失效见[提供商调度与缓存一致性](../architecture/provider_scheduling_and_cache.md)。
 
 ### 推理档位上限

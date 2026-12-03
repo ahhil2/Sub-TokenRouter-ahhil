@@ -45,8 +45,8 @@ type BillingSettings struct {
 	// because they are card prices.
 	// built-in context-pricing selection flag
 	LongContextPricingEnabled bool `json:"long_context_pricing_enabled"`
-	// FreeOpenAIFast uses Standard prices for eligible OpenAI Fast customer
-	// charges. Reported Fast costs and provider spending retain their premium prices.
+	// FreeOpenAIFast retains the stored legacy policy for compatibility. Customer
+	// Fast and Ultrafast charges use standard prices for either value.
 	FreeOpenAIFast bool `json:"free_openai_fast"`
 	// batch-image estimated cost discount factor
 	BatchImageDiscountMultiplier float64 `json:"batch_image_discount_multiplier"`

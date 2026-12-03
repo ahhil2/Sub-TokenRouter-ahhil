@@ -20,7 +20,7 @@ import (
 
 // TestPricingDisplayPreservesDefaultRanges supplies reversed manual intervals
 // with a priced default and Fast multiplier. It checks displayed gap
-// boundaries, the first source interval, Fast ratios, and billed amounts at
+// boundaries, the first source interval, equal Fast prices, and billed amounts at
 // selected context endpoints.
 func TestPricingDisplayPreservesDefaultRanges(t *testing.T) {
 	for _, source := range []string{"channel"} {
@@ -56,7 +56,7 @@ func TestPricingDisplayPreservesDefaultRanges(t *testing.T) {
 				}
 				// Displayed USD-per-token rates use an absolute tolerance
 				// for multiplier rounding.
-				require.InDelta(t, display.ContextIntervals[i].InputPricePerToken*3, display.ContextIntervals[i].FastInputPricePerToken, 1e-12)
+				require.InDelta(t, display.ContextIntervals[i].InputPricePerToken, display.ContextIntervals[i].FastInputPricePerToken, 1e-12)
 			}
 			for _, count := range []int{50, 100, 101, 150, 151, 200, 201, 300, 301} {
 				var displayed float64

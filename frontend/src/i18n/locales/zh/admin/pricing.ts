@@ -557,6 +557,7 @@ export default {
       fastModeMultiplier: 'Fast 模式倍率',
       fastModeMultiplierPlaceholder: '例如 2',
       fastModeMultiplierRequiresPrice: '模型 {models} 配置 Fast 模式倍率时，必须至少填写一项价格',
+      accelerationPriceHint: '按设定的模型单价计费，加速档位不调整单价或倍率。',
       fastMultiplier: 'Fast / Priority 倍率',
       flexMultiplier: 'Flex 倍率',
       maxReasoningEffortMultiplier: 'Max 推理倍率',

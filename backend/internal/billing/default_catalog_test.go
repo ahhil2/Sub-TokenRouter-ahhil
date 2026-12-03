@@ -363,8 +363,9 @@ func TestDefaultPriceV2ServiceTierFlexVisibility(t *testing.T) {
 }
 
 // TestDefaultAndMarketplaceQuotesShareDatedTierAvailability exercises both
-// sides of midnight in the rule's market timezone. Each quote must use its
-// calculator clock for tier availability and for all displayed amounts.
+// sides of midnight in the rule's market timezone. Both quotes use their
+// calculator clock for availability; the marketplace uses standard customer
+// acceleration prices while the administrator catalog reports provider tier prices.
 func TestDefaultAndMarketplaceQuotesShareDatedTierAvailability(t *testing.T) {
 	const boundary = "2032-07-01"
 	catalog := defaultCatalogStub{entries: map[string]*pricing.CatalogModelPricing{
@@ -400,7 +401,7 @@ func TestDefaultAndMarketplaceQuotesShareDatedTierAvailability(t *testing.T) {
 			require.NotContains(t, amounts, "flex_input")
 			require.Equal(t, 4.0, amounts["fast_input"])
 			require.Nil(t, market.Flex)
-			require.Equal(t, 4e-6, market.FastInputPricePerToken)
+			require.Equal(t, 2e-6, market.FastInputPricePerToken)
 		}
 	}
 }

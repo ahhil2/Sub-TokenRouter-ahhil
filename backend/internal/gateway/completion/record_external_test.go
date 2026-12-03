@@ -3,6 +3,7 @@ package completion_test
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1981,11 +1982,11 @@ func TestGatewayServiceRecordUsage_FastSpeedDowngradedByUpstreamResponse(t *test
 	require.InDelta(t, standardCost.TotalCost, usageRepo.LastLog.TotalCost, 1e-10)
 }
 
-// TestGatewayServiceRecordUsage_FastSpeedHonouredKeepsPremium supplies matching
+// TestGatewayServiceRecordUsage_FastSpeedKeepsStandardPrice supplies matching
 // outbound and observed fast tiers through a production-style resolver. It
-// checks the retained fast label and base cost matching the premium calculator
-// result.
-func TestGatewayServiceRecordUsage_FastSpeedHonouredKeepsPremium(t *testing.T) {
+// checks the retained fast label and standard customer amount, with the
+// provider catalog still available for premium cost calculation.
+func TestGatewayServiceRecordUsage_FastSpeedKeepsStandardPrice(t *testing.T) {
 	usageRepo := &completiontestkit.BestEffortUsageLogStore{}
 	svc, apiKey := newGatewayRecordUsageServiceWithResolverForTest(usageRepo)
 
@@ -2008,10 +2009,10 @@ func TestGatewayServiceRecordUsage_FastSpeedHonouredKeepsPremium(t *testing.T) {
 	require.NotNil(t, usageRepo.LastLog)
 	require.Equal(t, "fast", *usageRepo.LastLog.ServiceTier)
 
-	fastCost, err := svc.Dependencies.Calculator.CalculateCostWithServiceTier("claude-opus-5", pricing.UsageTokens{InputTokens: 100, OutputTokens: 50}, 1.0, "fast")
+	standardCost, err := svc.Dependencies.Calculator.CalculateCost("claude-opus-5", pricing.UsageTokens{InputTokens: 100, OutputTokens: 50}, 1.0)
 	require.NoError(t, err)
 	// Floating-point comparisons allow rounding from price and multiplier arithmetic.
-	require.InDelta(t, fastCost.TotalCost, usageRepo.LastLog.TotalCost, 1e-10)
+	require.InDelta(t, standardCost.TotalCost, usageRepo.LastLog.TotalCost, 1e-10)
 }
 
 // TestOpenAIGatewayServiceRecordUsage_RejectsNilInput invokes capture with nil
@@ -3207,11 +3208,11 @@ func TestOpenAIGatewayServiceRecordUsage_GrokLongContextFollowsGroupToggle(t *te
 	}
 }
 
-// TestOpenAIGatewayServiceRecordUsage_ServiceTierPriorityUsesFastPricing
+// TestOpenAIGatewayServiceRecordUsage_ServiceTierPriorityUsesStandardPricing
 // supplies outbound priority for a fixture model with a premium multiplier. It
-// checks the captured tier and base total equal the standard calculator amount
-// times that premium factor.
-func TestOpenAIGatewayServiceRecordUsage_ServiceTierPriorityUsesFastPricing(t *testing.T) {
+// checks that the captured tier remains priority while customer base cost
+// matches the standard calculator amount.
+func TestOpenAIGatewayServiceRecordUsage_ServiceTierPriorityUsesStandardPricing(t *testing.T) {
 	usageRepo := &completiontestkit.UsageLogStore{Inserted: true}
 	userRepo := &completiontestkit.UserStore{}
 	subRepo := &completiontestkit.SubscriptionStore{}
@@ -3240,7 +3241,7 @@ func TestOpenAIGatewayServiceRecordUsage_ServiceTierPriorityUsesFastPricing(t *t
 	baseCost, calcErr := svc.Dependencies.Calculator.CalculateCost("gpt-5.4", pricing.UsageTokens{InputTokens: 100, OutputTokens: 50}, 1.0)
 	require.NoError(t, calcErr)
 	// Floating-point comparisons allow rounding from price and multiplier arithmetic.
-	require.InDelta(t, baseCost.TotalCost*2, usageRepo.LastLog.TotalCost, 1e-10)
+	require.InDelta(t, baseCost.TotalCost, usageRepo.LastLog.TotalCost, 1e-10)
 }
 
 // TestOpenAIGatewayServiceRecordUsage_ServiceTierFlexHalvesCost supplies flex
@@ -4564,11 +4565,11 @@ func TestOpenAIGatewayServiceRecordUsage_ServiceTierDowngradedByUpstreamResponse
 	require.InDelta(t, baseCost.TotalCost, usageRepo.LastLog.TotalCost, 1e-10, "a request served at default must not pay the priority price")
 }
 
-// TestOpenAIGatewayServiceRecordUsage_CodexDefaultEchoKeepsFastBilling supplies
+// TestOpenAIGatewayServiceRecordUsage_CodexDefaultEchoKeepsFastTier supplies
 // a default response echo for OAuth and setup-token providers with outbound
-// priority. It checks the captured premium tier and corresponding premium model
-// base cost.
-func TestOpenAIGatewayServiceRecordUsage_CodexDefaultEchoKeepsFastBilling(t *testing.T) {
+// priority. It checks the captured accelerated tier and the standard model
+// amount used for customer funding.
+func TestOpenAIGatewayServiceRecordUsage_CodexDefaultEchoKeepsFastTier(t *testing.T) {
 	for _, providerType := range []string{capability.ProviderTypeOAuth, capability.ProviderTypeSetupToken} {
 		t.Run(providerType, func(t *testing.T) {
 			usageRepo := &completiontestkit.UsageLogStore{Inserted: true}
@@ -4600,18 +4601,18 @@ func TestOpenAIGatewayServiceRecordUsage_CodexDefaultEchoKeepsFastBilling(t *tes
 			require.NotNil(t, usageRepo.LastLog.ServiceTier)
 			require.Equal(t, "priority", *usageRepo.LastLog.ServiceTier)
 
-			fastCost, calcErr := svc.Dependencies.Calculator.CalculateCostWithServiceTier("gpt-5.6-sol", tokens, 1.0, "priority")
+			standardCost, calcErr := svc.Dependencies.Calculator.CalculateCost("gpt-5.6-sol", tokens, 1.0)
 			require.NoError(t, calcErr)
 			// Floating-point comparisons allow rounding from price and multiplier arithmetic.
-			require.InDelta(t, fastCost.TotalCost, usageRepo.LastLog.TotalCost, 1e-10)
+			require.InDelta(t, standardCost.TotalCost, usageRepo.LastLog.TotalCost, 1e-10)
 		})
 	}
 }
 
 // TestOpenAIGatewayServiceRecordUsage_ShadowUsesParentCredentialTierContract
 // supplies an API-key shadow whose credential parent is OAuth-like. It checks
-// one parent read and retention of premium tier/base cost despite the upstream
-// default echo.
+// one parent read and retention of the accelerated tier alongside standard
+// customer prices despite the upstream default echo.
 func TestOpenAIGatewayServiceRecordUsage_ShadowUsesParentCredentialTierContract(t *testing.T) {
 	usageRepo := &completiontestkit.UsageLogStore{Inserted: true}
 	svc := newOpenAIRecordUsageServiceForTest(
@@ -4658,10 +4659,10 @@ func TestOpenAIGatewayServiceRecordUsage_ShadowUsesParentCredentialTierContract(
 	require.NotNil(t, usageRepo.LastLog.ServiceTier)
 	require.Equal(t, "priority", *usageRepo.LastLog.ServiceTier)
 
-	fastCost, calcErr := svc.Dependencies.Calculator.CalculateCostWithServiceTier("gpt-5.6-sol", tokens, 1.0, "priority")
+	standardCost, calcErr := svc.Dependencies.Calculator.CalculateCost("gpt-5.6-sol", tokens, 1.0)
 	require.NoError(t, calcErr)
 	// Floating-point comparisons allow rounding from price and multiplier arithmetic.
-	require.InDelta(t, fastCost.TotalCost, usageRepo.LastLog.TotalCost, 1e-10)
+	require.InDelta(t, standardCost.TotalCost, usageRepo.LastLog.TotalCost, 1e-10)
 }
 
 // TestOpenAIGatewayServiceRecordUsage_ServiceTierNeverRaisedByUpstreamResponse
@@ -5054,8 +5055,8 @@ func TestV2GPTImageMiniUsesMeasuredImageTokenPrices(t *testing.T) {
 
 // TestOpenAIGatewayServiceRecordUsage_FreeOpenAIFastChargesStandard enables
 // free Fast with manual premium prices and a fractional group factor. It checks
-// premium TotalCost, standard user ActualCost, retained tier, and standard
-// financial allocation base.
+// standard TotalCost and user ActualCost, retained tier, and standard financial
+// allocation despite a stored legacy Fast factor.
 func TestOpenAIGatewayServiceRecordUsage_FreeOpenAIFastChargesStandard(t *testing.T) {
 	usageRepo := &completiontestkit.UsageLogStore{Inserted: true}
 	svc := newOpenAIRecordUsageServiceForTest(
@@ -5116,13 +5117,82 @@ func TestOpenAIGatewayServiceRecordUsage_FreeOpenAIFastChargesStandard(t *testin
 	require.InDelta(t, 0.5, usageRepo.LastLog.RateMultiplier, 1e-12)
 
 	standardTotal := float64(tokens.InputTokens)*inputPrice + float64(tokens.OutputTokens)*outputPrice
-	require.InDelta(t, standardTotal*fastMultiplier, usageRepo.LastLog.TotalCost, 1e-10)
+	require.InDelta(t, standardTotal, usageRepo.LastLog.TotalCost, 1e-10)
 	require.InDelta(t, standardTotal*0.5, usageRepo.LastLog.ActualCost, 1e-10)
 
 	billingRepo := requireOpenAIRecordUsageBillingRepoStub(t, svc)
 	require.NotNil(t, billingRepo.LastCmd)
-	// Premium TotalCost stays in analysis, while this command base allocates the
-	// standard-price user amount across subscription and balance inside real billing.
+	// The standard customer base supplies both analysis and funding so subscription
+	// and balance allocation cannot reintroduce the stored acceleration surcharge.
 	require.InDelta(t, standardTotal, billingRepo.LastCmd.BaseAmountUSD, 1e-10)
 	require.InDelta(t, standardTotal*0.5, billingRepo.LastCmd.BillableAmountUSD, 1e-10)
+}
+
+// TestOpenAIGatewayServiceRecordUsage_AccelerationKeepsConfiguredPrices records
+// the manual UltraFast price card with accelerated tiers and different group rates.
+// Customer bucket prices and funding follow the card, while provider statistics
+// retain the catalog's service-tier costs and the usage row retains the tier.
+func TestOpenAIGatewayServiceRecordUsage_AccelerationKeepsConfiguredPrices(t *testing.T) {
+	for _, tier := range []string{"priority", "ultrafast"} {
+		for _, rate := range []float64{0.2, 1.5} {
+			t.Run(tier+"/"+strconv.FormatFloat(rate, 'f', -1, 64), func(t *testing.T) {
+				usageRepo := &completiontestkit.UsageLogStore{Inserted: true}
+				svc := newOpenAIRecordUsageServiceForTest(usageRepo, nil, nil, nil)
+				svc.Dependencies.Calculator = billing.NewCalculator(newModelCatalogFixture(modelCatalogFixture{
+					pricingData: map[string]*pricing.CatalogModelPricing{"gpt-6.2-astra": {
+						InputCostPerToken: 8e-6, OutputCostPerToken: 40e-6, CacheReadInputTokenCost: 0.4e-6,
+						CatalogRules: pricing.CatalogRules{ServiceTierPrices: []pricing.CatalogServicePrice{
+							{Tier: "priority", Factor: new(2.0)},
+							{Tier: "ultrafast", Factor: new(3.0)},
+						}},
+					}},
+				}), billing.CalculatorOptions{})
+				groupID := int64(88)
+				svc.Dependencies.Prices = billingtestkit.SharedPriceResolver(
+					svc.Dependencies.Calculator, groupID, pricing.DefaultBillingSettings(), []routing.ModelPricingEntry{{
+						Models: []string{"gpt-6.2-astra"}, BillingMode: routing.BillingModeToken,
+						InputPrice: new(48e-6), OutputPrice: new(240e-6), CacheReadPrice: new(2.4e-6),
+						FastMultiplier: new(8.0),
+					}},
+				)
+				apiKey := &apikey.APIKey{
+					ID: 1088, GroupID: &groupID, Quota: 100,
+					Group: &routing.Group{
+						ID: groupID, Status: billing.StatusActive, Hydrated: true, RateMultiplier: rate,
+					},
+				}
+				err := svc.RecordOpenAI(t.Context(), &gatewaycapture.OpenAICapture{
+					Result: &forwardcore.OpenAIResult{
+						RequestID: "configured_acceleration_" + tier, ServiceTier: &tier,
+						Usage: openai.ForwardUsage{InputTokens: 100000, OutputTokens: 10000, CacheReadInputTokens: 10000},
+						Model: "gpt-6.2-astra", UpstreamModel: "gpt-6.2-astra", Duration: time.Second,
+					},
+					APIKey: apiKey, User: &identity.User{ID: 2088}, APIKeyService: &completiontestkit.KeyQuotaUpdater{},
+					Provider: &providercore.Record{ID: 3088, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth},
+				})
+				require.NoError(t, err)
+				row := usageRepo.LastLog
+				require.NotNil(t, row)
+				require.Equal(t, tier, *row.ServiceTier)
+				// The inclusive input contains ten thousand cached tokens; charge each
+				// disjoint bucket once with floating-point tolerance below billing precision.
+				require.InDelta(t, 4.32, row.InputCost, 1e-12)
+				require.InDelta(t, 2.4, row.OutputCost, 1e-12)
+				require.InDelta(t, 0.024, row.CacheReadCost, 1e-12)
+				require.InDelta(t, 6.744, row.TotalCost, 1e-12)
+				require.InDelta(t, 6.744*rate, row.ActualCost, 1e-12)
+				cmd := requireOpenAIRecordUsageBillingRepoStub(t, svc).LastCmd
+				require.NotNil(t, cmd)
+				require.InDelta(t, 6.744, cmd.BaseAmountUSD, 1e-12)
+				require.InDelta(t, 6.744*rate, cmd.BillableAmountUSD, 1e-12)
+				require.InDelta(t, 6.744*rate, cmd.APIKeyQuotaCost, 1e-12)
+				require.NotNil(t, row.ProviderStatsCost)
+				providerFactor := 2.0
+				if tier == "ultrafast" {
+					providerFactor = 3
+				}
+				require.InDelta(t, 1.124*providerFactor, *row.ProviderStatsCost, 1e-12)
+			})
+		}
+	}
 }

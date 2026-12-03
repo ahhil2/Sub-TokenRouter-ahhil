@@ -234,7 +234,7 @@ v2 目录按提供商和完整型号解析服务记录，通过 `canonical_id` �
 - 目录以美元每百万 token 提供文本和图像 token 价，计费前换算为美元每 token；按张报价独立存在。
 - v2 的 `context.gt` 与 `context.gte` 统一转换为内部区间边界，覆盖项按上下文边界合并。各阶梯保留绝对输入、输出和缓存价，按 `(min, max]` 展示与结算；价格配置手动区间优先，关闭内置长上下文规则时不应用目录阶梯。
 - xAI 在达到上下文阈值时即切档，转换层将其内部分界点减 1（例如阈值 200,000 对应基础档上限 199,999），供结算、市场与默认价格页统一使用；原始目录阈值不变，其他供应商仍须严格超过阈值才切档。
-- Fast、Flex 和 Ultrafast 使用目录档位金额或倍率（价格配置显式倍率优先），Fast 保留明确零价。独立日期倍率与所选档位叠加，手填金额的桶沿用自定义报价，其余桶按当天目录规则计价。OpenAI 日期规则按美国太平洋时间取值，其余按 UTC。v2 数值倍率作用于全部 token 桶，对象倍率仅作用于指定桶；无法从计价输入确定的区域和组合条件沿用基础报价与手动规则。
+- 目录的 Fast、Flex 和 Ultrafast 金额与倍率用于提供商成本，Fast 保留明确零价。用户计费与公开报价中的 Fast、Priority 和 Ultrafast 使用 Standard 单价，Flex 按其配置计价。独立日期倍率与所选计价档位叠加，手填金额的桶沿用自定义报价，其余桶按当天目录规则计价。OpenAI 日期规则按美国太平洋时间取值，其余按 UTC。v2 数值倍率作用于全部 token 桶，对象倍率仅作用于指定桶；无法从计价输入确定的区域和组合条件沿用基础报价与手动规则。
 - GPT 的 `cost.text.input.cache.write` 保留 30m 与 12h 绝对价，Claude 5m 与 1h 沿用对应字段。Azure 旧 Cognitive Services 与 Vertex Claude 限定名按 v2 同服务记录解析，保持独立定价身份。
 
 ### 媒体单价与特例规则
@@ -272,7 +272,7 @@ v2 目录按提供商和完整型号解析服务记录，通过 `canonical_id` �
 
 | 客户端入口与上游路线 | 公开报价规则 |
 | --- | --- |
-| Chat、Responses、Responses WebSocket 或 Compact 走 OpenAI、Grok 或 OpenCode 的 OpenAI 兼容文本上游 | 按实际出站的 `priority`、`flex` 或 `ultrafast` 显示对应价格。OpenAI 路线应用分组策略，所有经过档位策略的路线共用全局规则。 |
+| Chat、Responses、Responses WebSocket 或 Compact 走 OpenAI、Grok 或 OpenCode 的 OpenAI 兼容文本上游 | 按实际出站的 `priority`、`flex` 或 `ultrafast` 显示可用档位。Fast 和 Ultrafast 报价等于 Standard，Flex 使用其单独报价。OpenAI 路线应用分组策略，所有经过档位策略的路线共用全局规则。 |
 | Messages 转 OpenAI 兼容文本上游 | 客户端可通过 Fast 速度请求 Priority，分组或全局规则可以改写最终档位。 |
 | Anthropic API Key、OAuth 或 Setup Token 走 Messages | 最终 beta header 允许 Fast 时展示 Fast 价。默认 beta 策略过滤 Fast；提供商可覆盖 header，全局 block 仍生效。 |
 | OpenCode 走原生 Messages | 可展示 Fast 价，提供商固定的 beta header 须包含 Fast。 |

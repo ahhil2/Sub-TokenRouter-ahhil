@@ -77,18 +77,6 @@
             v-if="
               props.enableTierMultipliers &&
               entry.billing_mode === 'token' &&
-              effectiveFastMultiplier !== null &&
-              effectiveFastMultiplier !== undefined &&
-              effectiveFastMultiplier !== ''
-            "
-            class="flex-shrink-0 rounded-compact bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
-          >
-            Fast {{ effectiveFastMultiplier }}x
-          </span>
-          <span
-            v-if="
-              props.enableTierMultipliers &&
-              entry.billing_mode === 'token' &&
               entry.flex_multiplier !== null &&
               entry.flex_multiplier !== undefined &&
               entry.flex_multiplier !== ''
@@ -428,19 +416,13 @@
               class="mt-3 grid max-w-2xl grid-cols-1 gap-2 sm:grid-cols-3"
             >
               <div>
-                <label class="text-xs text-gray-400">
-                  {{ t('admin.pricing.form.fastMultiplier', 'Fast / Priority 倍率') }}
-                </label>
-                <input
-                  :value="effectiveFastMultiplier"
-                  @input="emitField('fast_multiplier', ($event.target as HTMLInputElement).value)"
-                  type="number"
-                  step="any"
-                  :min="preservingLegacyFreeFast ? 0 : 0.000001"
-                  class="input mt-0.5 text-sm"
-                  data-testid="fast-multiplier"
-                  :placeholder="t('admin.pricing.form.multiplierPlaceholder', '沿用默认')"
-                />
+                <span class="text-xs text-gray-400">Fast / Ultrafast</span>
+                <p
+                  class="mt-1 text-xs text-gray-500 dark:text-gray-400"
+                  data-testid="acceleration-price-hint"
+                >
+                  {{ t('admin.pricing.form.accelerationPriceHint') }}
+                </p>
               </div>
               <div>
                 <label class="text-xs text-gray-400">
@@ -625,8 +607,8 @@ import pricingAPI from '@/api/admin/pricing'
 
 // PricingEntryCard.vue edits one model pricing entry and its optional intervals and schedules.
 // Parent-owned entries are published through update events, with card collapse state retained
-// locally. Clearing fields keeps null distinct from a configured free price, and service-tier
-// controls can display a legacy free Fast setting.
+// locally. Clearing fields keeps null distinct from a configured free price. Customer tier
+// controls describe standard Fast and Ultrafast prices alongside configurable Flex pricing.
 //
 // Changing billing mode resets intervals and clears tier multipliers and scheduled periods
 // when leaving token billing. Interval edits retain row objects so input focus survives parent
@@ -696,15 +678,6 @@ const maxReasoningEffortMultiplierPlaceholder = computed(() =>
   props.entry.models.some((model) => /fable(?:-5-1|-5\.1|5\.1|51)(?!\d)/i.test(model))
     ? t('admin.pricing.form.fable51DefaultMaxReasoningMultiplier', '默认 3')
     : t('admin.pricing.form.multiplierPlaceholder', '沿用默认'),
-)
-
-// effectiveFastMultiplier prefers the current Fast field, while preservingLegacyFreeFast marks
-// a legacy zero that remains visible until edited.
-const effectiveFastMultiplier = computed(
-  () => props.entry.fast_multiplier ?? props.entry.fast_mode_multiplier,
-)
-const preservingLegacyFreeFast = computed(
-  () => props.entry.fast_multiplier == null && props.entry.fast_mode_multiplier === 0,
 )
 
 // cacheWriteMode and cacheWriteModeOptions control whether the card edits a single uniform

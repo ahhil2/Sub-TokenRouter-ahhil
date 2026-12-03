@@ -53,9 +53,9 @@ type configuredPrices struct {
 }
 
 // TestGroupPricingFastWithIntervalsAndTurnTime records priority usage in a
-// configured interval and discounted UTC period. It checks Fast user
-// allocation, retained Fast total cost, public interval prices, and the
-// resolver's Fast factor.
+// configured interval and discounted UTC period. It checks standard customer
+// allocation and public interval prices while the source resolver retains its
+// independent Fast factor for raw cost calculation.
 func TestGroupPricingFastWithIntervalsAndTurnTime(t *testing.T) {
 	usageRepo := &testkit.UsageLogStore{Inserted: true}
 	svc := newOpenAIRecordUsageServiceForTest(usageRepo, &testkit.UserStore{}, &testkit.SubscriptionStore{}, nil)
@@ -92,7 +92,7 @@ func TestGroupPricingFastWithIntervalsAndTurnTime(t *testing.T) {
 	})
 	require.NoError(t, err)
 	standardTotal := 100 * 0.002 * 0.5
-	wantBase := standardTotal * 3
+	wantBase := standardTotal
 	// Model and funding USD totals allow rounding in combined pricing factors.
 	require.InDelta(t, wantBase, usageRepo.LastLog.TotalCost, 1e-12)
 	require.InDelta(t, wantBase*0.5, usageRepo.LastLog.ActualCost, 1e-12)
@@ -106,7 +106,7 @@ func TestGroupPricingFastWithIntervalsAndTurnTime(t *testing.T) {
 	display := market.PublicModelPricing(context.Background(), group, "gpt-5.6-sol")
 	require.Len(t, display.ContextIntervals, 2)
 	// Displayed USD-per-token rates use an absolute tolerance for multiplier rounding.
-	require.InDelta(t, display.ContextIntervals[1].InputPricePerToken*3, display.ContextIntervals[1].FastInputPricePerToken, 1e-12)
+	require.InDelta(t, display.ContextIntervals[1].InputPricePerToken, display.ContextIntervals[1].FastInputPricePerToken, 1e-12)
 	resolved := svc.Dependencies.Prices.Resolve(context.Background(), billing.PricingInput{Model: "gpt-5.6-sol", GroupID: &group.ID})
 	require.Equal(t, 3.0, *resolved.BasePricing.FastMultiplier)
 }
@@ -123,10 +123,10 @@ func TestConfigPricingFastDisplayRespectsModelSupport(t *testing.T) {
 		svc := newPricingMarketplaceFixture(nil, nil, r, bs, nil, nil, nil)
 		display := svc.PublicModelPricing(context.Background(), group, "embedding-parity")
 		require.Equal(t, 0.02, display.InputPricePerToken)
-		if factor == nil || *factor == 0 {
+		if factor == nil {
 			require.Zero(t, display.FastInputPricePerToken)
 		} else {
-			require.InDelta(t, 0.04, display.FastInputPricePerToken, 1e-12)
+			require.InDelta(t, 0.02, display.FastInputPricePerToken, 1e-12)
 		}
 	}
 }
@@ -189,9 +189,9 @@ func TestConfiguredIntervalsPreserveDefaultPrices(t *testing.T) {
 }
 
 // TestIntervalOnlyFastDisplayPreservesSettlementMultiplier quotes one or two
-// custom intervals with a Fast multiplier. It checks displayed input and cache
-// ratios and confirms that a subsequent priority calculation retains the
-// configured Fast base amount.
+// custom intervals with a Fast multiplier. Customer input and cache prices
+// match Standard, and a subsequent raw priority calculation retains the source
+// factor for consumers that calculate provider costs.
 func TestIntervalOnlyFastDisplayPreservesSettlementMultiplier(t *testing.T) {
 	for _, source := range []string{"channel"} {
 		for _, tierCount := range []int{1, 2} {
@@ -222,16 +222,16 @@ func TestIntervalOnlyFastDisplayPreservesSettlementMultiplier(t *testing.T) {
 					// Displayed USD-per-token rates use an absolute
 					// tolerance for multiplier rounding.
 					require.InDelta(t, 0.001*group.RateMultiplier, display.InputPricePerToken, 1e-12)
-					require.InDelta(t, display.InputPricePerToken*3, display.FastInputPricePerToken, 1e-12)
-					require.InDelta(t, display.CacheReadPricePerToken*3, display.FastCacheReadPricePerToken, 1e-12)
+					require.InDelta(t, display.InputPricePerToken, display.FastInputPricePerToken, 1e-12)
+					require.InDelta(t, display.CacheReadPricePerToken, display.FastCacheReadPricePerToken, 1e-12)
 				} else {
 					require.Len(t, display.ContextIntervals, 2)
 					for i, interval := range display.ContextIntervals {
 						// Displayed USD-per-token rates use an absolute
 						// tolerance for multiplier rounding.
 						require.InDelta(t, float64(i+1)*0.001*group.RateMultiplier, interval.InputPricePerToken, 1e-12)
-						require.InDelta(t, interval.InputPricePerToken*3, interval.FastInputPricePerToken, 1e-12)
-						require.InDelta(t, interval.CacheReadPricePerToken*3, interval.FastCacheReadPricePerToken, 1e-12)
+						require.InDelta(t, interval.InputPricePerToken, interval.FastInputPricePerToken, 1e-12)
+						require.InDelta(t, interval.CacheReadPricePerToken, interval.FastCacheReadPricePerToken, 1e-12)
 					}
 				}
 				// Calculate after quoting so public display assembly cannot conceal

@@ -108,30 +108,26 @@ describe('PricingEntryCard', () => {
     })
   })
 
-  // A saved legacy Fast multiplier is zero before the user edits it. Rendering retains that
-  // free value and editing publishes the current field while clearing the legacy field.
-  it('显示旧零倍率并在用户编辑后转换为新版字段', async () => {
+  // A stored Fast factor belongs to legacy card data. Customer price editing explains
+  // fixed acceleration prices and leaves the stored card untouched while hiding the factor control.
+  it('隐藏旧 Fast 倍率并显示加速档位定价说明', () => {
     const wrapper = mount(PricingEntryCard, {
       props: {
-        entry: makeEntry({ fast_mode_multiplier: 0 }),
+        entry: makeEntry({ fast_mode_multiplier: 8 }),
         platform: 'openai',
         enableTierMultipliers: true,
       },
       global: { stubs: { Icon: true, IntervalRow: true, ModelTagInput: true, Select: true } },
     })
-    const input = wrapper.get('[data-testid="fast-multiplier"]')
-    expect((input.element as HTMLInputElement).value).toBe('0')
-    expect((input.element as HTMLInputElement).checkValidity()).toBe(true)
-    await input.setValue('1.5')
-    expect(wrapper.emitted('update')?.[0]?.[0]).toMatchObject({
-      fast_multiplier: '1.5',
-      fast_mode_multiplier: null,
-    })
+    expect(wrapper.find('[data-testid="fast-multiplier"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="acceleration-price-hint"]').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('Fast 8x')
+    expect(wrapper.emitted('update')).toBeUndefined()
   })
 
-  // Tier multiplier controls are enabled for the price card. The rendered form exposes both
-  // Fast and Flex inputs so each service tier can be configured independently.
-  it('启用价卡层级倍率时展示 Fast 与 Flex 输入', () => {
+  // Customer service-tier controls expose the Flex factor alongside the acceleration
+  // price explanation. Fast pricing follows the card's standard amounts for this provider too.
+  it('保留 Flex 倍率并说明 Fast 和 Ultrafast 按模型价格计费', () => {
     const wrapper = mount(PricingEntryCard, {
       props: {
         entry: makeEntry(),
@@ -140,7 +136,7 @@ describe('PricingEntryCard', () => {
       },
       global: { stubs: { Icon: true, IntervalRow: true, ModelTagInput: true, Select: true } },
     })
-    expect(wrapper.find('[data-testid="fast-multiplier"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="fast-multiplier"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="flex-multiplier"]').exists()).toBe(true)
   })
 

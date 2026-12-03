@@ -449,11 +449,11 @@ func TestPublicQuoteRestrictsDisallowedServiceTiers(t *testing.T) {
 
 	unrestricted := resolver.PublicQuote(context.Background(), PublicQuoteInput{PricingInput: input, RateMultiplier: 1})
 	require.InDelta(t, 2.5e-6, unrestricted.InputPricePerToken, 1e-12)
-	require.InDelta(t, 5e-6, unrestricted.FastInputPricePerToken, 1e-12)
+	require.InDelta(t, 2.5e-6, unrestricted.FastInputPricePerToken, 1e-12)
 	require.NotNil(t, unrestricted.Flex)
 	require.InDelta(t, 1.25e-6, unrestricted.Flex.Input, 1e-12)
 	require.NotNil(t, unrestricted.Ultrafast)
-	require.InDelta(t, 10e-6, unrestricted.Ultrafast.Input, 1e-12)
+	require.InDelta(t, 2.5e-6, unrestricted.Ultrafast.Input, 1e-12)
 
 	none := resolver.PublicQuote(context.Background(), PublicQuoteInput{
 		PricingInput:   input,
@@ -556,10 +556,10 @@ func TestGroupPublicQuoterRefreshesUnversionedSettingsPerCall(t *testing.T) {
 	require.InDelta(t, v2In, second.InputPricePerToken, 1e-12)
 }
 
-// TestPublicQuoteFreeFastWithDatedTiers quotes a group whose Fast surcharge is
-// waived while dated catalog prices also expose Flex and Ultrafast. It checks
-// the customer quote, tier filtering, and a later paid quote from shared data.
-func TestPublicQuoteFreeFastWithDatedTiers(t *testing.T) {
+// TestPublicQuoteAccelerationUsesStandardWithDatedTiers quotes a group with
+// dated catalog prices for Fast, Flex, and Ultrafast. It checks standard
+// accelerated quotes, route filtering, and independence from legacy Free Fast flags.
+func TestPublicQuoteAccelerationUsesStandardWithDatedTiers(t *testing.T) {
 	fast, flex, ultra, calendar := 2.0, 0.5, 4.0, 1.25
 	calculator := NewCalculator(defaultCatalogStub{entries: map[string]*pricing.CatalogModelPricing{
 		"tiered-chat": {
@@ -584,12 +584,17 @@ func TestPublicQuoteFreeFastWithDatedTiers(t *testing.T) {
 	require.NotNil(t, quote.Flex)
 	require.InDelta(t, 1.25e-6, quote.Flex.Input, 1e-12)
 	require.NotNil(t, quote.Ultrafast)
-	require.InDelta(t, 10e-6, quote.Ultrafast.Input, 1e-12)
+	require.InDelta(t, 2.5e-6, quote.Ultrafast.Input, 1e-12)
 	input.ServiceTiers = &pricing.ServiceTierSupport{Flex: true, Ultrafast: true}
 	hidden := resolver.PublicQuote(context.Background(), input)
 	require.Zero(t, hidden.FastInputPricePerToken)
 	input.ServiceTiers = nil
 	input.FreeFastApplicable = false
-	paid := resolver.PublicQuote(context.Background(), input)
-	require.InDelta(t, 5e-6, paid.FastInputPricePerToken, 1e-12)
+	input.BillingSettings.FreeOpenAIFast = false
+	unconditional := resolver.PublicQuote(context.Background(), input)
+	require.InDelta(t, 2.5e-6, unconditional.FastInputPricePerToken, 1e-12)
+	require.InDelta(t, 2.5e-6, unconditional.Ultrafast.Input, 1e-12)
+	providerCost := calculator.ModelFileStatsCost("tiered-chat", pricing.UsageTokens{InputTokens: 1000000}, "ultrafast", "")
+	require.NotNil(t, providerCost)
+	require.InDelta(t, 10, *providerCost, 1e-12)
 }

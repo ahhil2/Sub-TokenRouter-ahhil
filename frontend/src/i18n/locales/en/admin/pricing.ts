@@ -598,6 +598,8 @@ export default {
       fastModeMultiplierPlaceholder: 'For example, 2',
       fastModeMultiplierRequiresPrice:
         'Model {models} must have at least one explicit price before a Fast mode multiplier can be set',
+      accelerationPriceHint:
+        'Uses the configured model prices. Acceleration does not change unit prices or multipliers.',
       fastMultiplier: 'Fast / Priority Multiplier',
       flexMultiplier: 'Flex Multiplier',
       maxReasoningEffortMultiplier: 'Max reasoning multiplier',

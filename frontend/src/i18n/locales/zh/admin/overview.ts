@@ -1059,7 +1059,7 @@ export default {
       force: '强制使用 Fast',
       forceUltrafast: '强制使用 Ultra Fast',
       forceOff: '强制关闭 Fast / Ultra Fast',
-      hint: '强制关闭会移除 Fast 和 Ultra Fast，并禁止 API Key 重新开启。强制开启仍允许 API Key 关闭；全局过滤、拦截和强制规则具有最终优先级。',
+      hint: 'Fast / Ultra Fast 只控制请求档位，用户费用按模型价格和结算倍率计算。强制关闭会移除 Fast 和 Ultra Fast，并禁止 API Key 重新开启。强制开启仍允许 API Key 关闭；全局过滤、拦截和强制规则具有最终优先级。',
     },
     invalidRequestFallback: {
       title: '无效请求兜底分组',

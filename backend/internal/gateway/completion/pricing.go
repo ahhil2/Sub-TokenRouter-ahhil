@@ -24,6 +24,8 @@ import (
 // missing model price, while an entirely model-free tool request can charge search
 // alone. Native helpers log calculation errors and return zero-cost placeholders;
 // OpenAI helpers return errors for the recorder's pricing-failure policy.
+// Customer token charges select standard prices for Fast and Ultrafast, while
+// captured service tiers remain available to provider accounting and usage logs.
 
 // CalculateRecordUsageCost selects native-bucket pricing from captured media,
 // audio, or token observations. Callers provide a nonnil result and calculator;
@@ -206,7 +208,8 @@ func (s *Recorder) CalculateImageCost(
 // also requires a nonnil key for its group/catalogue selection.
 //
 // Configured pricing or an available group resolver uses CalculateCostUnified with
-// service tier and final effort. Catalogue-only requests forward the same
+// the customer price tier and final effort. Fast and Ultrafast select standard
+// customer amounts. Catalogue-only requests forward the same
 // pricing instant so dated rates use the captured observation as well.
 // Calculation errors are logged and return a zero token-mode
 // placeholder, allowing measured work to continue into record construction.
@@ -222,7 +225,7 @@ func (s *Recorder) CalculateTokenCost(
 	multiplier float64,
 	opts *PricingOptions,
 ) *CostBreakdown {
-	serviceTier := ForwardServiceTier(result)
+	serviceTier := pricing.CustomerServiceTier(ForwardServiceTier(result))
 	tokens := UsageTokens{
 		InputTokens:            result.Usage.InputTokens,
 		OutputTokens:           result.Usage.OutputTokens,
@@ -491,8 +494,9 @@ func IsUsagePricingUnavailableError(err error) bool {
 }
 
 // CalculateOpenAIRecordUsageTokenCostAt delegates one candidate's measured buckets
-// to unified pricing with service tier and final effort. Both group-resolved
-// and catalogue-only requests retain pricingAt for dated rules.
+// to unified pricing with the customer price tier and final effort. Fast and
+// Ultrafast use standard amounts. Both group-resolved and catalogue-only requests
+// retain pricingAt for dated rules.
 // Callers provide a calculator and handle the returned pricing error. A bound
 // resolver also requires a nonnil key before checking its group.
 func (s *Recorder) CalculateOpenAIRecordUsageTokenCostAt(
@@ -505,6 +509,7 @@ func (s *Recorder) CalculateOpenAIRecordUsageTokenCostAt(
 	serviceTier string,
 	reasoningEffort string,
 ) (*CostBreakdown, error) {
+	serviceTier = pricing.CustomerServiceTier(serviceTier)
 	if s.resolver != nil && apiKey.Group != nil {
 		gid := apiKey.Group.ID
 		return s.billingService.CalculateCostUnified(CostInput{
@@ -765,23 +770,4 @@ func imageBillingUnits(result *Result, resolved *ResolvedPricing) int {
 		return result.ImageFrameCount
 	}
 	return result.ImageCount
-}
-
-// GroupBillsOpenAIFastAtStandard reports eligibility for standard-priced premium
-// OpenAI usage. The key group must enable free Fast and support it, the billing
-// provider must be OpenAI, and the normalized tier must be priority or fast.
-// Missing key, group, or provider evidence returns false.
-func GroupBillsOpenAIFastAtStandard(apiKey *KeySnapshot, provider *ProviderSnapshot, serviceTier string) bool {
-	if apiKey == nil || apiKey.Group == nil || !apiKey.Group.FreeOpenAIFast {
-		return false
-	}
-	if provider == nil || !provider.OpenAI || !apiKey.Group.SupportsOpenAIFast {
-		return false
-	}
-	switch normalizeBillingServiceTier(serviceTier) {
-	case "priority", "fast":
-		return true
-	default:
-		return false
-	}
 }
