@@ -5,7 +5,6 @@ import (
 
 	billinghttp "github.com/TokenFlux/TokenRouter/internal/billing/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/creative"
-	gatewaydto "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/dto"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/promptpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/ws"
 	identitydto "github.com/TokenFlux/TokenRouter/internal/identity/httpapi/dto"
@@ -257,11 +256,12 @@ type SystemSettings struct {
 	ClaudeOAuthSystemPromptBlocks          string                                    `json:"claude_oauth_system_prompt_blocks"`           // configured Claude OAuth system-block JSON
 	EnableAnthropicCacheTTL1hInjection     bool                                      `json:"enable_anthropic_cache_ttl_1h_injection"`     // Anthropic one-hour cache TTL switch
 	RewriteMessageCacheControl             bool                                      `json:"rewrite_message_cache_control"`               // message cache-control rewriting switch
-	EnableClientDatelineNormalization      bool                                      `json:"enable_client_dateline_normalization"`        // Anthropic dateline normalization switch
-	AntigravityUserAgentVersion            string                                    `json:"antigravity_user_agent_version"`              // configured Antigravity user-agent version
-	OpenAICodexUserAgent                   string                                    `json:"openai_codex_user_agent"`                     // configured full Codex user-agent text
-	OpenAIAllowClaudeCodeCodexPlugin       bool                                      `json:"openai_allow_claude_code_codex_plugin"`       // Claude Code Codex plugin admission
-	UserPromptReplacementConfig            *promptpolicy.UserPromptReplacementConfig `json:"user_prompt_replacement_config"`              // administrator prompt replacement rule object
+	RequestCaptureEnabled                  bool                                      `json:"request_capture_enabled"`
+	EnableClientDatelineNormalization      bool                                      `json:"enable_client_dateline_normalization"`  // Anthropic dateline normalization switch
+	AntigravityUserAgentVersion            string                                    `json:"antigravity_user_agent_version"`        // configured Antigravity user-agent version
+	OpenAICodexUserAgent                   string                                    `json:"openai_codex_user_agent"`               // configured full Codex user-agent text
+	OpenAIAllowClaudeCodeCodexPlugin       bool                                      `json:"openai_allow_claude_code_codex_plugin"` // Claude Code Codex plugin admission
+	UserPromptReplacementConfig            *promptpolicy.UserPromptReplacementConfig `json:"user_prompt_replacement_config"`        // administrator prompt replacement rule object
 
 	WebSearchEmulationEnabled bool `json:"web_search_emulation_enabled"` // gateway search tool emulation switch
 
@@ -273,6 +273,7 @@ type SystemSettings struct {
 	// AdvancedScheduler fields expose configured text beside the separate
 	// AdvancedSchedulerEffective values returned by the scheduler reader. These
 	// values describe parameter selection; groups choose their own scheduler type.
+	AdvancedSchedulerPriorityMode                    string                                      `json:"advanced_scheduler_priority_mode"`                      // configured priority pool strategy
 	AdvancedSchedulerStickyWeightedEnabled           bool                                        `json:"advanced_scheduler_sticky_weighted_enabled"`            // sticky result weighting switch
 	AdvancedSchedulerSubscriptionPriorityEnabled     bool                                        `json:"advanced_scheduler_subscription_priority_enabled"`      // subscription priority preference switch
 	AdvancedSchedulerEWMAErrorRateAlpha              string                                      `json:"advanced_scheduler_ewma_error_rate_alpha"`              // configured error-rate smoothing coefficient
@@ -340,8 +341,6 @@ type SystemSettings struct {
 	SubscriptionExpiryNotifyEnabled bool                           `json:"subscription_expiry_notify_enabled"` // subscription expiry mail notification switch
 	ProviderQuotaNotifyEnabled      bool                           `json:"provider_quota_notify_enabled"`      // provider quota mail notification switch
 	ProviderQuotaNotifyEmails       []identitydto.NotifyEmailEntry `json:"provider_quota_notify_emails"`       // provider quota mail recipient records
-
-	OpenAIFastPolicySettings *gatewaydto.OpenAIFastPolicySettings `json:"openai_fast_policy_settings,omitempty"` // OpenAI service-tier matching rule object
 
 	// ProviderSchedulingThresholds is filled by GetSettings from the Snapshot
 	// map and omitted when nil. The shared response builder leaves it unset,

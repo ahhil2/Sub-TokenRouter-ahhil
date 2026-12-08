@@ -313,7 +313,7 @@ func forwardNativeUsageScenario(t *testing.T, platform string, client protocol.P
 // expose either discarded evidence or repeated subtraction of cache tokens.
 // Input costs three dollars per million tokens, output costs four, and cache
 // reads cost half a dollar. Five-minute writes cost one dollar and hourly
-// writes cost two; fast usage doubles those amounts. The captured settlement
+// writes cost two. Fast uses the same customer prices. The captured settlement
 // command and persisted row must match the independently calculated total.
 func assertNativeUsageRecorded(t *testing.T, result *forward.OpenAIResult, target *gatewayprovider.ExecutionProvider, want protocol.TokenUsage) {
 	t.Helper()
@@ -340,23 +340,25 @@ func assertNativeUsageRecorded(t *testing.T, result *forward.OpenAIResult, targe
 	require.Equal(t, want.CacheCreationInputTokens, row.CacheCreationTokens)
 	require.Equal(t, want.CacheCreation5mTokens, row.CacheCreation5mTokens)
 	require.Equal(t, want.CacheCreation1hTokens, row.CacheCreation1hTokens)
-	multiplier := 1.0
 	if want.Speed == "fast" {
-		multiplier = fast
 		require.NotNil(t, row.ServiceTier)
 		require.Equal(t, "priority", *row.ServiceTier)
 	}
 	// Expected prices use USD per token; tolerance permits floating-point arithmetic rounding.
 	cacheCost := float64(want.CacheCreation5mTokens)*1e-6 + float64(want.CacheCreation1hTokens)*2e-6
-	wantCost := (float64(want.InputTokens)*3e-6 + float64(want.OutputTokens)*4e-6 + float64(want.CacheReadInputTokens)*0.5e-6 + cacheCost) * multiplier
+	wantCost := float64(want.InputTokens)*3e-6 + float64(want.OutputTokens)*4e-6 + float64(want.CacheReadInputTokens)*0.5e-6 + cacheCost
 	require.InDelta(t, wantCost, row.TotalCost, 1e-12)
 	require.Len(t, funds.commands, 1)
 	require.InDelta(t, wantCost, funds.commands[0].BillableAmountUSD, 1e-12)
 	require.InDelta(t, wantCost, row.ActualCost, 1e-12)
-	require.InDelta(t, cacheCost*multiplier, row.CacheCreationCost, 1e-12)
+	require.InDelta(t, cacheCost, row.CacheCreationCost, 1e-12)
 	if wantCost > 0 {
 		require.NotNil(t, row.ProviderStatsCost)
-		require.InDelta(t, wantCost, *row.ProviderStatsCost, 1e-12)
+		providerCost := wantCost
+		if want.Speed == "fast" {
+			providerCost *= fast
+		}
+		require.InDelta(t, providerCost, *row.ProviderStatsCost, 1e-12)
 	} else {
 		require.Nil(t, row.ProviderStatsCost)
 	}

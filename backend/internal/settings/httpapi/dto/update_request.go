@@ -5,7 +5,6 @@ import (
 
 	billinghttp "github.com/TokenFlux/TokenRouter/internal/billing/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/creative"
-	gatewaydto "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/dto"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/promptpolicy"
 	identitydto "github.com/TokenFlux/TokenRouter/internal/identity/httpapi/dto"
 	"github.com/TokenFlux/TokenRouter/internal/payment"
@@ -329,10 +328,11 @@ type UpdateSettingsRequest struct {
 	ClaudeOAuthSystemPromptBlocks          *string `json:"claude_oauth_system_prompt_blocks"`           // configured Claude OAuth system-block JSON
 	EnableAnthropicCacheTTL1hInjection     *bool   `json:"enable_anthropic_cache_ttl_1h_injection"`     // Anthropic one-hour cache TTL switch
 	RewriteMessageCacheControl             *bool   `json:"rewrite_message_cache_control"`               // message cache-control rewriting switch
-	EnableClientDatelineNormalization      *bool   `json:"enable_client_dateline_normalization"`        // Anthropic dateline normalization switch
-	AntigravityUserAgentVersion            *string `json:"antigravity_user_agent_version"`              // configured Antigravity user-agent version
-	OpenAICodexUserAgent                   *string `json:"openai_codex_user_agent"`                     // configured full Codex user-agent text
-	OpenAIAllowClaudeCodeCodexPlugin       *bool   `json:"openai_allow_claude_code_codex_plugin"`       // Claude Code Codex plugin admission
+	RequestCaptureEnabled                  *bool   `json:"request_capture_enabled"`
+	EnableClientDatelineNormalization      *bool   `json:"enable_client_dateline_normalization"`  // Anthropic dateline normalization switch
+	AntigravityUserAgentVersion            *string `json:"antigravity_user_agent_version"`        // configured Antigravity user-agent version
+	OpenAICodexUserAgent                   *string `json:"openai_codex_user_agent"`               // configured full Codex user-agent text
+	OpenAIAllowClaudeCodeCodexPlugin       *bool   `json:"openai_allow_claude_code_codex_plugin"` // Claude Code Codex plugin admission
 	// UserPromptReplacementConfig retains the prior rule object when nil.
 	// A supplied object and its rule slice remain shared with the prepared Snapshot
 	// until gateway validation and serialization finish.
@@ -343,6 +343,7 @@ type UpdateSettingsRequest struct {
 	PaymentVisibleMethodAlipayEnabled *bool   `json:"payment_visible_method_alipay_enabled"` // Alipay purchase-method visibility switch
 	PaymentVisibleMethodWxpayEnabled  *bool   `json:"payment_visible_method_wxpay_enabled"`  // WeChat Pay purchase-method visibility switch
 
+	AdvancedSchedulerPriorityMode                *string `json:"advanced_scheduler_priority_mode"`                 // configured priority pool strategy
 	AdvancedSchedulerStickyWeightedEnabled       *bool   `json:"advanced_scheduler_sticky_weighted_enabled"`       // sticky result weighting switch
 	AdvancedSchedulerSubscriptionPriorityEnabled *bool   `json:"advanced_scheduler_subscription_priority_enabled"` // subscription priority preference switch
 	AdvancedSchedulerEWMAErrorRateAlpha          *string `json:"advanced_scheduler_ewma_error_rate_alpha"`         // configured error-rate smoothing coefficient
@@ -417,8 +418,6 @@ type UpdateSettingsRequest struct {
 	// CyberSessionBlockTTLSeconds retains prior lifetime when nil. A supplied
 	// nonpositive value is rejected before moderation can prepare a persistent TTL.
 	CyberSessionBlockTTLSeconds *int `json:"cyber_session_block_ttl_seconds"` // seconds
-
-	OpenAIFastPolicySettings *gatewaydto.OpenAIFastPolicySettings `json:"openai_fast_policy_settings,omitempty"` // OpenAI service-tier matching rule object
 
 	// ProviderSchedulingThresholds retains saved state when nil. A supplied
 	// map replaces supported platform percentages after provider validation; 100

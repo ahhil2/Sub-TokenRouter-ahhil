@@ -290,8 +290,9 @@ type Snapshot struct {
 	// Claude OAuth mimic path. Empty text lets its execution reader select built-in blocks.
 	ClaudeOAuthSystemPromptBlocks      string // configured Claude OAuth system-block JSON
 	EnableAnthropicCacheTTL1hInjection bool   // Anthropic one-hour cache TTL switch
-	EnableClientDatelineNormalization  bool   // Anthropic dateline normalization switch
-	RewriteMessageCacheControl         bool   // message cache-control rewriting switch
+	RequestCaptureEnabled              bool
+	EnableClientDatelineNormalization  bool // Anthropic dateline normalization switch
+	RewriteMessageCacheControl         bool // message cache-control rewriting switch
 	// AntigravityUserAgentVersion is normalized by the platform version reader.
 	// Empty overrides allow that consumer to use its deployment/default version choice.
 	AntigravityUserAgentVersion string // configured Antigravity user-agent version
@@ -308,9 +309,10 @@ type Snapshot struct {
 	PaymentVisibleMethodAlipayEnabled bool   // Alipay purchase-method visibility switch
 	PaymentVisibleMethodWxpayEnabled  bool   // WeChat Pay purchase-method visibility switch
 
-	// AdvancedScheduler fields keep configured numeric text and switches beside
+	// AdvancedScheduler fields keep configured numeric text, strategy text, and switches beside
 	// the AdvancedSchedulerEffective values filled by the scheduler reader. Empty
 	// overrides can inherit process defaults while their displayed raw strings stay empty.
+	AdvancedSchedulerPriorityMode                string // configured priority pool strategy
 	AdvancedSchedulerStickyWeightedEnabled       bool   // sticky result weighting switch
 	AdvancedSchedulerSubscriptionPriorityEnabled bool   // subscription priority preference switch
 	AdvancedSchedulerEWMAErrorRateAlpha          string // configured error-rate smoothing coefficient

@@ -3,6 +3,7 @@ package openai
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 
 	proxyurl "github.com/TokenFlux/TokenRouter/internal/infra/httpclient/proxy"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/requestcapture"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	openaiwsv2 "github.com/TokenFlux/TokenRouter/internal/upstream/openai/ws/relay"
 )
@@ -180,15 +182,17 @@ type wsReadFrame struct {
 // peerCloseErr is written by readLoop before closing peerClosedCh so readers
 // observing peerClosedCh see the terminal error without additional locking.
 type coderOpenAIWSClientConn struct {
-	conn         *coderws.Conn      // owned coder WebSocket connection
-	connCtx      context.Context    // background reader lifetime context
-	connCancel   context.CancelFunc // cancels connCtx on abort or close
-	frameCh      chan wsReadFrame   // bounded ordered frame handoff channel
-	peerClosedCh chan struct{}      // closed after readLoop records peerCloseErr
-	closingCh    chan struct{}      // closed when local Close begins draining
-	doneCh       chan struct{}      // closed when readLoop exits
-	closingOnce  sync.Once          // publishes closingCh once
-	peerCloseErr error              // terminal read error published before peerClosedCh
+	peer             string
+	handshakeEntryID string
+	conn             *coderws.Conn      // owned coder WebSocket connection
+	connCtx          context.Context    // background reader lifetime context
+	connCancel       context.CancelFunc // cancels connCtx on abort or close
+	frameCh          chan wsReadFrame   // bounded ordered frame handoff channel
+	peerClosedCh     chan struct{}      // closed after readLoop records peerCloseErr
+	closingCh        chan struct{}      // closed when local Close begins draining
+	doneCh           chan struct{}      // closed when readLoop exits
+	closingOnce      sync.Once          // publishes closingCh once
+	peerCloseErr     error              // terminal read error published before peerClosedCh
 }
 
 // NewDefaultWSClientDialer creates the coder dialer with an initialized client
@@ -250,6 +254,7 @@ func (d *CoderWSClientDialer) Dial(
 		opts.HTTPClient = proxyClient
 	}
 
+	opts.HTTPClient = requestcapture.Client(ctx, opts.HTTPClient, 0)
 	conn, resp, err := coderws.Dial(ctx, targetURL, opts)
 	if err != nil {
 		status := 0
@@ -274,7 +279,10 @@ func (d *CoderWSClientDialer) Dial(
 	if resp != nil {
 		respHeaders = upstream.CloneHeader(resp.Header)
 	}
-	return newCoderOpenAIWSClientConn(conn), 0, respHeaders, nil
+	adapter := newCoderOpenAIWSClientConn(conn)
+	adapter.peer = targetURL
+	adapter.handshakeEntryID = requestcapture.FromContext(ctx).EntryID()
+	return adapter, 0, respHeaders, nil
 }
 
 // newCoderOpenAIWSClientConn wraps a live coder WebSocket connection and starts
@@ -635,7 +643,14 @@ func (c *coderOpenAIWSClientConn) WriteJSON(ctx context.Context, value any) erro
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return wsjson.Write(ctx, c.conn, value)
+	if requestcapture.FromContext(ctx) == nil {
+		return wsjson.Write(ctx, c.conn, value)
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("failed to write JSON message: failed to marshal JSON: %w", err)
+	}
+	return c.WriteFrame(ctx, coderws.MessageText, append(data, '\n'))
 }
 
 // ReadMessage returns one text or binary message payload under ctx. Nil ctx
@@ -679,7 +694,9 @@ func (c *coderOpenAIWSClientConn) WriteFrame(ctx context.Context, msgType coderw
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return c.conn.Write(ctx, msgType, payload)
+	err := c.conn.Write(ctx, msgType, payload)
+	requestcapture.OutboundFrame(ctx, int(msgType), payload, c.peer, c.handshakeEntryID, err)
+	return err
 }
 
 // Ping delegates liveness checking to coder/websocket under ctx while readLoop

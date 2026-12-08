@@ -55,6 +55,17 @@
     </SettingsSection>
   </SettingsCard>
 
+  <SettingsCard :title="t('admin.settings.features.requestCapture.title')">
+    <SettingsSection>
+      <SettingToggleRow
+        id="request-capture-enabled"
+        v-model="form.request_capture_enabled"
+        :label="t('admin.settings.features.requestCapture.enabled')"
+        :hint="t('admin.settings.features.requestCapture.hint')"
+      />
+    </SettingsSection>
+  </SettingsCard>
+
   <!-- Creative workspace settings. -->
   <SettingsCard
     :title="t('admin.settings.features.creative.title')"

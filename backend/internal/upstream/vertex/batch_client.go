@@ -464,7 +464,7 @@ func (s *VertexGCSObjectStore) OpenObject(ctx context.Context, accessToken strin
 		return nil, "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
-	resp, err := s.client.Do(req)
+	resp, err := httpclient.DoProviderRequest(s.client, req)
 	if err != nil {
 		return nil, "", err
 	}
@@ -564,7 +564,7 @@ func doVertexJSON[T any](client *http.Client, req *http.Request) (*T, error) {
 // successful HTTP status. It closes the response body and returns a
 // VertexAPIError for non-success responses.
 func doVertexDecodeJSON(client *http.Client, req *http.Request, out any) error {
-	resp, err := client.Do(req)
+	resp, err := httpclient.DoProviderRequest(client, req)
 	if err != nil {
 		return err
 	}
@@ -579,7 +579,7 @@ func doVertexDecodeJSON(client *http.Client, req *http.Request, out any) error {
 // Successful response content is discarded; a non-success status returns the
 // bounded server error description.
 func doVertexNoBody(client *http.Client, req *http.Request) error {
-	resp, err := client.Do(req)
+	resp, err := httpclient.DoProviderRequest(client, req)
 	if err != nil {
 		return err
 	}

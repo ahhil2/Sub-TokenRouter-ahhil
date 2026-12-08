@@ -6,6 +6,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/requestcapture"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
 
@@ -65,6 +66,7 @@ func ReadClientFirstMessage(ctx context.Context, conn FirstMessageConn, timeout 
 		payload, err := io.ReadAll(reader)
 		stats.ReceivedBytes = int64(len(payload))
 		stats.ReadDuration = time.Since(startedAt)
+		requestcapture.InboundFrame(ctx, typ, payload, err)
 		readDone <- result{clientReadResult: clientReadResult{messageType: typ, payload: payload, err: err}, stats: stats}
 	}()
 

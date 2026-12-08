@@ -34,6 +34,7 @@ var httpAssemblyProviders = wire.NewSet(
 	serverhttp.NewPanelSettingsHandler,
 	provideRouterRuntime,
 	provideRequestLog,
+	provideRequestArchive,
 	provideMCPOAuth,
 	provideMCPTokens,
 	provideMCPHTTP,

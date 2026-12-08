@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/requestcapture"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
@@ -451,6 +452,7 @@ func (h *AuxiliaryHandler) GrokRealtime(c *gin.Context) {
 // kind.
 func (c mediaClientFrames) ReadFrame(ctx context.Context) (upstream.FrameKind, []byte, error) {
 	kind, data, err := c.conn.Read(ctx)
+	requestcapture.InboundFrame(ctx, int(kind), data, err)
 	return upstream.FrameKind(kind), data, err
 }
 

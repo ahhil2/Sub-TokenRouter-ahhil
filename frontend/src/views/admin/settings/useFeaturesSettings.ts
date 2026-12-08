@@ -52,6 +52,7 @@ export type FeaturesSettingsForm = Pick<
   | 'bstats_log_errors'
   | 'bstats_log_sent_data'
   | 'bstats_log_response_status_text'
+  | 'request_capture_enabled'
   | 'team_enabled'
 >
 

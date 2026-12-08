@@ -64,6 +64,9 @@ func RegisterGatewayRoutes(engine *gin.Engine, endpoints RouteEndpoints, options
 		c.Header("Content-Language", "en")
 		c.Next()
 	})
+	if options.RequestCapture != nil {
+		r.Use(options.RequestCapture)
+	}
 	if options.ModelAttributes != nil {
 		r.Use(options.ModelAttributes)
 	}

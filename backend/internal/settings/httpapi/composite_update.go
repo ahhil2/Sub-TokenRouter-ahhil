@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"net/http"
 	"reflect"
@@ -1617,6 +1616,7 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.RewriteMessageCacheControl
 		}(),
+		RequestCaptureEnabled: boolValueOrDefault(req.RequestCaptureEnabled, previousSettings.RequestCaptureEnabled),
 		EnableClientDatelineNormalization: func() bool {
 			if req.EnableClientDatelineNormalization != nil {
 				return *req.EnableClientDatelineNormalization
@@ -1671,6 +1671,7 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.PaymentVisibleMethodWxpayEnabled
 		}(),
+		AdvancedSchedulerPriorityMode: stringSetting(req.AdvancedSchedulerPriorityMode, previousSettings.AdvancedSchedulerPriorityMode),
 		AdvancedSchedulerStickyWeightedEnabled: func() bool {
 			if req.AdvancedSchedulerStickyWeightedEnabled != nil {
 				return *req.AdvancedSchedulerStickyWeightedEnabled
@@ -1997,13 +1998,6 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 
 	payload := buildSystemSettingsResponse(updatedSettings, updatedPaymentCfg, updatedDefaultSubscriptions, h.settingService.IsTotpEncryptionKeyConfigured())
 	payload.OpsMonitoringEnabled = updatedSettings.OpsMonitoringEnabled
-	// Log optional policy read failures after commit and keep the response's
-	// policy field absent; this read cannot undo the already persisted settings batch.
-	if fastPolicy, err := h.settingService.GetOpenAIFastPolicySettings(c.Request.Context()); err != nil {
-		slog.Error("openai_fast_policy_settings_get_failed", "error", err)
-	} else if fastPolicy != nil {
-		payload.OpenAIFastPolicySettings = openaiFastPolicySettingsToDTO(fastPolicy)
-	}
 
 	httpx.Success(c, systemSettingsResponseData(payload, updatedAuthSourceDefaults))
 }

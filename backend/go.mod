@@ -4,6 +4,7 @@ go 1.27.4
 
 require (
 	entgo.io/ent v0.14.5
+	filippo.io/age v1.4.0
 	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/TokenFlux/TokenRouter/plugin-sdk/go v0.2.2
 	github.com/alibabacloud-go/captcha-20230305 v1.1.3
@@ -77,6 +78,7 @@ require (
 	cloud.google.com/go/auth/oauth2adapt v0.2.8 // indirect
 	cloud.google.com/go/compute/metadata v0.9.0 // indirect
 	dario.cat/mergo v1.0.2 // indirect
+	filippo.io/hpke v0.4.0 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c // indirect
 	github.com/Microsoft/go-winio v0.6.2 // indirect
 	github.com/agext/levenshtein v1.2.3 // indirect

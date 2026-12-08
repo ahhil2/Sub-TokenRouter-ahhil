@@ -463,7 +463,7 @@ export default {
       tiers: {
         standard: 'Standard',
         fast: 'Fast',
-        flex: 'Flex',
+        ultrafast: 'Ultrafast',
       },
       columns: {
         model: 'Model',
@@ -601,7 +601,7 @@ export default {
       accelerationPriceHint:
         'Uses the configured model prices. Acceleration does not change unit prices or multipliers.',
       fastMultiplier: 'Fast / Priority Multiplier',
-      flexMultiplier: 'Flex Multiplier',
+      ultrafastMultiplier: 'Ultrafast Multiplier',
       maxReasoningEffortMultiplier: 'Max reasoning multiplier',
       fable51DefaultMaxReasoningMultiplier: 'Default 3',
       multiplierPlaceholder: 'Use default',
@@ -610,7 +610,7 @@ export default {
       cacheWriteMultiplier: 'Cache write multiplier',
       cacheReadMultiplier: 'Cache read multiplier',
       tierMultiplierMustBePositive:
-        'Model {models} must use positive Fast/Flex/Max reasoning multipliers',
+        'Model {models} must use positive Fast/Ultrafast/Max reasoning multipliers',
       defaultPrices: 'Default prices (fallback when no interval matches)',
       cacheWriteModeLabel: 'Cache write',
       cacheWriteModeUniform: 'Uniform',

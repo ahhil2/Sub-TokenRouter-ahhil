@@ -1368,6 +1368,7 @@ func TestAPIContracts(t *testing.T) {
 					"claude_oauth_system_prompt_blocks": "",
 					"enable_anthropic_cache_ttl_1h_injection": false,
 					"rewrite_message_cache_control": false,
+					"request_capture_enabled": false,
 					"enable_client_dateline_normalization": true,
 					"antigravity_user_agent_version": "",
 					"openai_codex_user_agent": "",
@@ -1378,6 +1379,7 @@ func TestAPIContracts(t *testing.T) {
 					"payment_visible_method_wxpay_source": "official_wxpay",
 							"payment_visible_method_alipay_enabled": true,
 							"payment_visible_method_wxpay_enabled": false,
+							"advanced_scheduler_priority_mode":           "",
 							"advanced_scheduler_sticky_weighted_enabled": false,
 							"advanced_scheduler_subscription_priority_enabled": false,
 							"advanced_scheduler_ewma_error_rate_alpha": "",
@@ -1415,9 +1417,6 @@ func TestAPIContracts(t *testing.T) {
 								"default_threshold_7d": 0
 							},
 								"openai_allow_claude_code_codex_plugin": false,
-								"openai_fast_policy_settings": {
-									"rules": []
-								},
 								"ttft_mode": "first_output",
 								"responses_ws": {},
 								"responses_ws_effective": {
@@ -1750,6 +1749,7 @@ func TestAPIContracts(t *testing.T) {
 					"claude_oauth_system_prompt_blocks": "",
 					"enable_anthropic_cache_ttl_1h_injection": false,
 					"rewrite_message_cache_control": false,
+					"request_capture_enabled": false,
 					"enable_client_dateline_normalization": true,
 					"antigravity_user_agent_version": "",
 					"openai_codex_user_agent": "",
@@ -1758,6 +1758,7 @@ func TestAPIContracts(t *testing.T) {
 					"payment_visible_method_wxpay_source": "",
 							"payment_visible_method_alipay_enabled": false,
 							"payment_visible_method_wxpay_enabled": false,
+							"advanced_scheduler_priority_mode":           "",
 							"advanced_scheduler_sticky_weighted_enabled": false,
 							"advanced_scheduler_subscription_priority_enabled": false,
 							"advanced_scheduler_ewma_error_rate_alpha": "",
@@ -1795,9 +1796,6 @@ func TestAPIContracts(t *testing.T) {
 								"default_threshold_7d": 0
 							},
 								"openai_allow_claude_code_codex_plugin": false,
-								"openai_fast_policy_settings": {
-									"rules": []
-								},
 								"ttft_mode": "first_output",
 								"responses_ws": {},
 								"responses_ws_effective": {

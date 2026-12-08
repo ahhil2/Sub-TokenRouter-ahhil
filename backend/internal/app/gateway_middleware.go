@@ -13,6 +13,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/requestcapture"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
@@ -41,6 +42,7 @@ func provideGatewayRouteMiddleware(
 	clients *messageHTTPBindings,
 	attributes *routing.ModelAttributeService,
 	settings *gateway.RuntimeSettings,
+	archive *requestcapture.Archive,
 ) gatewayhttp.RouteMiddleware {
 	var clientFallback gatewayhttp.ClientGroupFallbackResolver
 	if clients != nil {
@@ -51,6 +53,22 @@ func provideGatewayRouteMiddleware(
 		ttftMode = settings.GetTTFTMode
 	}
 	return gatewayhttp.RouteMiddleware{
+		RequestCapture: func(c *gin.Context) {
+			if archive != nil && settings.IsRequestCaptureEnabled() {
+				request, finish := archive.Begin(c.Request, settings.IsRequestCaptureEnabled)
+				c.Request = request
+				if finish != nil {
+					defer func() {
+						var keyID int64
+						if key, ok := keyhttp.GetAPIKeyFromContext(c); ok && key != nil {
+							keyID = key.ID
+						}
+						finish(keyID, c.Writer.Status())
+					}()
+				}
+			}
+			c.Next()
+		},
 		TTFTMode: ttftMode,
 		// Gateway configuration stores whole seconds; the middleware owns the
 		// downstream idle timer and the independent upstream inactivity cutoff.

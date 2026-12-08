@@ -3340,6 +3340,32 @@ func (s *mixedHTTPProviders) ListSchedulableByGroupIDAndPlatform(ctx context.Con
 	return s.ListSchedulableByGroupIDAndPlatforms(ctx, id, []string{p})
 }
 
+// ListModelAvailabilityCandidates returns active schedulable ExecutionProvider
+// copies matching the optional group and platform filters for unsupported-model
+// diagnostics. When groupID is nil and includeGrouped is false, grouped records
+// are excluded while transient runtime rate-limit windows are ignored.
+func (s *mixedHTTPProviders) ListModelAvailabilityCandidates(_ context.Context, groupID *int64, platforms []string, includeGrouped bool) ([]gatewayprovider.ExecutionProvider, error) {
+	var out []gatewayprovider.ExecutionProvider
+	for i := range s.values {
+		rec := &s.values[i].Record
+		if rec.Status != billing.StatusActive || !rec.Schedulable {
+			continue
+		}
+		if len(platforms) > 0 && !slices.Contains(platforms, rec.Platform) {
+			continue
+		}
+		if groupID != nil {
+			if !slices.Contains(rec.GroupIDs, *groupID) {
+				continue
+			}
+		} else if !includeGrouped && len(rec.GroupIDs) > 0 {
+			continue
+		}
+		out = append(out, *gatewayprovider.NewExecutionProvider(rec))
+	}
+	return out, nil
+}
+
 // SetError acknowledges marking without changing any stored mixed-platform
 // provider.
 func (s *mixedHTTPProviders) SetError(context.Context, int64, string) error { return nil }
@@ -3917,7 +3943,7 @@ func legacyRouteMiddleware(auth keyhttp.APIKeyAuthMiddleware, keys *apikey.APIKe
 	if keys != nil {
 		native = keys
 	}
-	value := provideGatewayRouteMiddleware(auth, native, subscriptions, ops, cfg, nil, nil, nil, nil)
+	value := provideGatewayRouteMiddleware(auth, native, subscriptions, ops, cfg, nil, nil, nil, nil, nil)
 	options := gatewayhttp.GroupAssignmentOptions{Access: func(c *gin.Context) gatewayhttp.GroupAssignmentAccess {
 		key, ok := keyhttp.GetAPIKeyFromContext(c)
 		if !ok || key == nil {
@@ -6264,7 +6290,7 @@ func buildProtocolLabProviderRecord(tb testing.TB, index int, groupID int64, spe
 		if spec.BaseURL != "" {
 			if _, hasSlots := creds["api_base_urls"]; !hasSlots {
 				switch spec.Platform {
-				case capability.PlatformKimi, capability.PlatformZhipu, capability.PlatformDeepseek, capability.PlatformOpenCode:
+				case capability.PlatformKimi, capability.PlatformZhipu, capability.PlatformDeepseek, capability.PlatformMinimax, capability.PlatformOpenCode:
 					creds["api_base_urls"] = map[string]any{
 						providercore.APIProtocolChatCompletions: spec.BaseURL,
 						providercore.APIProtocolAnthropic:       spec.BaseURL,
@@ -6320,7 +6346,7 @@ func buildProtocolLabPriceMap(opts labOptions) map[string]*pricing.ModelPricing 
 		"gpt-5", "gpt-5.4", "gpt-5.5", "gpt-4o",
 		"gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-flash", "gemini-3.1-pro-high", "gemini-4-argon",
 		"deepseek-chat", "deepseek-flash", "deepseek-reasoner", "deepseek-v4-pro",
-		"kimi-k2", "k3", "k3-256k", "glm-5", "glm-5.3", "grok-4.5", "grok-4.6",
+		"kimi-k2", "k3", "k3-256k", "glm-5", "glm-5.3", "MiniMax-M3.1-Flash", "minimax-m3.1-flash", "grok-4.5", "grok-4.6",
 		"auto", "ultimate", "qwen3.8-max", "qmodel_38max", "dmodel", "gmodel",
 	}
 	for _, name := range canonicalModels {

@@ -101,8 +101,8 @@ API 密钥列表在分组右侧展示“当前并发”列，读取列表响应�
 
 Fast 与服务档位结算：
 
-- 分组通过 `openai_fast_policy` 配置跟随请求、强制 Fast、强制 Ultra Fast 或关闭加速；全局、分组与 Key 级完整优先级及旧布尔字段兼容见 [Fast 与 Ultra Fast 策略](../interfaces/openai_upstream.md#openai_fast_policy)。
-- OpenAI 计费档位从低到高为 Flex、Standard、Fast、Ultrafast。上游明确报告更低档位时按该档位结算；Codex OAuth 返回的 `default` 可能仅为回显，沿用转发档位。
+- 分组通过 `openai_fast_policy` 配置跟随请求、强制 Fast、强制 Ultra Fast 或关闭加速；分组与 Key 级完整优先级及旧布尔字段兼容见 [Fast 与 Ultra Fast 策略](../interfaces/openai_upstream.md#openai_fast_policy)。
+- OpenAI 计费档位从低到高为 Standard、Fast、Ultrafast。上游明确报告更低档位时按该档位结算；Codex OAuth 返回的 `default` 可能仅为回显，沿用转发档位。
 
 推理档位上限与映射：
 

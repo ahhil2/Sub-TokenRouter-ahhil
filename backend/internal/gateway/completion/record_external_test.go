@@ -41,7 +41,7 @@ import (
 // openAILadderCatalogJSON supplies absolute above_272k prices that the parser
 // converts into thresholds and multipliers for fixed long-context expectations.
 const openAILadderCatalogJSON = `{
-	"gpt-5.4": {"provider": "openai", "mode": "chat", "fast_multiplier": 2, "flex_multiplier": 0.5,
+	"gpt-5.4": {"provider": "openai", "mode": "chat", "fast_multiplier": 2, "ultrafast_multiplier": 4,
 		"input_cost_per_token": 2.5e-06, "output_cost_per_token": 1.5e-05,
 		"cache_read_input_token_cost": 2.5e-07, "cache_creation_input_token_cost": 2.5e-06,
 		"input_cost_per_token_above_272k_tokens": 5e-06,
@@ -3244,21 +3244,20 @@ func TestOpenAIGatewayServiceRecordUsage_ServiceTierPriorityUsesStandardPricing(
 	require.InDelta(t, baseCost.TotalCost, usageRepo.LastLog.TotalCost, 1e-10)
 }
 
-// TestOpenAIGatewayServiceRecordUsage_ServiceTierFlexHalvesCost supplies flex
-// with inclusive input containing a cache-read subset. It checks the base total
-// is half the standard cost calculated from disjoint ordinary and cached
-// buckets.
-func TestOpenAIGatewayServiceRecordUsage_ServiceTierFlexHalvesCost(t *testing.T) {
+// TestOpenAIGatewayServiceRecordUsage_UltrafastUsesCustomerPrice checks the
+// stored tier and the standard customer amount for disjoint input buckets.
+func TestOpenAIGatewayServiceRecordUsage_UltrafastUsesCustomerPrice(t *testing.T) {
 	usageRepo := &completiontestkit.UsageLogStore{Inserted: true}
 	userRepo := &completiontestkit.UserStore{}
 	subRepo := &completiontestkit.SubscriptionStore{}
 	svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
-	serviceTier := "flex"
+	swapInOpenAILadderCatalog(t, svc)
+	serviceTier := "ultrafast"
 	usage := openai.ForwardUsage{InputTokens: 100, OutputTokens: 50, CacheReadInputTokens: 20}
 
 	err := svc.RecordOpenAI(context.Background(), &gatewaycapture.OpenAICapture{
 		Result: &forwardcore.OpenAIResult{
-			RequestID:   "resp_service_tier_flex",
+			RequestID:   "resp_service_tier_ultrafast",
 			ServiceTier: &serviceTier,
 			Usage:       usage,
 			Model:       "gpt-5.4",
@@ -3275,7 +3274,8 @@ func TestOpenAIGatewayServiceRecordUsage_ServiceTierFlexHalvesCost(t *testing.T)
 	baseCost, calcErr := svc.Dependencies.Calculator.CalculateCost("gpt-5.4", pricing.UsageTokens{InputTokens: 80, OutputTokens: 50, CacheReadTokens: 20}, 1.0)
 	require.NoError(t, calcErr)
 	// Floating-point comparisons allow rounding from price and multiplier arithmetic.
-	require.InDelta(t, baseCost.TotalCost*0.5, usageRepo.LastLog.TotalCost, 1e-10)
+	require.Equal(t, &serviceTier, usageRepo.LastLog.ServiceTier)
+	require.InDelta(t, baseCost.TotalCost, usageRepo.LastLog.TotalCost, 1e-10)
 }
 
 // TestOpenAIGatewayServiceRecordUsage_UsesRequestedModelAndUpstreamModelMetadataFields

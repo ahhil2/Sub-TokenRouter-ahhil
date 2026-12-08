@@ -82,6 +82,7 @@ const ENABLED_PROTOCOL_PLATFORMS: Partial<Record<string, EnabledProtocolPlatform
   kimi: { legacy: legacyCNProtocols },
   zhipu: { legacy: legacyCNProtocols },
   deepseek: { legacy: legacyCNProtocols },
+  minimax: { legacy: legacyCNProtocols },
   opencode: {
     auto: option('native', 'Auto', 'OpenCode'),
     legacy: () => ENABLED_PROTOCOLS.map((item) => item.value),

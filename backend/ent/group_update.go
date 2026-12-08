@@ -511,6 +511,60 @@ func (_u *GroupUpdate) SetNillableOpenaiFastPolicy(v *string) *GroupUpdate {
 	return _u
 }
 
+// SetOpenaiFastAllowedTiers sets the "openai_fast_allowed_tiers" field.
+func (_u *GroupUpdate) SetOpenaiFastAllowedTiers(v []string) *GroupUpdate {
+	_u.mutation.SetOpenaiFastAllowedTiers(v)
+	return _u
+}
+
+// AppendOpenaiFastAllowedTiers appends value to the "openai_fast_allowed_tiers" field.
+func (_u *GroupUpdate) AppendOpenaiFastAllowedTiers(v []string) *GroupUpdate {
+	_u.mutation.AppendOpenaiFastAllowedTiers(v)
+	return _u
+}
+
+// SetOpenaiFastDisallowedAction sets the "openai_fast_disallowed_action" field.
+func (_u *GroupUpdate) SetOpenaiFastDisallowedAction(v string) *GroupUpdate {
+	_u.mutation.SetOpenaiFastDisallowedAction(v)
+	return _u
+}
+
+// SetNillableOpenaiFastDisallowedAction sets the "openai_fast_disallowed_action" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableOpenaiFastDisallowedAction(v *string) *GroupUpdate {
+	if v != nil {
+		_u.SetOpenaiFastDisallowedAction(*v)
+	}
+	return _u
+}
+
+// SetAnthropicFastPolicy sets the "anthropic_fast_policy" field.
+func (_u *GroupUpdate) SetAnthropicFastPolicy(v string) *GroupUpdate {
+	_u.mutation.SetAnthropicFastPolicy(v)
+	return _u
+}
+
+// SetNillableAnthropicFastPolicy sets the "anthropic_fast_policy" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableAnthropicFastPolicy(v *string) *GroupUpdate {
+	if v != nil {
+		_u.SetAnthropicFastPolicy(*v)
+	}
+	return _u
+}
+
+// SetAnthropicContext1mPolicy sets the "anthropic_context_1m_policy" field.
+func (_u *GroupUpdate) SetAnthropicContext1mPolicy(v string) *GroupUpdate {
+	_u.mutation.SetAnthropicContext1mPolicy(v)
+	return _u
+}
+
+// SetNillableAnthropicContext1mPolicy sets the "anthropic_context_1m_policy" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableAnthropicContext1mPolicy(v *string) *GroupUpdate {
+	if v != nil {
+		_u.SetAnthropicContext1mPolicy(*v)
+	}
+	return _u
+}
+
 // SetForceOpenaiFast sets the "force_openai_fast" field.
 func (_u *GroupUpdate) SetForceOpenaiFast(v bool) *GroupUpdate {
 	_u.mutation.SetForceOpenaiFast(v)
@@ -955,6 +1009,21 @@ func (_u *GroupUpdate) check() error {
 			return &ValidationError{Name: "display_brand", err: fmt.Errorf(`ent: validator failed for field "Group.display_brand": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.OpenaiFastDisallowedAction(); ok {
+		if err := group.OpenaiFastDisallowedActionValidator(v); err != nil {
+			return &ValidationError{Name: "openai_fast_disallowed_action", err: fmt.Errorf(`ent: validator failed for field "Group.openai_fast_disallowed_action": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.AnthropicFastPolicy(); ok {
+		if err := group.AnthropicFastPolicyValidator(v); err != nil {
+			return &ValidationError{Name: "anthropic_fast_policy", err: fmt.Errorf(`ent: validator failed for field "Group.anthropic_fast_policy": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.AnthropicContext1mPolicy(); ok {
+		if err := group.AnthropicContext1mPolicyValidator(v); err != nil {
+			return &ValidationError{Name: "anthropic_context_1m_policy", err: fmt.Errorf(`ent: validator failed for field "Group.anthropic_context_1m_policy": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.DefaultMappedModel(); ok {
 		if err := group.DefaultMappedModelValidator(v); err != nil {
 			return &ValidationError{Name: "default_mapped_model", err: fmt.Errorf(`ent: validator failed for field "Group.default_mapped_model": %w`, err)}
@@ -1131,6 +1200,23 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.OpenaiFastPolicy(); ok {
 		_spec.SetField(group.FieldOpenaiFastPolicy, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.OpenaiFastAllowedTiers(); ok {
+		_spec.SetField(group.FieldOpenaiFastAllowedTiers, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedOpenaiFastAllowedTiers(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, group.FieldOpenaiFastAllowedTiers, value)
+		})
+	}
+	if value, ok := _u.mutation.OpenaiFastDisallowedAction(); ok {
+		_spec.SetField(group.FieldOpenaiFastDisallowedAction, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.AnthropicFastPolicy(); ok {
+		_spec.SetField(group.FieldAnthropicFastPolicy, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.AnthropicContext1mPolicy(); ok {
+		_spec.SetField(group.FieldAnthropicContext1mPolicy, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.ForceOpenaiFast(); ok {
 		_spec.SetField(group.FieldForceOpenaiFast, field.TypeBool, value)
@@ -1972,6 +2058,60 @@ func (_u *GroupUpdateOne) SetNillableOpenaiFastPolicy(v *string) *GroupUpdateOne
 	return _u
 }
 
+// SetOpenaiFastAllowedTiers sets the "openai_fast_allowed_tiers" field.
+func (_u *GroupUpdateOne) SetOpenaiFastAllowedTiers(v []string) *GroupUpdateOne {
+	_u.mutation.SetOpenaiFastAllowedTiers(v)
+	return _u
+}
+
+// AppendOpenaiFastAllowedTiers appends value to the "openai_fast_allowed_tiers" field.
+func (_u *GroupUpdateOne) AppendOpenaiFastAllowedTiers(v []string) *GroupUpdateOne {
+	_u.mutation.AppendOpenaiFastAllowedTiers(v)
+	return _u
+}
+
+// SetOpenaiFastDisallowedAction sets the "openai_fast_disallowed_action" field.
+func (_u *GroupUpdateOne) SetOpenaiFastDisallowedAction(v string) *GroupUpdateOne {
+	_u.mutation.SetOpenaiFastDisallowedAction(v)
+	return _u
+}
+
+// SetNillableOpenaiFastDisallowedAction sets the "openai_fast_disallowed_action" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableOpenaiFastDisallowedAction(v *string) *GroupUpdateOne {
+	if v != nil {
+		_u.SetOpenaiFastDisallowedAction(*v)
+	}
+	return _u
+}
+
+// SetAnthropicFastPolicy sets the "anthropic_fast_policy" field.
+func (_u *GroupUpdateOne) SetAnthropicFastPolicy(v string) *GroupUpdateOne {
+	_u.mutation.SetAnthropicFastPolicy(v)
+	return _u
+}
+
+// SetNillableAnthropicFastPolicy sets the "anthropic_fast_policy" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableAnthropicFastPolicy(v *string) *GroupUpdateOne {
+	if v != nil {
+		_u.SetAnthropicFastPolicy(*v)
+	}
+	return _u
+}
+
+// SetAnthropicContext1mPolicy sets the "anthropic_context_1m_policy" field.
+func (_u *GroupUpdateOne) SetAnthropicContext1mPolicy(v string) *GroupUpdateOne {
+	_u.mutation.SetAnthropicContext1mPolicy(v)
+	return _u
+}
+
+// SetNillableAnthropicContext1mPolicy sets the "anthropic_context_1m_policy" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableAnthropicContext1mPolicy(v *string) *GroupUpdateOne {
+	if v != nil {
+		_u.SetAnthropicContext1mPolicy(*v)
+	}
+	return _u
+}
+
 // SetForceOpenaiFast sets the "force_openai_fast" field.
 func (_u *GroupUpdateOne) SetForceOpenaiFast(v bool) *GroupUpdateOne {
 	_u.mutation.SetForceOpenaiFast(v)
@@ -2429,6 +2569,21 @@ func (_u *GroupUpdateOne) check() error {
 			return &ValidationError{Name: "display_brand", err: fmt.Errorf(`ent: validator failed for field "Group.display_brand": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.OpenaiFastDisallowedAction(); ok {
+		if err := group.OpenaiFastDisallowedActionValidator(v); err != nil {
+			return &ValidationError{Name: "openai_fast_disallowed_action", err: fmt.Errorf(`ent: validator failed for field "Group.openai_fast_disallowed_action": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.AnthropicFastPolicy(); ok {
+		if err := group.AnthropicFastPolicyValidator(v); err != nil {
+			return &ValidationError{Name: "anthropic_fast_policy", err: fmt.Errorf(`ent: validator failed for field "Group.anthropic_fast_policy": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.AnthropicContext1mPolicy(); ok {
+		if err := group.AnthropicContext1mPolicyValidator(v); err != nil {
+			return &ValidationError{Name: "anthropic_context_1m_policy", err: fmt.Errorf(`ent: validator failed for field "Group.anthropic_context_1m_policy": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.DefaultMappedModel(); ok {
 		if err := group.DefaultMappedModelValidator(v); err != nil {
 			return &ValidationError{Name: "default_mapped_model", err: fmt.Errorf(`ent: validator failed for field "Group.default_mapped_model": %w`, err)}
@@ -2622,6 +2777,23 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.OpenaiFastPolicy(); ok {
 		_spec.SetField(group.FieldOpenaiFastPolicy, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.OpenaiFastAllowedTiers(); ok {
+		_spec.SetField(group.FieldOpenaiFastAllowedTiers, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedOpenaiFastAllowedTiers(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, group.FieldOpenaiFastAllowedTiers, value)
+		})
+	}
+	if value, ok := _u.mutation.OpenaiFastDisallowedAction(); ok {
+		_spec.SetField(group.FieldOpenaiFastDisallowedAction, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.AnthropicFastPolicy(); ok {
+		_spec.SetField(group.FieldAnthropicFastPolicy, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.AnthropicContext1mPolicy(); ok {
+		_spec.SetField(group.FieldAnthropicContext1mPolicy, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.ForceOpenaiFast(); ok {
 		_spec.SetField(group.FieldForceOpenaiFast, field.TypeBool, value)

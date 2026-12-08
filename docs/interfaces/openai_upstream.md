@@ -176,15 +176,19 @@ Images 响应中的 GIF 项按实际字节校正 `data[].size`。当全部输出
 
 ### Fast 与 Ultra Fast 策略
 
-分组通过 `openai_fast_policy` 配置 `follow_request`、`force_priority`、`force_ultrafast` 或 `force_off`（兼容旧布尔字段 `force_openai_fast`：新字段优先，省略两者保留现值）。HTTP、Chat、Messages、passthrough 和 WS 共享同一判定顺序：
+分组通过 `openai_fast_policy` 配置 `follow_request`、`force_priority`、`force_ultrafast` 或 `force_off`（兼容旧布尔字段 `force_openai_fast`：新字段优先，省略两者保留现值），并通过 `openai_fast_allowed_tiers`（允许的加速档位集合，元素为 `priority` / `ultrafast`，创建省略或 `null` 时默认仅允许 `priority`、`force_ultrafast` 策略默认同时允许 `priority` 与 `ultrafast`，空数组 `[]` 表示两者全禁；不影响普通档位）与 `openai_fast_disallowed_action`（命中禁用加速档时的处理方式：`downgrade` 默认、`block` 或 `filter`）控制组内可用的加速档位。OpenAI 请求不接受 `service_tier: "flex"`，客户端提交该值时直接返回 400 参数校验错误。
+
+组合约束：`force_priority` 要求 `openai_fast_allowed_tiers` 包含 `priority`，`force_ultrafast` 要求包含 `ultrafast`，冲突配置在管理端写入时返回 400；`force_off` 时两项档位控制不生效。HTTP、Chat、Messages、passthrough 和 WS 共享同一判定顺序：
 
 1. 分组 `force_priority` 或 `force_ultrafast` 先选定待检查的档位，其他分组策略沿用请求档位。仅 OpenAI 提供商应用分组加速设置。
-2. 对已有档位执行系统规则，按付款用户、认证方式和上游型号匹配。过滤、阻断或强制动作立即生效。系统放行后，分组 `force_off` 移除加速档位并结束判定。
-3. 其余情况再应用 Key 策略。Key 的 `force_on` 保留分组强制的 Ultrafast，`force_ultrafast` 需要 OpenAI 上游和声明 Ultrafast 的模型价格。Key 新引入的档位再次接受系统规则检查。
+2. 分组 `force_off` 移除加速档位并结束判定。
+3. 检查当前加速档（`priority` / `ultrafast`）是否在 `openai_fast_allowed_tiers` 中。未允许时按 `openai_fast_disallowed_action` 执行：`block` 直接返回 403 / WS `policy_violation` 并结束；`filter` 移除 `service_tier` 回退普通模式并结束；`downgrade` 在当前为 `ultrafast` 且分组允许 `priority` 时改写为 `priority`，否则移除 `service_tier` 并结束。
+4. 其余情况再应用 Key 策略。Key 的 `force_on` 保留分组强制的 Ultrafast，`force_ultrafast` 需要 OpenAI 上游和声明 Ultrafast 的模型价格。Key 新引入的档位随后接受分组允许档位检查。
 
 Fast 和 Ultrafast 策略负责选择出站服务档位，用户单价由模型价格配置和基础目录价确定。加速档位的用户计费倍率固定为 1，分组或用户结算倍率另行计算。提供商成本按独立成本规则记录，具体见[共享模型价卡与计费设置](../domains/routing_and_billing.md#group_model_pricing)。
 
 公开分组接口不暴露该管理字段。认证快照缓存与失效见[提供商调度与缓存一致性](../architecture/provider_scheduling_and_cache.md)。
+公开分组接口不暴露这些管理字段。模型广场复用同一判定，自动隐藏分组禁用的加速档报价。认证快照缓存与失效见[提供商调度与缓存一致性](../architecture/provider_scheduling_and_cache.md)。
 
 ### 推理档位上限
 
@@ -371,7 +375,7 @@ OpenAI 官方路线和未识别服务身份的兼容路线，在属性明确不�
 
 - CAS 状态保护：提供商健康更新携带凭据快照与 CAS，令牌刷新后旧请求无法封禁提供商。
 - 分类与 HTML 403 例外：401/403、429、endpoint 不支持、内容策略、网络错误与 5xx 分别处理。代理或 CDN 返回的 HTML 403 允许 failover，但不累增连续 403 计数、不临时停调或禁用提供商；结构化 JSON/纯文本 403 走正常提供商策略。
-- 池模式重试与确定性 400：API Key passthrough 池模式将命中 `pool_mode_retry_status_codes`（默认 401/403/429，空列表关闭）的错误先做未提交前同提供商重试，用完预算再换号。原生 Responses 的确定性 400 在未命中重试/改写规则时直接透传脱敏后的 `message` 与 `type`/`code`/`param`。
+- 池模式重试与确定性 400：API Key passthrough 池模式将命中 `pool_mode_retry_status_codes` 的错误先做未提交前同提供商重试，用完预算再换号（默认状态码与空数组语义见[重试与降级](../domains/gateway_policy_controls.md#重试与降级)）。原生 Responses 的确定性 400 在未命中重试/改写规则时直接透传脱敏后的 `message` 与 `type`/`code`/`param`。
 - 端点错用与加密密文恢复：图片模型在 Codex 文本端点收到 plan-gated 400 时只换号、不写模型冷却（专用 Images 端点同类拒绝与 `404 model_not_found` 照常冷却）。Responses 遇 `invalid_encrypted_content` 时在同提供商内最多清理绑定密文并重试 1 次，保留未加密 compaction。
 - 瞬时失败累计：按提供商+模型组合累计（第 1 次仅计数、第 2 次短冷却、第 3 次及以上长冷却），任意成功立即清零；TTL 仅回收长期不活跃条目，不作为短时间重置条件。
 - 流内错误与静默拒绝：

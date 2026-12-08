@@ -416,9 +416,6 @@ const {
   rateLimit429CooldownForm,
   streamTimeoutForm,
   rectifierForm,
-  betaPolicyForm,
-  openaiFastPolicyForm,
-  openaiFastPolicyLoaded,
   loadOllamaCloudUsageSettings,
   saveOllamaCloudUsageSettings,
   loadOverloadCooldownSettings,
@@ -431,8 +428,6 @@ const {
   saveStreamTimeoutSettings,
   loadRectifierSettings,
   saveRectifierSettings,
-  loadBetaPolicySettings,
-  saveBetaPolicySettings,
 } = gateway
 
 const email = useEmailSettings(form)
@@ -457,7 +452,7 @@ const buildPayload = createSettingsPayload(form, {
   features,
   gateway,
 })
-const hydration = createSettingsHydration(form, { general, security, users, gateway, email })
+const hydration = createSettingsHydration(form, { general, security, users, email })
 const { loading, loadFailed, settingsStepUp, loadSettings, saveSettings } = useSettingsPersistence({
   buildPayload,
   ...hydration,
@@ -524,7 +519,6 @@ const { isDirty: isSettingsDirty, markClean: markSettingsClean } = useDirtyTrack
     authSourceDefaults,
     registrationEmailSuffixWhitelist: registrationEmailSuffixWhitelistTags.value,
     tablePageSizeOptions: tablePageSizeOptionsInput.value,
-    openaiFastPolicyRules: openaiFastPolicyLoaded.value ? openaiFastPolicyForm.rules : null,
   }),
   webSearch: () => ({
     enabled: webSearchConfig.enabled,
@@ -535,7 +529,6 @@ const { isDirty: isSettingsDirty, markClean: markSettingsClean } = useDirtyTrack
   rateLimit429Cooldown: () => rateLimit429CooldownForm,
   streamTimeout: () => streamTimeoutForm,
   rectifier: () => rectifierForm,
-  betaPolicy: () => betaPolicyForm,
   ollamaCloudUsage: () => ollamaCloudUsageForm,
   panelRateLimit: () => panelRateLimitForm,
 })
@@ -597,14 +590,6 @@ const settingsSaveTargets: Array<[string, SettingsSaveTarget]> = [
       dirty: computed(() => isSettingsDirty('rectifier')),
       save: saveRectifierSettings,
       discard: loadRectifierSettings,
-    },
-  ],
-  [
-    'betaPolicy',
-    {
-      dirty: computed(() => isSettingsDirty('betaPolicy')),
-      save: saveBetaPolicySettings,
-      discard: loadBetaPolicySettings,
     },
   ],
   [
@@ -716,7 +701,6 @@ function loadActiveSettingsSection() {
       break
     case 'gateway:anthropic':
       void loadWebSearchConfig()
-      void loadBetaPolicySettings()
       break
     case 'gateway:ollamaCloud':
       void loadOllamaCloudUsageSettings()

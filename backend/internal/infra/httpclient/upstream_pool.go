@@ -20,6 +20,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/proxy"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/requestcapture"
 	servertiming "github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 )
 
@@ -236,6 +237,9 @@ func (s *UpstreamPool) Do(req *http.Request, opts UpstreamRequestOptions) (respo
 	requestClient := *entry.client
 	requestClient.CheckRedirect = opts.CheckRedirect
 	client := &requestClient
+	if req != nil {
+		client = requestcapture.Client(req.Context(), client, opts.ProviderID)
+	}
 	if opts.PrepareClient != nil {
 		client = opts.PrepareClient(client)
 	}

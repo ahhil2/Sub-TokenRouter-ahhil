@@ -64,6 +64,10 @@ type ModelMarketplaceGroup struct {
 	// the corresponding tag visible.
 	HideMaxDiscount    bool // hide discount header tag
 	HideRateMultiplier bool // hide multiplier header tag
+	// RuntimeMetrics lists per-group explicitly enabled runtime metrics in
+	// canonical display order. Absent configuration keeps this slice empty so
+	// runtime metrics stay opt-in per group.
+	RuntimeMetrics []MarketplaceRuntimeMetric // enabled group runtime metric keys
 	// OfficialPriceRatio and OfficialPriceRMBEquivalent are emitted only when both
 	// currency settings are valid. They derive from the group factor, with nil
 	// representing unavailable conversion metadata.
@@ -227,9 +231,9 @@ type MarketplaceQuoteRequest struct {
 }
 
 // MarketplaceTierPolicy returns the non-standard token tiers reachable on one
-// resolved target under the group's acceleration policy. The policy captures
-// one listing's global settings and does not require an authenticated API key.
-type MarketplaceTierPolicy func(modelrules.Target, string) pricing.ServiceTierSupport
+// resolved target under the group's OpenAI and Anthropic policies without
+// requiring an authenticated API key.
+type MarketplaceTierPolicy func(modelrules.Target, GroupOpenAIFastSettings, GroupAnthropicPolicySettings) pricing.ServiceTierSupport
 
 // MarketplacePrices supplies model quotes and optional legacy modality
 // metadata.
@@ -265,6 +269,9 @@ type MarketplaceOptions struct {
 	// NewMarketplace retains it as supplied, so callers configure it before using
 	// paths that can report those diagnostics.
 	Warn func(string, ...any) // synchronous marketplace diagnostic callback
+	// RuntimeMetrics reads on-demand per-group model performance trends when
+	// wired by app. Nil leaves runtime metric endpoints returning empty windows.
+	RuntimeMetrics MarketplaceRuntimeMetricsReader // optional runtime metrics reader
 }
 
 // Marketplace assembles eligible visible models with shared quotes and optional
@@ -418,6 +425,7 @@ func (s *Marketplace) ListVisible(ctx context.Context, access MarketplaceAccess,
 		// feature maps continue to produce the default marketplace header.
 		hideMaxDiscount, _ := group.RoutingPolicy.FeaturesConfig["hide_marketplace_max_discount"].(bool)
 		hideRateMultiplier, _ := group.RoutingPolicy.FeaturesConfig["hide_marketplace_rate_multiplier"].(bool)
+		runtimeMetrics := EnabledMarketplaceRuntimeMetrics(group.RoutingPolicy.FeaturesConfig)
 		out = append(out, ModelMarketplaceGroup{
 			SearchTerms: GroupSearchTexts(group), Resolution: resolution,
 			ID:          group.ID,
@@ -430,6 +438,7 @@ func (s *Marketplace) ListVisible(ctx context.Context, access MarketplaceAccess,
 			RateMultiplier:             group.RateMultiplier,
 			HideMaxDiscount:            hideMaxDiscount,
 			HideRateMultiplier:         hideRateMultiplier,
+			RuntimeMetrics:             runtimeMetrics,
 			OfficialPriceRatio:         officialPriceRatio,
 			OfficialPriceRMBEquivalent: officialPriceRMBEquivalent,
 			Capacity:                   marketplaceGroupCapacity(capacityMap, group.ID),
@@ -804,10 +813,12 @@ func (s *Marketplace) readAttributes(ctx context.Context, definitions map[int64]
 // retain their source allocations. The returned presentation remains read-only.
 func (s *Marketplace) buildPublicModels(ctx context.Context, group *Group, modelDefs []MarketplaceModelDef, attributes map[string]MarketplaceModelAttributes, tierPolicy MarketplaceTierPolicy) []ModelMarketplaceModel {
 	models := make([]ModelMarketplaceModel, 0, len(modelDefs))
-	var openAIPolicy string
+	var openAISettings GroupOpenAIFastSettings
+	var anthropicSettings GroupAnthropicPolicySettings
 	var quoteFn func(context.Context, MarketplaceQuoteRequest) pricing.ModelDisplayPricing
 	if s.prices != nil && group != nil && len(modelDefs) > 0 {
-		openAIPolicy = group.EffectiveOpenAIFastPolicy()
+		openAISettings = group.EffectiveOpenAIFastSettings()
+		anthropicSettings = group.EffectiveAnthropicPolicySettings()
 		quoteFn = s.prices.Quote
 		if groupQuoter, ok := s.prices.(interface {
 			// GroupQuoter captures one group's billing settings for repeated model quotes.
@@ -819,7 +830,7 @@ func (s *Marketplace) buildPublicModels(ctx context.Context, group *Group, model
 	for _, modelDef := range modelDefs {
 		pricing := pricing.UnknownDisplayPricing()
 		if quoteFn != nil && !modelDef.PricingAmbiguous {
-			pricing = s.requestableModelPricingWithGroupState(ctx, group, openAIPolicy, modelDef, tierPolicy, quoteFn)
+			pricing = s.requestableModelPricingWithGroupState(ctx, group, openAISettings, anthropicSettings, modelDef, tierPolicy, quoteFn)
 		}
 		var inputModalities, outputModalities []string
 		var presentation *EffectiveModelAttributes
@@ -904,15 +915,18 @@ func (s *Marketplace) requestableModelPricing(ctx context.Context, group *Group,
 	if s.prices == nil {
 		return pricing.UnknownDisplayPricing()
 	}
-	return s.requestableModelPricingWithGroupState(ctx, group, group.EffectiveOpenAIFastPolicy(), model, policy, s.prices.Quote)
+	return s.requestableModelPricingWithGroupState(ctx, group, group.EffectiveOpenAIFastSettings(), group.EffectiveAnthropicPolicySettings(), model, policy, s.prices.Quote)
 }
 
 // requestableModelPricingWithGroupState quotes one definition using the group's
-// precomputed OpenAI fast-mode policy and per-group billing quote function.
+// precomputed OpenAI and Anthropic policies and per-group billing quote
+// function. A blank PricingModel falls back to the public ID, and route targets
+// restrict non-standard service tiers when present.
 func (s *Marketplace) requestableModelPricingWithGroupState(
 	ctx context.Context,
 	group *Group,
-	openAIPolicy string,
+	openAISettings GroupOpenAIFastSettings,
+	anthropicSettings GroupAnthropicPolicySettings,
 	model MarketplaceModelDef,
 	policy MarketplaceTierPolicy,
 	quoteFn func(context.Context, MarketplaceQuoteRequest) pricing.ModelDisplayPricing,
@@ -923,7 +937,7 @@ func (s *Marketplace) requestableModelPricingWithGroupState(
 	}
 	var serviceTiers *pricing.ServiceTierSupport
 	if len(model.AttributeTargets) > 0 {
-		supported := marketplaceRouteServiceTiers(openAIPolicy, model.AttributeTargets, policy)
+		supported := marketplaceRouteServiceTiers(openAISettings, anthropicSettings, model.AttributeTargets, policy)
 		serviceTiers = &supported
 	}
 	return quoteFn(ctx, MarketplaceQuoteRequest{
@@ -937,17 +951,14 @@ func (s *Marketplace) requestableModelPricingWithGroupState(
 
 // marketplaceRouteServiceTiers computes the union of non-standard token service
 // tiers that at least one resolved group route can execute and settle using the
-// group's precomputed OpenAI fast-mode policy. The caller supplies the same
-// non-nil policy snapshot for every target so settings changes cannot split
-// advertised prices within one listing.
-func marketplaceRouteServiceTiers(openAIPolicy string, targets []modelrules.Target, policy MarketplaceTierPolicy) pricing.ServiceTierSupport {
+// group's precomputed OpenAI and Anthropic policies.
+func marketplaceRouteServiceTiers(openAISettings GroupOpenAIFastSettings, anthropicSettings GroupAnthropicPolicySettings, targets []modelrules.Target, policy MarketplaceTierPolicy) pricing.ServiceTierSupport {
 	var out pricing.ServiceTierSupport
 	for _, target := range targets {
-		tier := policy(target, openAIPolicy)
+		tier := policy(target, openAISettings, anthropicSettings)
 		out.Fast = out.Fast || tier.Fast
-		out.Flex = out.Flex || tier.Flex
 		out.Ultrafast = out.Ultrafast || tier.Ultrafast
-		if out.Fast && out.Flex && out.Ultrafast {
+		if out.Fast && out.Ultrafast {
 			return out
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/imroc/req/v3"
 
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/proxy"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/requestcapture"
 	servertiming "github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/ipmatch"
 )
@@ -286,6 +287,12 @@ func DefaultBatchHTTPClient() *http.Client {
 		return http.DefaultClient
 	}
 	return client
+}
+
+// DoProviderRequest records SDK and upload exchanges that use a dedicated HTTP
+// client outside the provider pool. Background jobs retain their usual client.
+func DoProviderRequest(client *http.Client, req *http.Request) (*http.Response, error) {
+	return requestcapture.Client(req.Context(), client, 0).Do(req)
 }
 
 // CloseSharedIdleConnections asks cached HTTP and req clients to close idle

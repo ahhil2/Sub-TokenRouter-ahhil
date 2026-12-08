@@ -12,7 +12,7 @@ import (
 // normalized maps for outgoing requests.
 // Provider header overrides replace outgoing values case-insensitively after
 // platform authentication and client identity are prepared. Provider
-// eligibility allows API keys on Anthropic, OpenAI, Kimi, Zhipu, DeepSeek, and
+// eligibility allows API keys on Anthropic, OpenAI, Kimi, Zhipu, DeepSeek, MiniMax, and
 // Jev, plus API keys or OAuth on Grok. Egress validates syntax and blocks
 // credential, session, and framing names.
 //

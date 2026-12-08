@@ -16,6 +16,7 @@ import (
 type AdminReadSettings struct {
 	// Antigravity client version override
 	AntigravityUserAgentVersion string
+	RequestCaptureEnabled       bool
 	BackendModeEnabled          bool   // backend-mode admission toggle
 	ClaudeOAuthSystemPrompt     string // configured Anthropic system text
 	// JSON system content blocks
@@ -60,6 +61,7 @@ type AdminReadSettings struct {
 // when it is absent or invalid.
 func ReadAdminSettings(settings map[string]string, rules AdminSettingsRules) *AdminReadSettings {
 	result := &AdminReadSettings{}
+	result.RequestCaptureEnabled = settings[SettingKeyRequestCaptureEnabled] == "true"
 	result.BackendModeEnabled = settings[SettingKeyBackendModeEnabled] == "true"
 	if v, ok := settings[SettingKeyEnableIdentityPatch]; ok && v != "" {
 		result.EnableIdentityPatch = v == "true"

@@ -9,6 +9,7 @@
 - [记录与内存批写](#request_storage)：摘要字段、批写退避、停机排空与留存配置。
 - [计费兼容](#billing_identity)：`request_id` 与 `billing_key` 的去重和历史兼容。
 - [查询与权限](#request_query)：分阶段索引查找、执行计划回归与管理员页面。
+- [网关请求归档](#request_archive)：按入口 ID 查找并解密入口请求、上游发送尝试和 WebSocket 消息。
 
 <a id="request_identity"></a>
 ## 请求标识
@@ -81,3 +82,14 @@ Ops 响应捕获中间件在释放池化状态之前恢复进入时的 writer。
 - 管理端展示：`/admin/requests` 按总耗时刻度绘制失败阶段与各用量性能时间线，在尝试明细中展示 `protocol_conversion`（`request_records` 过期后的历史摘要回退读取 `usage_logs.protocol_conversion`），并批量回查 `provider_names`（含软删除提供商）。使用记录、错误、系统日志、审计和审核列表均支持按请求 ID 筛选（筛选时忽略日期范围、隐藏趋势图，汇总与导出沿用同一筛选）。
 
 管理员查询按上游尝试和关联标识中的提供商 ID 批量读取当前配置的名称，通过各条详情的 `provider_names` 返回。软删除的提供商仍可通过保留的数据库记录显示名称。页面在查不到名称时显示提供商 ID。
+
+<a id="request_archive"></a>
+## 网关请求归档
+
+设置 → 功能开关中的「留存完整请求」默认关闭。开启后，新进入网关的请求在本机创建加密归档。关闭后新请求沿用原来的摘要，已连接的 WebSocket 停止记录后续消息。其他实例每分钟刷新一次设置。
+
+归档根目录取 `DATA_DIR`，未设置时取 `storage.dir`，其下为 `request-captures/<UTC 日期>/<入口 UUID 前两位>/<入口 UUID>/`。用响应中的 `X-TokenRouter-Request-ID` 查找；WebSocket 多轮请求使用连接的入口 ID。每个分区跟随 `request_log.retention_days`，按整 UTC 日清理。归档只经主机文件系统读取，目录权限为 `0700`，密钥与归档文件权限为 `0600`。
+
+在 `request-captures` 目录内，用支持混合密钥的 age（已验证库版本 1.4.0）执行 `age -d -i identity.txt <归档路径>/ingress.json.age` 读取入口信息。每次上游 HTTP 尝试另存 `*-upstream.json.age`；`headers` 是交给传输层的头，`written_headers` 是传输编码器报告的头，包含其生成的字段。`upstream_request_id` 可用于同直接上游对账。正文文件名在 `body.file` 中，用同一命令解密；`body.complete` 指示读取是否完整。WebSocket 的 `*-client-message` 与 `*-upstream-message` 记录解码后的消息类型与原始应用数据。
+
+上传的正文、文件和提示词按原始字节保存，已识别的鉴权头与 URL 查询凭据保存占位符。提前拒绝、部分读取或归档失败的请求可能只有部分正文。HTTP 入口记录应用收到的字段，归档边界止于本机到直接上游的传输；TLS 密文、HTTP/2 压缩帧和中继随后发往其他服务的请求不在此范围。

@@ -78,6 +78,7 @@ func provideCompositeRuntime(store *settings.Store, cfg *config.Config, read *co
 		}},
 		{Module: "gateway", Apply: func(_ context.Context, s *composite.Snapshot) error {
 			backendMode.Publish(s.BackendModeEnabled)
+			gatewayRuntime.PublishRequestCapture(s.RequestCaptureEnabled)
 			gatewayRuntime.PublishForwarding(s.MinClaudeCodeVersion, s.MaxClaudeCodeVersion, gateway.ForwardingSnapshot{TTFTMode: gateway.NormalizeTTFTMode(s.TTFTMode), FingerprintUnification: s.EnableFingerprintUnification, MetadataPassthrough: s.EnableMetadataPassthrough, CCHSigning: s.EnableCCHSigning, ClaudeOAuthSystemPromptInjection: s.EnableClaudeOAuthSystemPromptInjection, ClaudeOAuthSystemPrompt: s.ClaudeOAuthSystemPrompt, ClaudeOAuthSystemPromptBlocks: s.ClaudeOAuthSystemPromptBlocks, AnthropicCacheTTL1hInjection: s.EnableAnthropicCacheTTL1hInjection, RewriteMessageCacheControl: s.RewriteMessageCacheControl, ClientDatelineNormalization: s.EnableClientDatelineNormalization})
 			gatewayRuntime.PublishClientUserAgents(s.AntigravityUserAgentVersion, s.OpenAICodexUserAgent)
 			// Gateway settings have been published for later requests. Invalidate the
@@ -120,7 +121,7 @@ func provideCompositeRuntime(store *settings.Store, cfg *config.Config, read *co
 			return nil
 		}},
 	}
-	return composite.NewRuntime(store, *read, prepare, grants, gatewayRuntime, cfg.Security.SecretEncryptionKeyConfigured, steps)
+	return composite.NewRuntime(store, *read, prepare, grants, cfg.Security.SecretEncryptionKeyConfigured, steps)
 }
 
 // provideSettingsParticipants constructs the module registry from static field
@@ -150,5 +151,5 @@ func staticSettingsParticipants(runtime *payment.Runtime, grants *identity.Grant
 			return billing.ValidateDefaultSubscriptionPlans(ctx, value, nil)
 		})
 	}
-	return []settings.Participant{bstats.SettingsParticipant(), ws.SettingsParticipant(defaults), settings.LocalizationParticipant(), identity.SettingsParticipant(grants), team.SettingsParticipant(), moderation.SettingsParticipant(), creative.SettingsParticipant(), runtimeconfig.SettingsParticipant(), billingParticipant, scheduler.SettingsParticipant(*schedulerDefaults), routing.SettingsParticipant(), site.SettingsParticipant(), provider.SettingsParticipant(), ops.SettingsParticipant(), payment.VisibleSettingsParticipant(), notification.SMTPSettingsParticipant(), promotion.SettingsParticipant(), usage.SettingsParticipant(), audit.SettingsParticipant(), gateway.FastSettingsParticipant(), gateway.AdminSettingsParticipant(*gatewayRules), payment.SettingsParticipant(runtime.RefreshProvidersChecked)}
+	return []settings.Participant{bstats.SettingsParticipant(), ws.SettingsParticipant(defaults), settings.LocalizationParticipant(), identity.SettingsParticipant(grants), team.SettingsParticipant(), moderation.SettingsParticipant(), creative.SettingsParticipant(), runtimeconfig.SettingsParticipant(), billingParticipant, scheduler.SettingsParticipant(*schedulerDefaults), routing.SettingsParticipant(), site.SettingsParticipant(), provider.SettingsParticipant(), ops.SettingsParticipant(), payment.VisibleSettingsParticipant(), notification.SMTPSettingsParticipant(), promotion.SettingsParticipant(), usage.SettingsParticipant(), audit.SettingsParticipant(), gateway.AdminSettingsParticipant(*gatewayRules), payment.SettingsParticipant(runtime.RefreshProvidersChecked)}
 }

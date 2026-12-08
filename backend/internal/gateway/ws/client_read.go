@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/requestcapture"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
 
@@ -141,6 +142,7 @@ func ReadClientMessageWithTimeoutStart(
 	readDone := make(chan clientReadResult, 1)
 	go func() {
 		messageType, payload, err := conn.Read(context.Background())
+		requestcapture.InboundFrame(controlCtx, messageType, payload, err)
 		readDone <- clientReadResult{messageType: messageType, payload: payload, err: err}
 	}()
 

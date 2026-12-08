@@ -17,6 +17,7 @@ import (
 func (s *Snapshot) GatewayAdminSettings() gateway.AdminSettings {
 	return gateway.AdminSettings{
 		AntigravityUserAgentVersion:            s.AntigravityUserAgentVersion,
+		RequestCaptureEnabled:                  s.RequestCaptureEnabled,
 		BackendModeEnabled:                     s.BackendModeEnabled,
 		ClaudeOAuthSystemPrompt:                s.ClaudeOAuthSystemPrompt,
 		ClaudeOAuthSystemPromptBlocks:          s.ClaudeOAuthSystemPromptBlocks,
@@ -46,6 +47,7 @@ func (s *Snapshot) GatewayAdminSettings() gateway.AdminSettings {
 // assigned into the combined Snapshot.
 func (s *Snapshot) ApplyGatewayAdminReadSettings(value *gateway.AdminReadSettings) {
 	s.AntigravityUserAgentVersion = value.AntigravityUserAgentVersion
+	s.RequestCaptureEnabled = value.RequestCaptureEnabled
 	s.BackendModeEnabled = value.BackendModeEnabled
 	s.ClaudeOAuthSystemPrompt = value.ClaudeOAuthSystemPrompt
 	s.ClaudeOAuthSystemPromptBlocks = value.ClaudeOAuthSystemPromptBlocks

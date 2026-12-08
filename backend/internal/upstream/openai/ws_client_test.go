@@ -1,19 +1,101 @@
 package openai
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	coderws "github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/requestcapture"
 )
+
+// TestSocketRequestArchive compares the archived JSON and binary messages with
+// the peer's reads, then disables capture while the same connection stays open.
+func TestSocketRequestArchive(t *testing.T) {
+	received := make(chan []byte, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := coderws.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		for range 3 {
+			_, data, err := conn.Read(r.Context())
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			received <- data
+		}
+	}))
+	defer server.Close()
+	id := telemetry.NewRequestID()
+	ctx := context.WithValue(t.Context(), telemetry.RequestID, id)
+	root := t.TempDir()
+	var enabled atomic.Bool
+	enabled.Store(true)
+	req, finish := requestcapture.NewArchive(root).Begin(httptest.NewRequestWithContext(ctx, "GET", "/v1/responses", nil), enabled.Load)
+	require.NotNil(t, finish)
+	defer finish(1, 101)
+	ctx, cancel := context.WithTimeout(req.Context(), 15*time.Second)
+	defer cancel()
+	socket, _, _, err := NewDefaultWSClientDialer().Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil, "", nil)
+	require.NoError(t, err)
+	defer func() { _ = socket.Close() }()
+	require.NoError(t, socket.WriteJSON(ctx, map[string]string{"model": "example"}))
+	adapter, ok := socket.(*coderOpenAIWSClientConn)
+	require.True(t, ok)
+	require.NoError(t, adapter.WriteFrame(ctx, coderws.MessageBinary, []byte{0, 0xff, 2}))
+	enabled.Store(false)
+	require.NoError(t, socket.WriteJSON(ctx, "after disable"))
+	files, err := filepath.Glob(filepath.Join(root, "*", id[:2], id, "*-upstream-message.json.age"))
+	require.NoError(t, err)
+	require.Len(t, files, 2)
+	key, err := os.ReadFile(filepath.Join(root, "identity.txt"))
+	require.NoError(t, err)
+	identity, err := age.ParseHybridIdentity(strings.TrimSpace(string(key)))
+	require.NoError(t, err)
+	decrypt := func(path string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		reader, err := age.Decrypt(bytes.NewReader(data), identity)
+		require.NoError(t, err)
+		plain, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		return plain
+	}
+	for _, file := range files {
+		var frame struct {
+			Body struct {
+				File     string
+				Complete bool
+			}
+			RequestID string `json:"request_id"`
+		}
+		require.NoError(t, json.Unmarshal(decrypt(file), &frame))
+		require.Equal(t, id, frame.RequestID)
+		require.True(t, frame.Body.Complete)
+		require.Equal(t, <-received, decrypt(filepath.Join(filepath.Dir(file), frame.Body.File)))
+	}
+	require.Contains(t, string(<-received), "after disable")
+}
 
 // TestCoderOpenAIWSClientDialer_ProxyHTTPClientReuse looks up two proxy
 // addresses through one dialer. Matching addresses must return the same cached

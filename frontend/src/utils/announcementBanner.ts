@@ -14,6 +14,7 @@ export function renderAnnouncementBanner(content: string): string {
     ALLOWED_ATTR: ['style'],
     RETURN_DOM_FRAGMENT: true,
   })
+  if (!fragment) return ''
   fragment.querySelectorAll('[style]').forEach((element) => {
     const fontSize = (element as HTMLElement).style.fontSize
     element.removeAttribute('style')

@@ -29,6 +29,7 @@ export function buildFeaturesSettingsPayload(
     | 'bstats_log_errors'
     | 'bstats_log_sent_data'
     | 'bstats_log_response_status_text'
+    | 'request_capture_enabled'
     | 'team_enabled'
     | 'creative_enabled'
     | 'creative_prompt_group_id'
@@ -53,6 +54,7 @@ export function buildFeaturesSettingsPayload(
   | 'bstats_log_errors'
   | 'bstats_log_sent_data'
   | 'bstats_log_response_status_text'
+  | 'request_capture_enabled'
   | 'team_enabled'
   | 'creative_enabled'
   | 'creative_model_settings'
@@ -94,6 +96,7 @@ export function buildFeaturesSettingsPayload(
 
     // Feature visibility and reporting controls share the same bulk request,
     // allowing the coordinator to persist their edited values in one save attempt.
+    request_capture_enabled: form.request_capture_enabled,
     team_enabled: form.team_enabled,
     bstats_enabled: form.bstats_enabled,
     bstats_log_errors: form.bstats_log_errors,

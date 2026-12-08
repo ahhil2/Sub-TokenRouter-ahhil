@@ -42,6 +42,23 @@ type countingSQL struct {
 	calls       []sqlCall // captured ordered query invocations
 }
 
+// TestMarketplaceTPSUsesCompletedTextDuration compares streaming and ordinary
+// responses and generated media with identical counters and attempt timings.
+func TestMarketplaceTPSUsesCompletedTextDuration(t *testing.T) {
+	for _, tc := range []struct{ stream, media bool }{{true, false}, {false, false}, {true, true}} {
+		var rate sql.NullFloat64
+		err := integrationDB.QueryRowContext(t.Context(), `SELECT `+usageModelMetricsTPSSQL("ul")+` FROM (SELECT
+			jsonb_build_object('upstream_stream',$1::bool,'upstream_complete',true,'usage_complete',true,'values',
+			jsonb_build_object('upstream_started_ms',100,'upstream_last_output_ms',600,'upstream_finished_ms',1100)) timings,
+			20 output_tokens,CASE WHEN $2::bool THEN 1 ELSE 0 END image_count,0 image_output_tokens,0 video_count,'token' billing_mode,1 request_type) ul`, tc.stream, tc.media).Scan(&rate)
+		require.NoError(t, err)
+		require.Equal(t, !tc.media, rate.Valid)
+		if rate.Valid {
+			require.Equal(t, 20.0, rate.Float64)
+		}
+	}
+}
+
 // TestUsageBatchQueryShape records multiple actors and compares four-ID versus
 // eight-ID report calls. It requires one query per raw batch/ranking read and
 // logs captured outer ranking plans.

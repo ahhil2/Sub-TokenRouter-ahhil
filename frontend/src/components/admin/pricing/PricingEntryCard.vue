@@ -77,13 +77,13 @@
             v-if="
               props.enableTierMultipliers &&
               entry.billing_mode === 'token' &&
-              entry.flex_multiplier !== null &&
-              entry.flex_multiplier !== undefined &&
-              entry.flex_multiplier !== ''
+              entry.ultrafast_multiplier !== null &&
+              entry.ultrafast_multiplier !== undefined &&
+              entry.ultrafast_multiplier !== ''
             "
             class="flex-shrink-0 rounded-compact bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-900/30 dark:text-blue-300"
           >
-            Flex {{ entry.flex_multiplier }}x
+            Ultrafast {{ entry.ultrafast_multiplier }}x
           </span>
           <span
             v-if="
@@ -426,16 +426,18 @@
               </div>
               <div>
                 <label class="text-xs text-gray-400">
-                  {{ t('admin.pricing.form.flexMultiplier', 'Flex 倍率') }}
+                  {{ t('admin.pricing.form.ultrafastMultiplier', 'Ultrafast 倍率') }}
                 </label>
                 <input
-                  :value="entry.flex_multiplier"
-                  @input="emitField('flex_multiplier', ($event.target as HTMLInputElement).value)"
+                  :value="entry.ultrafast_multiplier"
+                  @input="
+                    emitField('ultrafast_multiplier', ($event.target as HTMLInputElement).value)
+                  "
                   type="number"
                   step="any"
                   min="0.000001"
                   class="input mt-0.5 text-sm"
-                  data-testid="flex-multiplier"
+                  data-testid="ultrafast-multiplier"
                   :placeholder="t('admin.pricing.form.multiplierPlaceholder', '沿用默认')"
                 />
               </div>
@@ -608,7 +610,7 @@ import pricingAPI from '@/api/admin/pricing'
 // PricingEntryCard.vue edits one model pricing entry and its optional intervals and schedules.
 // Parent-owned entries are published through update events, with card collapse state retained
 // locally. Clearing fields keeps null distinct from a configured free price. Customer tier
-// controls describe standard Fast and Ultrafast prices alongside configurable Flex pricing.
+// controls describe standard customer prices alongside the optional Ultrafast card field.
 //
 // Changing billing mode resets intervals and clears tier multipliers and scheduled periods
 // when leaving token billing. Interval edits retain row objects so input focus survives parent
@@ -835,7 +837,7 @@ function onBillingModeUpdate(billingMode: BillingMode) {
     independent_pricing: billingMode === 'token' ? false : props.entry.independent_pricing,
     fast_mode_multiplier: billingMode === 'token' ? props.entry.fast_mode_multiplier : null,
     fast_multiplier: billingMode === 'token' ? props.entry.fast_multiplier : null,
-    flex_multiplier: billingMode === 'token' ? props.entry.flex_multiplier : null,
+    ultrafast_multiplier: billingMode === 'token' ? props.entry.ultrafast_multiplier : null,
     max_reasoning_effort_multiplier:
       billingMode === 'token' ? props.entry.max_reasoning_effort_multiplier : null,
     intervals: [],

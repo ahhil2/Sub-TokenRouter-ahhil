@@ -12,6 +12,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
@@ -419,7 +420,7 @@ func FetchOpenAIImageDownloadURL(
 			req.Header = CloneHTTPHeader(headers)
 		}
 		req.Header.Set("Accept", "application/json")
-		resp, err := client.Do(req)
+		resp, err := httpclient.DoProviderRequest(client, req)
 		if err != nil {
 			lastErr = err
 		} else if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
@@ -494,7 +495,7 @@ func DownloadOpenAIImageBytes(ctx context.Context, client *http.Client, headers 
 		req.Header.Set("User-Agent", userAgent)
 	}
 
-	resp, err := client.Do(req)
+	resp, err := httpclient.DoProviderRequest(client, req)
 	if err != nil {
 		return nil, err
 	}

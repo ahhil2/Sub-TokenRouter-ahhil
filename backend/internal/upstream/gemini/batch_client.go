@@ -233,7 +233,7 @@ func (c *GeminiBatchHTTPClient) DownloadFile(ctx context.Context, apiKey string,
 		return nil, "", err
 	}
 	req.Header.Set("x-goog-api-key", apiKey)
-	resp, err := c.client.Do(req)
+	resp, err := httpclient.DoProviderRequest(c.client, req)
 	if err != nil {
 		return nil, "", err
 	}
@@ -281,7 +281,7 @@ func (c *GeminiBatchHTTPClient) doBatchJob(req *http.Request) (*GeminiBatchJob, 
 // Successful content is discarded; non-success responses return the bounded
 // Gemini error interpretation to the caller.
 func (c *GeminiBatchHTTPClient) doNoBody(req *http.Request) error {
-	resp, err := c.client.Do(req)
+	resp, err := httpclient.DoProviderRequest(c.client, req)
 	if err != nil {
 		return err
 	}
@@ -296,7 +296,7 @@ func (c *GeminiBatchHTTPClient) doNoBody(req *http.Request) error {
 // statuses. It closes the response body and returns transport, server-status,
 // or decoding errors.
 func (c *GeminiBatchHTTPClient) doJSON(req *http.Request, out any) error {
-	resp, err := c.client.Do(req)
+	resp, err := httpclient.DoProviderRequest(c.client, req)
 	if err != nil {
 		return err
 	}

@@ -23,13 +23,12 @@ func TestCustomerPricingKeepsConfiguredAmountsAcrossTierDates(t *testing.T) {
 			{Tier: "priority", Factor: new(2.0)},
 			{Tier: "ultrafast", Before: "2027-03-01", Zone: "America/Los_Angeles", TextFactor: new(3.0)},
 			{Tier: "ultrafast", After: "2027-03-01", Zone: "America/Los_Angeles", TextFactor: new(6.0)},
-			{Tier: "flex", Factor: new(0.5)},
 		},
 	}
 	card := &ModelPricingEntry{
 		BillingMode: BillingModeToken, InputPrice: new(48e-6), OutputPrice: new(240e-6),
 		CacheReadPrice: new(2.4e-6), CacheWrite30mPrice: new(60e-6), CacheWrite12hPrice: new(120e-6),
-		FastMultiplier: new(8.0),
+		FastMultiplier: new(8.0), UltrafastMultiplier: new(9.0),
 	}
 	resolved := ResolvePriceCards(card, base, PricingSourceCatalog, true)
 	view := resolved.WithStandardAcceleration()
@@ -61,7 +60,6 @@ func TestCustomerPricingKeepsConfiguredAmountsAcrossTierDates(t *testing.T) {
 			require.Equal(t, quote.CacheWrite30mPricePerToken, quote.Ultrafast.CacheWrite30m)
 			require.Equal(t, quote.CacheWrite12hPricePerToken, quote.Ultrafast.CacheWrite12h)
 			require.Equal(t, quote.CacheWrite12hPricePerToken, quote.FastCacheWrite12hPricePerToken)
-			require.InDelta(t, 4.8e-6, quote.Flex.Input, 1e-15)
 			provider := ComputeTokenBreakdownAt(base, UsageTokens{InputTokens: 1000000}, 1, "ultrafast", false, at)
 			wantProvider := 24.0
 			if at.Year() == 2027 {

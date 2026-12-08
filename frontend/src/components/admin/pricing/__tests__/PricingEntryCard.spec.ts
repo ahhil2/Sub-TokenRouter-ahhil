@@ -30,7 +30,7 @@ function makeEntry(overrides: Partial<PricingFormEntry> = {}): PricingFormEntry 
     price_multiplier: null,
     fast_mode_multiplier: 2,
     fast_multiplier: null,
-    flex_multiplier: null,
+    ultrafast_multiplier: null,
     input_price: 1,
     output_price: 2,
     cache_write_price: null,
@@ -125,9 +125,9 @@ describe('PricingEntryCard', () => {
     expect(wrapper.emitted('update')).toBeUndefined()
   })
 
-  // Customer service-tier controls expose the Flex factor alongside the acceleration
+  // Customer service-tier controls expose the Ultrafast card field alongside the acceleration
   // price explanation. Fast pricing follows the card's standard amounts for this provider too.
-  it('保留 Flex 倍率并说明 Fast 和 Ultrafast 按模型价格计费', () => {
+  it('保留 Ultrafast 价卡字段并说明 Fast 和 Ultrafast 按模型价格计费', () => {
     const wrapper = mount(PricingEntryCard, {
       props: {
         entry: makeEntry(),
@@ -137,7 +137,7 @@ describe('PricingEntryCard', () => {
       global: { stubs: { Icon: true, IntervalRow: true, ModelTagInput: true, Select: true } },
     })
     expect(wrapper.find('[data-testid="fast-multiplier"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="flex-multiplier"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="ultrafast-multiplier"]').exists()).toBe(true)
   })
 
   // Each billing mode adds and edits an empty interval before removing it. Required styling

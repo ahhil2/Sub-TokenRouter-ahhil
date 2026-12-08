@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/anthropic"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
@@ -37,6 +39,25 @@ import (
 // upstream response evidence with the synthesized downstream status.
 const opsLocalForwardFailureKey = "ops_local_forward_failure"
 
+// IsAnthropicBetaBlockedError reports whether err carries a local Anthropic
+// beta policy rejection so OpenAI attempt bridges can skip provider penalties
+// and Cyber warning recording.
+func IsAnthropicBetaBlockedError(err error) bool {
+	_, ok := AnthropicBetaBlockedMessage(err)
+	return ok
+}
+
+// AnthropicBetaBlockedMessage extracts the client-facing denial message when
+// err carries a local Anthropic beta policy rejection. Callers outside the
+// upstream anthropic package use this helper to write HTTP 400 errors directly.
+func AnthropicBetaBlockedMessage(err error) (string, bool) {
+	blocked, ok := errors.AsType[*anthropic.BetaBlockedError](err)
+	if !ok {
+		return "", false
+	}
+	return blocked.Message, true
+}
+
 // EnsureResponse attempts a protocol failure response when the current writer
 // still needs one. A nil context or writer returns false. Both heartbeat
 // writers are stopped before output state is examined, and a Compact heartbeat
@@ -48,8 +69,10 @@ const opsLocalForwardFailureKey = "ops_local_forward_failure"
 // fallback; padding can still receive JSON and Compact keepalives can receive a
 // terminal event. Cyber-warning evidence supplies a request error and valid
 // upstream status. Model-attribute failures retain their structured status and
-// reason; remaining errors receive the generic 502 message. True reports
-// attempted presentation, not successful network delivery.
+// reason; local Anthropic beta policy rejections mark Ops client business
+// limitation and write HTTP 400 invalid_request_error; remaining errors receive
+// the generic 502 message. True reports attempted presentation, not successful
+// network delivery.
 func (h OpenAIErrorOutput) EnsureResponse(c *gin.Context, streamStarted bool, err error) bool {
 	if c == nil || c.Writer == nil {
 		return false
@@ -101,6 +124,14 @@ func (h OpenAIErrorOutput) EnsureResponse(c *gin.Context, streamStarted bool, er
 		return false
 	}
 	if WriteOpenAIModelAttributeError(c, err, streamStarted) {
+		return true
+	}
+	if blocked, ok := errors.AsType[*anthropic.BetaBlockedError](err); ok {
+		MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
+		if c.Writer.Written() && !imageKeepalivePaddingOnly {
+			streamStarted = true
+		}
+		h.StreamError(c, http.StatusBadRequest, "invalid_request_error", blocked.Message, streamStarted)
 		return true
 	}
 	errType := "upstream_error"

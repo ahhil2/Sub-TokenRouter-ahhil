@@ -185,6 +185,7 @@
               field
               label-for="advanced-scheduler-sticky-escape-ttft"
               :label="t('admin.settings.scheduling.stickyEscapeTTFT')"
+              :hint="t('admin.settings.scheduling.stickyEscapeTTFTHint')"
             >
               <input
                 id="advanced-scheduler-sticky-escape-ttft"
@@ -205,6 +206,7 @@
               field
               label-for="advanced-scheduler-sticky-escape-error-rate"
               :label="t('admin.settings.scheduling.stickyEscapeErrorRate')"
+              :hint="t('admin.settings.scheduling.stickyEscapeErrorRateHint')"
             >
               <input
                 id="advanced-scheduler-sticky-escape-error-rate"
@@ -290,6 +292,20 @@
             </div>
           </HelpTooltip>
         </template>
+        <!-- Groups without a priority_mode override inherit this strategy. -->
+        <SettingRow
+          id="advanced-scheduler-priority-mode"
+          field
+          :label="t('admin.settings.scheduling.priorityModeTitle')"
+          :hint="t('admin.settings.scheduling.priorityModeHint')"
+        >
+          <Select
+            v-model="advancedSchedulerPriorityMode"
+            :options="advancedSchedulerPriorityModeOptions"
+            :aria-label="t('admin.settings.scheduling.priorityModeTitle')"
+            data-testid="advanced-scheduler-priority-mode"
+          />
+        </SettingRow>
         <SettingToggleRow
           id="advanced-scheduler-sticky-weighted"
           v-model="form.advanced_scheduler_sticky_weighted_enabled"
@@ -313,6 +329,7 @@
           field
           label-for="advanced-scheduler-ewma-error-rate"
           :label="t('admin.settings.scheduling.ewmaErrorRateAlpha')"
+          :hint="t('admin.settings.scheduling.ewmaErrorRateAlphaHint')"
         >
           <input
             id="advanced-scheduler-ewma-error-rate"
@@ -333,6 +350,7 @@
           field
           label-for="advanced-scheduler-ewma-ttft"
           :label="t('admin.settings.scheduling.ewmaTTFTAlpha')"
+          :hint="t('admin.settings.scheduling.ewmaTTFTAlphaHint')"
         >
           <input
             id="advanced-scheduler-ewma-ttft"
@@ -845,6 +863,8 @@ const {
   resetUserPromptReplacementRules,
   advancedSchedulerPlaceholder,
   advancedSchedulerWeightFields,
+  advancedSchedulerPriorityMode,
+  advancedSchedulerPriorityModeOptions,
   saveOllamaCloudUsageSettings,
 } = props.controller
 // The bulk draft is mutated in place so the root tracker observes controls across category changes.

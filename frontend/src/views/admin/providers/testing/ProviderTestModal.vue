@@ -417,7 +417,7 @@ function updateDecisionForm(payload: SystemOneTestPayload | null, preview: Syste
  */
 const isOpenAIProvider = computed(() => props.provider?.platform === 'openai')
 const isCNProvider = computed(() =>
-  ['kimi', 'zhipu', 'deepseek'].includes(props.provider?.platform ?? ''),
+  ['kimi', 'zhipu', 'deepseek', 'minimax'].includes(props.provider?.platform ?? ''),
 )
 
 /**

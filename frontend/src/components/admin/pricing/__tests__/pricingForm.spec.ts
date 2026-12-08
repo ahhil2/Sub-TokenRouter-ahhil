@@ -17,7 +17,7 @@ export function fullPricing(): ModelPricingEntry {
     price_multiplier: 1.2,
     fast_mode_multiplier: null,
     fast_multiplier: 1.5,
-    flex_multiplier: 0.4,
+    ultrafast_multiplier: 3.5,
     max_reasoning_effort_multiplier: 2,
     input_price: 0,
     output_price: 0.000003,
@@ -71,7 +71,7 @@ describe('共享价格卡', () => {
       intervals: [],
       time_pricing: null,
       fast_multiplier: null,
-      flex_multiplier: null,
+      ultrafast_multiplier: null,
       max_reasoning_effort_multiplier: null,
     }
     const form = pricingEntryFromAPI(api)
@@ -128,7 +128,7 @@ describe('共享价格卡', () => {
     const form = pricingEntryFromAPI(fullPricing())
     for (const field of [
       'fast_multiplier',
-      'flex_multiplier',
+      'ultrafast_multiplier',
       'max_reasoning_effort_multiplier',
     ] as const) {
       expect(validatePricingForm([{ ...form, [field]: value }], t)).toContain(

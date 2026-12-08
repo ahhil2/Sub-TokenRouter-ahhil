@@ -11,9 +11,18 @@ import type { LocalizedUpdate } from '@/i18n/content'
 // GroupSchedulerType selects basic or advanced provider scheduling for a group.
 export type GroupSchedulerType = 'basic' | 'advanced'
 
+// GroupAdvancedSchedulerPreset names built-in scene templates or manual tuning.
+export type GroupAdvancedSchedulerPreset =
+  'coding_agent_sticky' | 'low_latency_lb' | 'primary_standby' | 'custom'
+
+// GroupAdvancedSchedulerPriorityMode selects standby tier spillover or linear priority weighting.
+export type GroupAdvancedSchedulerPriorityMode = 'tiered_spillover' | 'weighted'
+
 // GroupAdvancedSchedulerOverrides holds sparse scheduling overrides; omitted fields
 // inherit shared gateway settings.
 export interface GroupAdvancedSchedulerOverrides {
+  preset?: GroupAdvancedSchedulerPreset // Optional scene template identifier.
+  priority_mode?: GroupAdvancedSchedulerPriorityMode // Priority tier spillover or weighted mode.
   sticky_weighted_enabled?: boolean // Weighted sticky scheduling activation.
   subscription_priority_enabled?: boolean // Subscription priority scheduling switch.
   ewma_error_rate_alpha?: number // Error-rate EWMA smoothing factor.
@@ -128,6 +137,19 @@ export interface Group {
 export type GroupOpenAIFastPolicy =
   'follow_request' | 'force_priority' | 'force_ultrafast' | 'force_off'
 
+// GroupOpenAIFastTier identifies an OpenAI accelerated service tier controlled at group scope.
+export type GroupOpenAIFastTier = 'priority' | 'ultrafast'
+
+// GroupOpenAIFastDisallowedAction chooses how requests hitting a disallowed accelerated tier are
+// handled on OpenAI routes.
+export type GroupOpenAIFastDisallowedAction = 'block' | 'downgrade' | 'filter'
+
+// GroupAnthropicFastPolicy controls how a group handles Anthropic Fast Mode requests.
+export type GroupAnthropicFastPolicy = 'follow_request' | 'force_fast' | 'filter' | 'block'
+
+// GroupAnthropicContext1MPolicy controls how a group handles Anthropic 1M context requests.
+export type GroupAnthropicContext1MPolicy = 'pass' | 'filter' | 'block'
+
 // GroupRoutingPolicy controls model mapping, restrictions, and feature settings within a
 // group.
 export interface GroupRoutingPolicy {
@@ -154,6 +176,10 @@ export interface AdminGroup extends Group {
   // policy editing.
   force_openai_fast?: boolean // Fast-mode compatibility switch.
   openai_fast_policy?: GroupOpenAIFastPolicy // Group acceleration policy.
+  openai_fast_allowed_tiers?: GroupOpenAIFastTier[] // Permitted OpenAI accelerated tiers.
+  openai_fast_disallowed_action?: GroupOpenAIFastDisallowedAction // Disallowed accelerated tier action.
+  anthropic_fast_policy?: GroupAnthropicFastPolicy // Group Anthropic Fast Mode policy.
+  anthropic_context_1m_policy?: GroupAnthropicContext1MPolicy // Group Anthropic 1M context policy.
 
   // Scheduler mode configured by administrators and returned in administrative group
   // responses for editing.
@@ -211,6 +237,10 @@ export interface CreateGroupRequest {
 
   force_openai_fast?: boolean // Fast-mode compatibility switch.
   openai_fast_policy?: GroupOpenAIFastPolicy // Group acceleration policy.
+  openai_fast_allowed_tiers?: GroupOpenAIFastTier[] // Permitted OpenAI accelerated tiers.
+  openai_fast_disallowed_action?: GroupOpenAIFastDisallowedAction // Disallowed accelerated tier action.
+  anthropic_fast_policy?: GroupAnthropicFastPolicy // Group Anthropic Fast Mode policy.
+  anthropic_context_1m_policy?: GroupAnthropicContext1MPolicy // Group Anthropic 1M context policy.
 
   routing_policy?: GroupRoutingPolicy // Group model routing policy.
 
@@ -266,6 +296,10 @@ export interface UpdateGroupRequest {
 
   force_openai_fast?: boolean // Fast-mode compatibility switch.
   openai_fast_policy?: GroupOpenAIFastPolicy // Group acceleration policy.
+  openai_fast_allowed_tiers?: GroupOpenAIFastTier[] // Permitted OpenAI accelerated tiers.
+  openai_fast_disallowed_action?: GroupOpenAIFastDisallowedAction // Disallowed accelerated tier action.
+  anthropic_fast_policy?: GroupAnthropicFastPolicy // Group Anthropic Fast Mode policy.
+  anthropic_context_1m_policy?: GroupAnthropicContext1MPolicy // Group Anthropic 1M context policy.
 
   routing_policy?: GroupRoutingPolicy // Group model routing policy.
 

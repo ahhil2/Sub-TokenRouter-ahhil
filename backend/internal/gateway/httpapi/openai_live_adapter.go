@@ -10,6 +10,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/requestcapture"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
@@ -206,6 +207,7 @@ func (c liveUpstreamFrames) SetReadLimit(limit int64) {}
 // message kind.
 func (c liveDownstreamFrames) ReadFrame(ctx context.Context) (int, []byte, error) {
 	typ, body, err := c.conn.Read(ctx)
+	requestcapture.InboundFrame(ctx, int(typ), body, err)
 	return int(typ), body, err
 }
 

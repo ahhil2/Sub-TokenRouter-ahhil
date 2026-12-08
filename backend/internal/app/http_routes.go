@@ -103,7 +103,7 @@ func provideAuthRouteMount(eModelMarketplace *routinghttp.MarketplaceHandler,
 		public.Use(security.Panel.PublicIP())
 		sitehttp.RegisterPublicSettingsRoutes(public, ePublicSettings)
 		notificationhttp.RegisterUnsubscribeRoute(public, eNotification)
-		routinghttp.RegisterPublicMarketplaceRoutes(v1, eModelMarketplace)
+		routinghttp.RegisterPublicMarketplaceRoutes(v1, eModelMarketplace, security.Panel.PublicIP())
 		opshttp.RegisterChannelMonitorRoutes(v1, eChannelMonitor, security.Panel.PublicIP())
 		monitorAdmin := v1.Group("/admin", security.Admin, security.Panel.Global(), security.Audit)
 		opshttp.RegisterChannelMonitorAdminRoutes(monitorAdmin, eChannelMonitor)

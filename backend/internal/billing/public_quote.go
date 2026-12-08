@@ -28,7 +28,7 @@ type PublicQuoteInput struct {
 	// FreeFastApplicable retains the legacy caller marker for API compatibility.
 	// Customer Fast and Ultrafast quotes use standard amounts for either value.
 	FreeFastApplicable bool
-	// ServiceTiers restricts displayed Fast, Flex, and Ultrafast token quotes to
+	// ServiceTiers restricts displayed Fast and Ultrafast token quotes to
 	// tiers supported by the caller's routes. Nil leaves all resolved tiers
 	// visible.
 	ServiceTiers *pricing.ServiceTierSupport

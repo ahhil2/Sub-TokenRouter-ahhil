@@ -428,7 +428,7 @@ export default {
       tiers: {
         standard: '标准',
         fast: 'Fast',
-        flex: 'Flex',
+        ultrafast: 'Ultrafast',
       },
       columns: {
         model: '模型',
@@ -559,7 +559,7 @@ export default {
       fastModeMultiplierRequiresPrice: '模型 {models} 配置 Fast 模式倍率时，必须至少填写一项价格',
       accelerationPriceHint: '按设定的模型单价计费，加速档位不调整单价或倍率。',
       fastMultiplier: 'Fast / Priority 倍率',
-      flexMultiplier: 'Flex 倍率',
+      ultrafastMultiplier: 'Ultrafast 倍率',
       maxReasoningEffortMultiplier: 'Max 推理倍率',
       fable51DefaultMaxReasoningMultiplier: '默认 3',
       multiplierPlaceholder: '沿用默认',
@@ -567,7 +567,7 @@ export default {
       outputMultiplier: '输出倍率',
       cacheWriteMultiplier: '缓存写入倍率',
       cacheReadMultiplier: '缓存读取倍率',
-      tierMultiplierMustBePositive: '模型 {models} 的 Fast/Flex/Max 推理倍率必须大于 0',
+      tierMultiplierMustBePositive: '模型 {models} 的 Fast/Ultrafast/Max 推理倍率必须大于 0',
       defaultPrices: '默认价格（未命中区间时使用）',
       cacheWriteModeLabel: '缓存写入档位',
       cacheWriteModeUniform: '统一',

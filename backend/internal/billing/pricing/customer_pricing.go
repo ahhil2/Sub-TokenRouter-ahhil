@@ -11,7 +11,7 @@ import "slices"
 // Catalog records also supply provider cost accounting and routing eligibility.
 // Customer quotes therefore copy affected records and retain tier availability
 // and calendar windows. Their acceleration factors become one, while ordinary
-// calendar rules, Flex pricing, context amounts, and configured funding factors
+// calendar rules, context amounts, and configured funding factors
 // continue through the existing calculation paths. Source prices remain usable
 // for provider accounting after a customer quote has been built.
 
@@ -51,6 +51,9 @@ func (r *ResolvedPricing) WithStandardAcceleration() *ResolvedPricing {
 		if card.FastModeMultiplier != nil {
 			card.FastModeMultiplier = new(1.0)
 		}
+		if card.UltrafastMultiplier != nil {
+			card.UltrafastMultiplier = new(1.0)
+		}
 		out.ConfigPricing = &card
 	}
 	return &out
@@ -62,7 +65,7 @@ func (r *ResolvedPricing) WithStandardAcceleration() *ResolvedPricing {
 // rules keep their windows with a unit factor replacing their amount overrides.
 //
 // Context records receive the same treatment because display construction can
-// select them before applying service-tier rules. Flex and independent calendar
+// select them before applying service-tier rules. Independent calendar
 // adjustments continue to use their source rules; shared maps and pointers are
 // retained only where this transformation leaves them unchanged.
 func standardAccelerationPrices(price *ModelPricing) *ModelPricing {
@@ -70,6 +73,9 @@ func standardAccelerationPrices(price *ModelPricing) *ModelPricing {
 		return nil
 	}
 	out := *price
+	if price.UltrafastMultiplier != nil {
+		out.UltrafastMultiplier = new(1.0)
+	}
 	if hasLegacyFastDisplayPricing(price) {
 		out.FastModeMultiplier = new(1.0)
 		out.FastMultiplier = new(1.0)
